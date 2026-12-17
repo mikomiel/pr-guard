@@ -1,0 +1,12 @@
+# Raw Git blobs have no filename. Only this public module checksum is exempt.
+# https://sum.golang.org/lookup/golang.org/x/oauth2@v0.35.0
+[extend]
+useDefault = true
+
+[[rules]]
+id = "generic-api-key"
+  [[rules.allowlists]]
+  description = "Exact public module line for golang.org/x/oauth2 v0.35.0"
+  regexTarget = "line"
+  # Gitleaks 8.30.1 includes the preceding LF on noninitial lines.
+  regexes = ['''^\n?golang\.org/x/oauth2 v0\.35\.0 h1:Mv2mzuHuZuY2\+bkyWXIHMfhNdJAdwW3FuWeCPYN5GVQ=$''']

@@ -16,7 +16,7 @@ git -C .policy-engine checkout --detach 647f49640a6d444b0b7481799df89ae376371f37
 python3 -I scripts/check_policy.py
 ```
 
-Once a Go module is present, use Go 1.27.5. Run `go mod tidy -diff`,
+Use Go 1.27.5 and a C compiler for the race detector. Run `go mod tidy -diff`,
 `go mod verify`, `gofmt -l .` (expect no paths), `go vet ./...`,
 `go test -race ./...` and `go build ./...`. Include a test that would have
 caught the bug. Update documentation for changes in behavior.
