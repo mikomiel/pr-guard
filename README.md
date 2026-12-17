@@ -5,33 +5,41 @@
 
 A Go adapter for connecting MCP clients to pull request workflows without giving them a shell.
 
-**Status: design and repository setup.** There is no executable or release yet.
-The first milestone is a read-only stdio adapter for agent and tooling developers.
-For example, a client should be able to ask whether a check passed on a specific
-commit, not submit a command to run on the server.
+**Preview: synthetic data only.** Connect an MCP client over stdio to ask
+about a single example pull request. The server does not read your repository,
+contact a forge, run commands or decide whether to merge. No release is available.
 
-## Design
+## Try it
 
-- Give each connection its own process. A disconnect should affect only that client.
-- Expose named operations with typed inputs. A trusted backend selects the repository
-  and checks authorization on every call.
-- Return the observed commit and check result, not a decision to merge.
-
-[merge-guard](https://github.com/mikomiel/merge-guard) checks reviews for this
-repository. It is not a planned runtime requirement for the adapter.
-
-## Get started
-
-With Git, Bash, Python 3.11+ and Gitleaks 8.30.1, check the repository locally:
+With Git and Go 1.27.5:
 
 ```sh
 git clone https://github.com/mikomiel/pr-guard.git
 cd pr-guard
-bash scripts/scan.sh
+go build -o pr-guard ./cmd/pr-guard
+go test -v ./cmd/pr-guard
 ```
 
-A clean scan exits with status zero. See [Contributing](CONTRIBUTING.md) for
-the policy checks and [Security](SECURITY.md) for private reporting.
+Look for `PASS: TestStdio`. The test starts the server, lists its tools, sends
+invalid requests and then reads the example on the same connection.
+
+Configure a stdio MCP client to launch the built executable with the single
+argument `mcp`. From the project directory the command is `./pr-guard mcp`.
+It waits for protocol messages, not shell input. Start one process per client.
+Call `status` with `{"pull_request":1}`. The structured result is:
+
+```json
+{"synthetic":true,"pull_request":1,"head":"0123456789abcdef0123456789abcdef01234567","check":"success"}
+```
+
+Other pull requests return a tool error. No access token or configuration is
+needed. [merge-guard](https://github.com/mikomiel/merge-guard) checks reviews
+for this repository but is not a runtime dependency.
+
+## Contributing
+
+See [Contributing](CONTRIBUTING.md) for local checks and [Security](SECURITY.md)
+for private reporting.
 
 ## License
 
