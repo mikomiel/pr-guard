@@ -1,0 +1,16 @@
+name: Feature request
+description: Propose a use case and a way to test it.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What problem are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: What should happen in a synthetic example?
+    validations:
+      required: true
