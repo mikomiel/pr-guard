@@ -3,49 +3,30 @@ package adapter
 
 import (
 	"context"
-	"errors"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
-
-type statusInput struct {
-	PullRequest int `json:"pull_request" jsonschema:"Positive pull request number. The example contains only PR 1."`
-}
-
-type observation struct {
-	Synthetic   bool   `json:"synthetic"`
-	PullRequest int    `json:"pull_request"`
-	Head        string `json:"head"`
-	Check       string `json:"check"`
-}
 
 // NewServer creates a separate catalog for one connection. There is no live backend.
 func NewServer() *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "pr-guard", Version: "dev"}, &mcp.ServerOptions{
 		Capabilities: &mcp.ServerCapabilities{},
 	})
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "status",
-		Description: "Read a synthetic PR check at a fixed commit. Not merge authorization.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)},
-	}, status)
+	addRead(s, "status", "Read a synthetic PR check at a fixed commit. Not merge authorization.", status)
+	addRead(s, "lanes", "List synthetic workspaces and their PR heads.", lanes)
+	addRead(s, "publish_requirements", "List checks required for the synthetic change. Does not publish.", requirements)
+	addRead(s, "workflow_status", "Read the synthetic PR state and draft flag.", workflow)
+	addRead(s, "ci_status", "Read the synthetic check result, run and attempt.", ci)
+	addRead(s, "wait_event", "Wait for the synthetic CI completion after a cursor or return a timeout.", waitEvent)
 	return s
 }
 
-func status(ctx context.Context, _ *mcp.CallToolRequest, in statusInput) (*mcp.CallToolResult, observation, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, observation{}, err
-	}
-	if in.PullRequest < 1 {
-		return nil, observation{}, errors.New("pull_request must be positive")
-	}
-	if in.PullRequest != 1 {
-		return nil, observation{}, errors.New("pull request not found in example")
-	}
-	return nil, observation{
-		Synthetic:   true,
-		PullRequest: 1,
-		Head:        "0123456789abcdef0123456789abcdef01234567",
-		Check:       "success",
-	}, nil
+func addRead[In, Out any](s *mcp.Server, name, description string, read func(context.Context, In) (Out, error)) {
+	mcp.AddTool(s, &mcp.Tool{
+		Name: name, Description: description,
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		out, err := read(ctx, in)
+		return nil, out, err
+	})
 }

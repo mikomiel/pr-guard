@@ -32,8 +32,33 @@ Call `status` with `{"pull_request":1}`. The structured result is:
 {"synthetic":true,"pull_request":1,"head":"0123456789abcdef0123456789abcdef01234567","check":"success"}
 ```
 
-Other pull requests return a tool error. No access token or configuration is
-needed. [merge-guard](https://github.com/mikomiel/merge-guard) checks reviews
+## Read-only tools
+
+All six tools use the same fixed example. No access token or configuration
+is needed. Every successful result has `synthetic: true`. Except for `lanes`,
+results include `pull_request` and the full `head` shown above. The tools report
+observations, not permission to publish or merge.
+
+| Tool | Arguments | Other result fields |
+| --- | --- | --- |
+| `lanes` | `{}` | `lanes`: one workspace with `lane` (`example`), `pull_request` and `head` |
+| `status` | `{"pull_request":1}` | `check`: summary result (`success`) |
+| `publish_requirements` | `{"pull_request":1}` | `required_checks`: `["test"]` |
+| `workflow_status` | `{"pull_request":1}` | `state` (`open`) and `draft` (`false`) |
+| `ci_status` | `{"pull_request":1}` | `run` and `attempt` (both 1), `check` (name: `test`) and `conclusion` (`success`) |
+| `wait_event` | `{"pull_request":1,"after":0,"timeout_ms":100}` | `run`, `attempt`, `cursor` (all 1) and `event` |
+
+Start with `after: 0` to read the one available event, `ci_completed`. Pass
+its cursor as `after: 1` to wait for another event. There is none, so the
+wait returns `timeout` after `timeout_ms` milliseconds without advancing the
+cursor. Timeout is not a failed check. Reads do not consume events.
+
+Use integer arguments. Missing, mistyped or extra fields, a PR other than 1,
+a cursor other than 0 or 1, or a timeout outside 1–30000 return a tool error
+(`isError: true`, no structured result). Error text is diagnostic, not a
+stable identifier. Do not send secrets or execution settings.
+
+[merge-guard](https://github.com/mikomiel/merge-guard) checks reviews
 for this repository but is not a runtime dependency.
 
 ## Contributing
