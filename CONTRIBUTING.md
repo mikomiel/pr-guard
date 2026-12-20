@@ -26,6 +26,12 @@ Run `bash scripts/scan.sh` before pushing. Use only synthetic examples; the
 scanner cannot recognize every private name. Never paste real configuration,
 credentials or unsanitized output into an issue, PR or test.
 
+The required `public-content` job checks the result of the pinned merge-guard
+scan before running the local scanner. Both scans must pass. The shared scan
+uses the base branch's identifier checker and exact checksum exception on
+pull requests. The caller grants only `contents: read` and passes no
+repository secrets.
+
 ## Review and merge
 
 Open a focused PR against current `main`. The required checks are `checks`,
