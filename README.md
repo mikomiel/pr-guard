@@ -24,6 +24,14 @@ go test -v ./cmd/pr-guard
 Look for `PASS: TestStdio`. The test starts the server, lists its tools, sends
 invalid requests and then reads the example on the same connection.
 
+The session tests exercise two independent clients. One uses `initialize`
+with protocol `2025-06-18`. The other sends `server/discover` with protocol
+`2026-07-28` and includes the version, client information and capabilities
+in `_meta` on each request. It uses no handshake or ping. Both clients keep
+using their cached schemas after a compatible catalog change. Run
+`go test -race ./...` to also check cancellation, disconnects and a
+synthetic backend replacement after a lost reply.
+
 Configure a stdio MCP client to launch the built executable with the single
 argument `mcp`. From the project directory the command is `./pr-guard mcp`.
 It waits for protocol messages, not shell input. Start one process per client.
@@ -111,6 +119,11 @@ protocol errors instead of tool results.
 
 [merge-guard](https://github.com/mikomiel/merge-guard) checks reviews
 for this repository but is not a runtime dependency.
+
+## Performance
+
+Use the [synthetic benchmark](docs/benchmarks.md) to measure startup, memory
+and warm calls on Linux. It runs locally with no repository or hosted service.
 
 ## Contributing
 
