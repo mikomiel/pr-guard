@@ -5,9 +5,10 @@
 
 A Go adapter for connecting MCP clients to pull request workflows without giving them a shell.
 
-**Preview: synthetic data only.** Connect an MCP client over stdio to ask
-about a single example pull request. The server does not read your repository,
-contact a forge, run commands or decide whether to merge. No release is available.
+**Preview: synthetic data only.** Use the CLI or connect an MCP client over
+stdio to ask about one example pull request. Neither interface reads your
+repository, contacts a forge, runs commands or decides whether to merge.
+No release is available.
 
 ## Try it
 
@@ -40,6 +41,42 @@ Call `status` with `{"pull_request":1}`. The structured result is:
 {"synthetic":true,"pull_request":1,"head":"0123456789abcdef0123456789abcdef01234567","check":"success"}
 ```
 
+## Command line
+
+After building the executable, try the same read without an MCP client.
+
+```sh
+./pr-guard version
+./pr-guard doctor
+printf '%s\n' '{"pull_request":1}' | ./pr-guard read status
+```
+
+`version` reports the program and read contract versions. `doctor` checks
+the local synthetic backend by reading PR 1. It starts no listener. Both
+`doctor` and the last command return the same JSON object.
+
+```json
+{"version":1,"outcome":"ok","data":{"synthetic":true,"pull_request":1,"head":"0123456789abcdef0123456789abcdef01234567","check":"success"}}
+```
+
+Use `pr-guard read [--version N] NAME` with a tool name from the table
+below. Write one JSON argument object to stdin and close the stream.
+The limit is 64 KiB including whitespace. Use `{}` for `lanes`.
+Omitting `--version` selects contract version 1. Explicit versions are
+checked as supplied. A malformed command has no parsed version to report.
+The `data` field matches the MCP structured result.
+
+These commands write JSON to stdout and diagnostics to stderr. A failed
+read omits `data`. Check the process exit code before using the output.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Success |
+| 2 | Invalid command, arguments or version |
+| 3 | Refused by the backend or no backend available |
+| 4 | Uncertain outcome or I/O failure |
+| 130 | Canceled read, including Ctrl+C during a wait |
+
 ## Read-only tools
 
 All six tools use the same fixed example. No access token or configuration
@@ -63,8 +100,35 @@ cursor. Timeout is not a failed check. Reads do not consume events.
 
 Use integer arguments. Missing, mistyped or extra fields, a PR other than 1,
 a cursor other than 0 or 1, or a timeout outside 1–30000 return a tool error
-(`isError: true`, no structured result). Error text is diagnostic, not a
-stable identifier. Do not send secrets or execution settings.
+(`isError: true`, no structured result). Do not send secrets or execution settings.
+
+## Read contract
+
+The [shared contract](internal/contract/contract.go) accepts version 1. This
+version is independent of the MCP protocol date. Existing clients can omit
+the tool call `_meta` key `io.github.mikomiel/pr-guard-version`. To specify
+a version, send the decimal string `"1"`. An unsupported version, unknown
+operation or invalid argument never reaches the backend.
+
+MCP tool results include `io.github.mikomiel/pr-guard-outcome` in `_meta`.
+Only `ok` has structured data. `invalid_request` means the input was rejected,
+`refused` means the backend declined the read or was unavailable, `canceled`
+means it stopped, and `uncertain` means no reliable outcome was established.
+The adapter never retries. Transport errors and unknown tools can produce
+protocol errors instead of tool results.
+
+## Backend compatibility
+
+Each valid MCP call selects a trusted backend once. Calls already in
+progress finish on their original backend. Later calls can use a compatible
+replacement or a rollback without reconnecting or refreshing the tool list.
+A missing or incompatible target is refused before the backend can act.
+
+The resolver receives a hash of a random value generated for each connection.
+This label grants no permissions. The client cannot choose it or select the
+backend. The executable always uses the built-in synthetic example. Only
+the [upgrade tests](internal/adapter/resolver_test.go) substitute backends
+and simulate a mutation. No write operation is exposed.
 
 [merge-guard](https://github.com/mikomiel/merge-guard) checks reviews
 for this repository but is not a runtime dependency.

@@ -1,22 +1,109 @@
-// Command pr-guard serves one read-only, synthetic MCP session over stdio.
+// Command pr-guard serves synthetic reads over MCP stdio or the command line.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"os/signal"
+	"strconv"
 
 	"github.com/mikomiel/pr-guard/internal/adapter"
+	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+const maxInput = 64 << 10
+
 func main() {
-	if len(os.Args) != 2 || os.Args[1] != "mcp" {
-		fmt.Fprintln(os.Stderr, "usage: pr-guard mcp")
-		os.Exit(2)
+	if len(os.Args) == 2 && os.Args[1] == "mcp" {
+		if err := adapter.NewServer().Run(context.Background(), &mcp.StdioTransport{}); err != nil {
+			fmt.Fprintln(os.Stderr, "MCP session failed")
+			os.Exit(1)
+		}
+		return
 	}
-	if err := adapter.NewServer().Run(context.Background(), &mcp.StdioTransport{}); err != nil {
-		fmt.Fprintln(os.Stderr, "MCP session failed")
-		os.Exit(1)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	code := runCLI(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, adapter.Example)
+	stop()
+	os.Exit(code)
+}
+
+func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer, backend contract.Backend) int {
+	var result any
+	res := contract.Response{Outcome: contract.Invalid}
+	switch {
+	case len(args) == 1 && args[0] == "version":
+		result = map[string]any{"name": "pr-guard", "version": "dev", "contract_version": contract.Version}
+		res.Outcome = contract.OK
+	case len(args) == 1 && args[0] == "doctor":
+		res = contract.Read(ctx, backend, 1, contract.Status, []byte(`{"pull_request":1}`))
+		result = res
+	case len(args) >= 2 && args[0] == "read":
+		version := 1
+		if args[1] == "--version" {
+			if len(args) != 4 {
+				break
+			}
+			n, err := strconv.Atoi(args[2])
+			if err != nil || strconv.Itoa(n) != args[2] {
+				break
+			}
+			version = n
+		} else if len(args) != 2 {
+			break
+		}
+		res = readCLI(ctx, in, backend, version, contract.Operation(args[len(args)-1]))
+		result = res
 	}
+	if result == nil {
+		// A malformed command has no parsed request version to report.
+		result = map[string]contract.Outcome{"outcome": contract.Invalid}
+	}
+	if err := json.NewEncoder(out).Encode(result); err != nil {
+		fmt.Fprintln(stderr, "pr-guard: output failed")
+		return 4
+	}
+	if res.Outcome == contract.OK {
+		return 0
+	}
+	fmt.Fprintln(stderr, "pr-guard:", res.Outcome)
+	switch res.Outcome {
+	case contract.Invalid:
+		return 2
+	case contract.Refused:
+		return 3
+	case contract.Canceled:
+		return 130
+	default:
+		return 4
+	}
+}
+
+func readCLI(ctx context.Context, in io.Reader, backend contract.Backend, version int, op contract.Operation) contract.Response {
+	res := contract.Response{Version: version, Outcome: contract.Invalid}
+	if version != contract.Version {
+		return res
+	}
+	// The one-shot command must also respond to Ctrl+C while stdin is open.
+	var raw []byte
+	var err error
+	ready := make(chan struct{})
+	go func() {
+		raw, err = io.ReadAll(io.LimitReader(in, maxInput+1))
+		close(ready)
+	}()
+	select {
+	case <-ctx.Done():
+		res.Outcome = contract.Canceled
+	case <-ready:
+		if err != nil {
+			res.Outcome = contract.Uncertain
+		} else if len(raw) <= maxInput {
+			return contract.Read(ctx, backend, version, op, raw)
+		}
+	}
+	return res
 }
