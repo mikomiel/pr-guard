@@ -117,6 +117,19 @@ means it stopped, and `uncertain` means no reliable outcome was established.
 The adapter never retries. Transport errors and unknown tools can produce
 protocol errors instead of tool results.
 
+## Backend compatibility
+
+Each valid MCP call selects a trusted backend once. Calls already in
+progress finish on their original backend. Later calls can use a compatible
+replacement or a rollback without reconnecting or refreshing the tool list.
+A missing or incompatible target is refused before the backend can act.
+
+The resolver receives a hash of a random value generated for each connection.
+This label grants no permissions. The client cannot choose it or select the
+backend. The executable always uses the built-in synthetic example. Only
+the [upgrade tests](internal/adapter/resolver_test.go) substitute backends
+and simulate a mutation. No write operation is exposed.
+
 [merge-guard](https://github.com/mikomiel/merge-guard) checks reviews
 for this repository but is not a runtime dependency.
 

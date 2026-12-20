@@ -20,6 +20,13 @@ func NewServer() *mcp.Server {
 }
 
 func newServer(backend contract.Backend) *mcp.Server {
+	return resolvedServer(func(Identity) Target {
+		return Target{Version: contract.Version, Backend: backend}
+	})
+}
+
+func resolvedServer(resolve Resolver) *mcp.Server {
+	backend := resolve.sessions()
 	s := mcp.NewServer(&mcp.Implementation{Name: "pr-guard", Version: "dev"}, &mcp.ServerOptions{
 		Capabilities: &mcp.ServerCapabilities{},
 	})
@@ -54,7 +61,7 @@ func toolResult(outcome contract.Outcome) *mcp.CallToolResult {
 	return r
 }
 
-func addRead[In any, Out contract.Payload](s *mcp.Server, backend contract.Backend, op contract.Operation, description string) {
+func addRead[In any, Out contract.Payload](s *mcp.Server, backend func(*mcp.ServerSession) contract.Backend, op contract.Operation, description string) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: string(op), Description: description,
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)},
@@ -73,7 +80,7 @@ func addRead[In any, Out contract.Payload](s *mcp.Server, backend contract.Backe
 		if op == contract.Lanes && args == nil {
 			args = []byte("{}")
 		}
-		r := contract.Read(ctx, backend, version, op, args)
+		r := contract.Read(ctx, backend(req.Session), version, op, args)
 		if r.Outcome != contract.OK {
 			return toolResult(r.Outcome), zero, nil
 		}
