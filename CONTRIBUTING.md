@@ -34,10 +34,20 @@ independent approval from the configured Gandalf App on that exact commit.
 If the App cannot review a fork, the owner can propose the change on a new
 branch for review. A human approval does not substitute for the App.
 
+The review relay has no token permissions. It signals pull request and
+review changes without checking out the proposed code. A separate workflow
+on the protected default branch reads the current state from GitHub after a
+relay or CI run completes and on a schedule. A historical green status alone
+cannot authorize a merge.
+
 Only paths explicitly listed in [.github/merge-guard.toml](.github/merge-guard.toml)
-are eligible for automatic merge. The owner can merge manually after the same
-checks. Changes to tests, dependencies, workflows, scripts, instructions,
-permissions, security, licensing or any unlisted file require a human merge.
+are eligible for automatic merge. The list includes the synthetic example,
+benchmark program and usage guides. The two single-directory patterns cover
+`latency_*_bench.go` in `cmd/pr-guard-bench` and `read-*.md` in `docs/usage`.
+Keep security changes, identity and permission checks outside these paths.
+The owner can merge manually after the same checks. Changes to tests,
+dependencies, workflows, scripts, instructions, permissions, security,
+licensing or any unlisted file require a human merge.
 A merge does not publish a release.
 
 By contributing you agree to the [code of conduct](CODE_OF_CONDUCT.md) and
