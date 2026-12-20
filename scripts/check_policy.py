@@ -13,23 +13,52 @@ assert rules.require_reviewed_head and not rules.carry_unchanged_diff
 assert rules.gate_context == "review" and not rules.dependency_update_exemption
 assert rules.required_checks == ("checks", "public-content", "dependency-review")
 assert set(rules.ordinary_paths) == {
-    "README.md", "CHANGELOG.md", "docs/usage.md", "internal/adapter/server.go", "cmd/pr-guard/main.go"
+    "README.md", "CHANGELOG.md", "docs/usage.md", "docs/usage/read-*.md", "docs/benchmarks.md",
+    "internal/adapter/server.go", "internal/adapter/example.go", "cmd/pr-guard/main.go",
+    "cmd/pr-guard-bench/main.go", "cmd/pr-guard-bench/latency_*_bench.go",
 }
-for path in (".github/workflows/ci.yml", "scripts/review.py", "go.mod", "AGENTS.md",
-             "internal/adapter/server_test.go", "LICENSE", "SECURITY.md", "unknown"):
+for path in ("docs/usage/read-status.md", "docs/benchmarks.md", "cmd/pr-guard-bench/main.go",
+             "cmd/pr-guard-bench/latency_status_bench.go", "internal/adapter/example.go"):
+    assert policy.ordinary(path, rules), path
+for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/review.py",
+             "scripts/check_policy.py", "go.mod", "go.sum", "AGENTS.md", "LICENSE", "SECURITY.md",
+             "docs/security.md", "docs/usage/private/read-status.md", "internal/adapter/resolver.go",
+             "docs/usage/AGENTS.md", "docs/usage/SECURITY.md", "docs/usage/CLAUDE.md", "docs/usage/LICENSE.md",
+             "cmd/pr-guard-bench/security_bench.go", "cmd/pr-guard-bench/permissions_bench.go",
+             "cmd/pr-guard-bench/latency_status_test.go",
+             "internal/contract/contract.go", "internal/adapter/server_test.go",
+             "internal/adapter/example_test.go", "cmd/pr-guard-bench/main_test.go",
+             "cmd/pr-guard-bench/security.go", "cmd/pr-guard-bench/helper/latency_x_bench.go", "unknown"):
     assert not policy.ordinary(path, rules), path
+
+workflows = Path(".github/workflows")
+relay = (workflows / "review-relay.yml").read_text()
+gate = (workflows / rules.review_workflow).read_text()
+assert "  pull_request:\n    branches: [main]\n    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, closed]" in relay
+assert "  pull_request_review:\n    types: [submitted, edited, dismissed]" in relay
+assert "permissions: {}" in relay and relay.count("permissions:") == 1
+assert "uses:" not in relay and "$" not in relay and relay.count("run:") == 1
+assert relay.rstrip().endswith('- run: echo "Pull request or review event received"')
+assert "pull_request_target" not in gate and "github.event.pull_request" not in gate
+assert 'workflows: ["CI", "review relay"]' in gate and "types: [completed]" in gate
+assert "  schedule:" in gate and "ref: ${{ github.event.repository.default_branch }}" in gate
+assert gate.count("persist-credentials: false") == 2
 
 head = "1" * 40
 bot = {"type": "Bot", "id": 351676210, "login": "ecomwizards-gandalf[bot]"}
 human = {"type": "User", "id": 7, "login": "maintainer"}
 
 
-def approved(user, sha=head, edited=None):
+def reviews(user, sha=head, edited=None):
     row = {"user": user, "id": 1, "state": "APPROVED", "commit_id": sha,
            "submitted_at": "2025-01-02T00:00:00Z",
            "edit_state": {"body": "Reviewed-Head: " + sha, "last_edited_at": edited}}
     with patch.object(GitHub, "reviews", return_value=[row]):
-        rows = AppReview(rules).reviews(1)
+        return AppReview(rules).reviews(1)
+
+
+def approved(user, sha=head, edited=None):
+    rows = reviews(user, sha, edited)
     state, _ = policy.review_verdict(rows, head, "author", {7}, rules, "2025-01-01T00:00:00Z")
     return state == "success"
 
@@ -37,4 +66,46 @@ def approved(user, sha=head, edited=None):
 assert approved(bot) and not approved(human)
 assert not approved(bot, "2" * 40) and not approved(bot, edited="2025-01-03T00:00:00Z")
 assert not approved(dict(bot, id=8))
+# Exercise the installed engine against fresh snapshots. All negative cases
+# retain a previously green status to demonstrate that it cannot override them.
+base = "2" * 40
+stamp = "2025-01-01T00:00:00Z"
+pr = {"number": 1, "state": "open", "draft": False, "user": {"login": "author"},
+      "base": {"ref": "main", "repo": {"full_name": rules.repository}, "sha": base},
+      "head": {"sha": head}, "mergeable": True, "mergeable_state": "clean", "changed_files": 1,
+      "reviews": reviews(bot), "head_committed_at": stamp}
+runs = [{"id": n, "name": name, "app": {"id": policy.ACTIONS_APP_ID}, "head_sha": head,
+         "status": "completed", "conclusion": "success"}
+        for n, name in enumerate(rules.required_checks, 1)]
+statuses = [{"id": 1, "context": "review", "state": "success",
+             "creator": {"login": "github-actions[bot]", "type": "Bot"}}]
+comparison = {"base_commit": {"sha": base}, "merge_base_commit": {"sha": base}, "status": "ahead",
+              "commits": [{"sha": head, "commit": {"committer": {"date": stamp}}}],
+              "files": [{"status": "modified", "filename": "docs/benchmarks.md"}]}
+
+
+def decision(pull=pr, checks=runs, diff=comparison):
+    return policy.merge_decision(pull, pull["reviews"], checks, statuses, diff, set(), rules)
+
+
+assert decision() == (True, "eligible")
+assert policy.review_plan([dict(pr, reviews=[])], rules)[head][0] == "pending"
+veto = dict(pr["reviews"][0], id=2, state="CHANGES_REQUESTED", submitted_at="2025-01-03T00:00:00Z")
+for updated in (dict(pr, draft=True), dict(pr, reviews=[]), dict(pr, reviews=[*pr["reviews"], veto]),
+                dict(pr, reviews=reviews(bot, "3" * 40)),
+                dict(pr, reviews=reviews(bot, edited="2025-01-03T00:00:00Z")),
+                dict(pr, reviews=[dict(pr["reviews"][0], state="DISMISSED")])):
+    assert policy.review_plan([updated], rules)[head][0] != "success"
+    assert not decision(updated)[0]
+closed = dict(pr, state="closed")
+assert not decision(closed)[0] and not policy.same_refs(pr, closed, rules)
+assert not decision(dict(closed, state="open", reviews=[]))[0]
+assert not policy.same_refs(pr, dict(pr, head={"sha": "3" * 40}), rules)
+assert not policy.same_refs(pr, dict(pr, base=dict(pr["base"], sha="4" * 40)), rules)
+assert decision(checks=[dict(runs[0], conclusion="failure"), *runs[1:]]) == (
+    False, "required_check_not_success")
+renamed = {"status": "renamed", "previous_filename": "scripts/review.py", "filename": "docs/usage/read-status.md"}
+assert decision(diff=dict(comparison, files=[renamed])) == (False, "sensitive_paths")
+mixed = [*comparison["files"], {"status": "modified", "filename": ".github/merge-guard.toml"}]
+assert decision(dict(pr, changed_files=2), diff=dict(comparison, files=mixed)) == (False, "sensitive_paths")
 print("Review policy checks passed")
