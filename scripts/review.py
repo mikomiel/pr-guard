@@ -1,6 +1,5 @@
 """Require the App even for manual merges. Run only on protected main."""
 
-import os
 import sys
 from pathlib import Path
 
@@ -25,4 +24,4 @@ if __name__ == "__main__":
     rules = read_policy(".github/merge-guard.toml")
     if not engine.trusted_context(rules, "review"):
         sys.exit("Only the protected review workflow may publish statuses")
-    engine.run_review(AppReview(rules, apply=True), rules, True, os.getenv("EVENT_HEAD"))
+    engine.run_review(AppReview(rules, apply=True), rules, True, event_head=None)
