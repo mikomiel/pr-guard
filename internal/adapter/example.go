@@ -44,7 +44,12 @@ type observation struct {
 }
 
 func status(ctx context.Context, in pullInput) (observation, error) {
-	rev, err := in.resolve(ctx)
+	return ExampleStatus(ctx, in.PullRequest)
+}
+
+// ExampleStatus lets the benchmark time the same synthetic read without MCP.
+func ExampleStatus(ctx context.Context, number int) (observation, error) {
+	rev, err := (pullInput{PullRequest: number}).resolve(ctx)
 	return observation{Revision: rev, Check: conclusion}, err
 }
 
