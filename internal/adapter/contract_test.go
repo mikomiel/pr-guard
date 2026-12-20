@@ -1,0 +1,100 @@
+package adapter
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"reflect"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func connect(t *testing.T, server *mcp.Server) (context.Context, *mcp.ClientSession) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	t.Cleanup(cancel)
+	ct, st := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ss.Close() })
+	c := mcp.NewClient(&mcp.Implementation{Name: "example", Version: "1"}, nil)
+	cs, err := c.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cs.Close() })
+	return ctx, cs
+}
+
+func TestReadParity(t *testing.T) {
+	for _, backend := range []contract.Backend{Example, nil} {
+		ctx, cs := connect(t, newServer(backend))
+		for _, op := range []contract.Operation{contract.Lanes, contract.Status, contract.PublishRequirements,
+			contract.WorkflowStatus, contract.CIStatus, contract.WaitEvent} {
+			args := `{"pull_request":1}`
+			switch op {
+			case contract.Lanes:
+				args = `{}`
+			case contract.WaitEvent:
+				args = `{"pull_request":1,"after":0,"timeout_ms":100}`
+			}
+			// The CLI consumes the versioned response directly. MCP unwraps its data.
+			cli := contract.Read(ctx, backend, 1, op, []byte(args))
+			want := contract.OK
+			if backend == nil {
+				want = contract.Refused
+			}
+			r, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: string(op), Arguments: json.RawMessage(args), Meta: mcp.Meta{versionKey: "1"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := json.Marshal(cli.Data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var data any
+			d := json.NewDecoder(bytes.NewReader(b))
+			d.UseNumber()
+			if err := d.Decode(&data); err != nil {
+				t.Fatal(err)
+			}
+			if cli.Version != 1 || cli.Outcome != want || r.Meta[outcomeKey] != string(want) ||
+				r.IsError != (want != contract.OK) || !reflect.DeepEqual(data, r.StructuredContent) {
+				t.Errorf("%s: CLI %+v, MCP %+v", op, cli, r)
+			}
+		}
+	}
+}
+
+func TestMalformedMCP(t *testing.T) {
+	var calls atomic.Int32
+	ctx, cs := connect(t, newServer(func(ctx context.Context, r contract.Request) contract.Response {
+		calls.Add(1)
+		return Example(ctx, r)
+	}))
+	for _, tc := range []struct {
+		version any
+		args    string
+	}{
+		{"2", `{"pull_request":1}`},
+		{nil, `{"pull_request":1}`},
+		{"1", `{"pull_request":1,"pull_request":1}`},
+		{"1", `{"pull_request":1,"extra":true}`},
+	} {
+		r, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "status", Arguments: json.RawMessage(tc.args), Meta: mcp.Meta{versionKey: tc.version}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !r.IsError || r.StructuredContent != nil || r.Meta[outcomeKey] != string(contract.Invalid) ||
+			len(r.Content) != 1 || r.Content[0].(*mcp.TextContent).Text != string(contract.Invalid) ||
+			calls.Load() != 0 {
+			t.Fatalf("invalid input %+v: %+v, calls=%d", tc, r, calls.Load())
+		}
+	}
+}
