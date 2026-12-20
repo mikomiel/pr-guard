@@ -16,16 +16,16 @@ func TestBackendReplacementAfterLostReply(t *testing.T) {
 	s := NewServer()
 	var effects, replacements atomic.Int32
 	started, release := make(chan struct{}), make(chan struct{})
-	addRead(s, "status", "Synthetic old backend.", func(ctx context.Context, in pullInput) (observation, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "status"}, func(ctx context.Context, _ *mcp.CallToolRequest, _ pullInput) (*mcp.CallToolResult, observation, error) {
 		// The counted effect precedes loss of the backend's reply.
 		if effects.Add(1) == 1 {
 			close(started)
 		}
 		select {
 		case <-release:
-			return observation{}, errors.New("backend reply lost")
+			return nil, observation{}, errors.New("backend reply lost")
 		case <-ctx.Done():
-			return observation{}, ctx.Err()
+			return nil, observation{}, ctx.Err()
 		}
 	})
 
@@ -55,9 +55,10 @@ func TestBackendReplacementAfterLostReply(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	addRead(s, "status", "Synthetic replacement.", func(ctx context.Context, in pullInput) (observation, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "status"}, func(ctx context.Context, _ *mcp.CallToolRequest, in pullInput) (*mcp.CallToolResult, observation, error) {
 		replacements.Add(1)
-		return status(ctx, in)
+		out, err := status(ctx, in)
+		return nil, out, err
 	})
 	close(release)
 	got := <-done
