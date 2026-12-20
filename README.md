@@ -55,8 +55,22 @@ cursor. Timeout is not a failed check. Reads do not consume events.
 
 Use integer arguments. Missing, mistyped or extra fields, a PR other than 1,
 a cursor other than 0 or 1, or a timeout outside 1–30000 return a tool error
-(`isError: true`, no structured result). Error text is diagnostic, not a
-stable identifier. Do not send secrets or execution settings.
+(`isError: true`, no structured result). Do not send secrets or execution settings.
+
+## Read contract
+
+The [shared contract](internal/contract/contract.go) accepts version 1. This
+version is independent of the MCP protocol date. Existing clients can omit
+the tool call `_meta` key `io.github.mikomiel/pr-guard-version`. To specify
+a version, send the decimal string `"1"`. An unsupported version, unknown
+operation or invalid argument never reaches the backend.
+
+MCP tool results include `io.github.mikomiel/pr-guard-outcome` in `_meta`.
+Only `ok` has structured data. `invalid_request` means the input was rejected,
+`refused` means the backend declined the read or was unavailable, `canceled`
+means it stopped, and `uncertain` means no reliable outcome was established.
+The adapter never retries. Transport errors and unknown tools can produce
+protocol errors instead of tool results.
 
 [merge-guard](https://github.com/mikomiel/merge-guard) checks reviews
 for this repository but is not a runtime dependency.
