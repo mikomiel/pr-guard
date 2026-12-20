@@ -1,20 +1,20 @@
 package main
 
 import (
-	"bufio"
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 // Run the actual entry point in a child with the test binary's race instrumentation.
 func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "observed" {
+		runObserved()
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "mcp" {
 		main()
 		return
@@ -23,10 +23,15 @@ func TestMain(m *testing.M) {
 }
 
 type response struct {
-	ID     int `json:"id"`
+	Method string          `json:"method"`
+	Error  json.RawMessage `json:"error"`
+	ID     int             `json:"id"`
 	Result struct {
-		Protocol string `json:"protocolVersion"`
+		Versions []string `json:"supportedVersions"`
+		Protocol string   `json:"protocolVersion"`
 		Tools    []struct {
+			Input       schema `json:"inputSchema"`
+			Output      schema `json:"outputSchema"`
 			Name        string `json:"name"`
 			Annotations struct {
 				ReadOnly  bool  `json:"readOnlyHint"`
@@ -38,64 +43,31 @@ type response struct {
 	} `json:"result"`
 }
 
+const head = "0123456789abcdef0123456789abcdef01234567"
+const pr = `{"pull_request":1}`
+const wait = `{"pull_request":1,"after":0,"timeout_ms":100}`
+
+var cases = map[string]struct{ args, want string }{
+	"status":               {pr, `{"synthetic":true,"pull_request":1,"head":"` + head + `","check":"success"}`},
+	"lanes":                {"{}", `{"synthetic":true,"lanes":[{"lane":"example","pull_request":1,"head":"` + head + `"}]}`},
+	"publish_requirements": {pr, `{"synthetic":true,"pull_request":1,"head":"` + head + `","required_checks":["test"]}`},
+	"workflow_status":      {pr, `{"synthetic":true,"pull_request":1,"head":"` + head + `","state":"open","draft":false}`},
+	"ci_status":            {pr, `{"synthetic":true,"pull_request":1,"head":"` + head + `","run":1,"attempt":1,"check":"test","conclusion":"success"}`},
+	"wait_event":           {wait, `{"synthetic":true,"pull_request":1,"head":"` + head + `","run":1,"attempt":1,"cursor":1,"event":"ci_completed"}`},
+}
+
 func TestStdio(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "mcp")
-	cmd.Stderr = os.Stderr
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		in.Close()
-		if err := cmd.Wait(); err != nil {
-			t.Error(err)
-		}
-	}()
-	scanner := bufio.NewScanner(out)
-	id := 0
+	p := startPeer(t, "mcp", false)
+	id := 1
 	call := func(method, params string) response {
 		t.Helper()
 		id++
-		if _, err := fmt.Fprintf(in, `{"jsonrpc":"2.0","id":%d,"method":%q,"params":%s}`+"\n", id, method, params); err != nil {
+		if _, err := fmt.Fprintf(p.in, `{"jsonrpc":"2.0","id":%d,"method":%q,"params":%s}`+"\n", id, method, params); err != nil {
 			t.Fatal(err)
 		}
-		if !scanner.Scan() {
-			t.Fatalf("no reply to %s: %v", method, scanner.Err())
-		}
-		var reply response
-		if err := json.Unmarshal(scanner.Bytes(), &reply); err != nil || reply.ID != id {
-			t.Fatalf("unexpected stdout: %s", scanner.Text())
-		}
-		return reply
-	}
-	init := call("initialize", `{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"example","version":"1"}}`)
-	if init.Result.Protocol != "2025-06-18" {
-		t.Fatalf("initialize: %+v", init)
-	}
-	if _, err := fmt.Fprintln(in, `{"jsonrpc":"2.0","method":"notifications/initialized"}`); err != nil {
-		t.Fatal(err)
+		return p.read(id, "")
 	}
 	tools := call("tools/list", "{}").Result.Tools
-	const head = "0123456789abcdef0123456789abcdef01234567"
-	const pr = `{"pull_request":1}`
-	const wait = `{"pull_request":1,"after":0,"timeout_ms":100}`
-	cases := map[string]struct{ args, want string }{
-		"status":               {pr, `{"synthetic":true,"pull_request":1,"head":"` + head + `","check":"success"}`},
-		"lanes":                {"{}", `{"synthetic":true,"lanes":[{"lane":"example","pull_request":1,"head":"` + head + `"}]}`},
-		"publish_requirements": {pr, `{"synthetic":true,"pull_request":1,"head":"` + head + `","required_checks":["test"]}`},
-		"workflow_status":      {pr, `{"synthetic":true,"pull_request":1,"head":"` + head + `","state":"open","draft":false}`},
-		"ci_status":            {pr, `{"synthetic":true,"pull_request":1,"head":"` + head + `","run":1,"attempt":1,"check":"test","conclusion":"success"}`},
-		"wait_event":           {wait, `{"synthetic":true,"pull_request":1,"head":"` + head + `","run":1,"attempt":1,"cursor":1,"event":"ci_completed"}`},
-	}
 	if len(tools) != len(cases) {
 		t.Fatalf("unexpected catalog: %+v", tools)
 	}
