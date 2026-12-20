@@ -61,6 +61,11 @@ stable identifier. Do not send secrets or execution settings.
 [merge-guard](https://github.com/mikomiel/merge-guard) checks reviews
 for this repository but is not a runtime dependency.
 
+## Performance
+
+Use the [synthetic benchmark](docs/benchmarks.md) to measure startup, memory
+and warm calls on Linux. It runs locally with no repository or hosted service.
+
 ## Contributing
 
 See [Contributing](CONTRIBUTING.md) for local checks and [Security](SECURITY.md)
