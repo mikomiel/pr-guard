@@ -46,10 +46,24 @@ jobs:
           go test -race ./...
           go build ./...
 
+  shared-scan:
+    permissions:
+      contents: read
+    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@4426a3c2432c921b988627558fd52873ac927329
+    with:
+      identifier-script: scripts/check_public.py
+      blob-config: scripts/blob-scan.toml
+
   public-content:
+    needs: shared-scan
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - name: Require the shared scan to succeed
+        env:
+          SCAN_RESULT: ${{ needs.shared-scan.result }}
+        run: test "$SCAN_RESULT" = success
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
