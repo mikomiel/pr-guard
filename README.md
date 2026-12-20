@@ -5,9 +5,10 @@
 
 A Go adapter for connecting MCP clients to pull request workflows without giving them a shell.
 
-**Preview: synthetic data only.** Connect an MCP client over stdio to ask
-about a single example pull request. The server does not read your repository,
-contact a forge, run commands or decide whether to merge. No release is available.
+**Preview: synthetic data only.** Use the CLI or connect an MCP client over
+stdio to ask about one example pull request. Neither interface reads your
+repository, contacts a forge, runs commands or decides whether to merge.
+No release is available.
 
 ## Try it
 
@@ -31,6 +32,42 @@ Call `status` with `{"pull_request":1}`. The structured result is:
 ```json
 {"synthetic":true,"pull_request":1,"head":"0123456789abcdef0123456789abcdef01234567","check":"success"}
 ```
+
+## Command line
+
+After building the executable, try the same read without an MCP client.
+
+```sh
+./pr-guard version
+./pr-guard doctor
+printf '%s\n' '{"pull_request":1}' | ./pr-guard read status
+```
+
+`version` reports the program and read contract versions. `doctor` checks
+the local synthetic backend by reading PR 1. It starts no listener. Both
+`doctor` and the last command return the same JSON object.
+
+```json
+{"version":1,"outcome":"ok","data":{"synthetic":true,"pull_request":1,"head":"0123456789abcdef0123456789abcdef01234567","check":"success"}}
+```
+
+Use `pr-guard read [--version N] NAME` with a tool name from the table
+below. Write one JSON argument object to stdin and close the stream.
+The limit is 64 KiB including whitespace. Use `{}` for `lanes`.
+Omitting `--version` selects contract version 1. Explicit versions are
+checked as supplied. A malformed command has no parsed version to report.
+The `data` field matches the MCP structured result.
+
+These commands write JSON to stdout and diagnostics to stderr. A failed
+read omits `data`. Check the process exit code before using the output.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Success |
+| 2 | Invalid command, arguments or version |
+| 3 | Refused by the backend or no backend available |
+| 4 | Uncertain outcome or I/O failure |
+| 130 | Canceled read, including Ctrl+C during a wait |
 
 ## Read-only tools
 
