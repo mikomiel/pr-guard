@@ -210,9 +210,13 @@ func TestPublishRefusals(t *testing.T) {
 	delete(p.checks, "docs")
 	refuse(owner, req)
 	p.checks["docs"] = "passed"
-	gitOutput(t, p.remote, "update-ref", p.ref, stale)
-	refuse(owner, req)
-	gitOutput(t, p.remote, "update-ref", p.ref, req.Base)
+	for _, target := range []struct{ dir, ref string }{
+		{path, "refs/heads/main"}, {p.remote, "refs/heads/main"}, {p.remote, p.ref},
+	} {
+		gitOutput(t, target.dir, "update-ref", target.ref, stale, req.Base)
+		refuse(owner, req)
+		gitOutput(t, target.dir, "update-ref", target.ref, req.Base, stale)
+	}
 	must(t, os.WriteFile(filepath.Join(path, "note"), []byte("new content"), 0600))
 	gitOutput(t, path, "add", "note")
 	refuse(owner, req)
@@ -222,8 +226,17 @@ func TestPublishRefusals(t *testing.T) {
 	gitOutput(t, path, "symbolic-ref", "HEAD", "refs/heads/main")
 	refuse(owner, req)
 	gitOutput(t, path, "update-ref", "--no-deref", "HEAD", req.Base)
+	// Keep paths and check evidence current so only the staging rule can refuse.
+	refuseCurrent := func() {
+		t.Helper()
+		req.Snapshot = p.preview(t.Context(), owner, req.Handle).Data.(contract.Report).Snapshot
+		p.checked = req.Snapshot
+		refuse(owner, req)
+	}
+	must(t, os.WriteFile(filepath.Join(path, "note"), []byte("unstaged"), 0600))
+	refuseCurrent()
+	must(t, os.WriteFile(filepath.Join(path, "note"), []byte("new content"), 0600))
 	must(t, os.WriteFile(filepath.Join(path, "extra"), []byte("untracked"), 0600))
-	req.Snapshot = p.preview(t.Context(), owner, req.Handle).Data.(contract.Report).Snapshot
-	p.checked = req.Snapshot
-	refuse(owner, req)
+	req.Paths = append(req.Paths, "extra")
+	refuseCurrent()
 }
