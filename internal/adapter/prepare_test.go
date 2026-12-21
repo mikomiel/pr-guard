@@ -26,6 +26,7 @@ type sandbox struct {
 }
 
 type reservation struct {
+	base  string
 	owner Identity
 	dir   os.FileInfo
 	link  string
@@ -76,6 +77,12 @@ tip
 M 100644 inline note
 data 5
 hello
+M 100644 inline remove
+data 3
+old
+M 100644 inline docs/guide
+data 4
+read
 
 done
 `)
@@ -128,7 +135,7 @@ func (s *sandbox) prepare(ctx context.Context, id Identity, repository, base str
 		if err != nil || !sameDir(path, dir) {
 			return unknown
 		}
-		s.lanes[handle] = reservation{id, dir, string(link)}
+		s.lanes[handle] = reservation{req.Base, id, dir, string(link)}
 		return contract.Response{Version: 1, Outcome: contract.OK, Data: contract.Workspace{
 			Repository: req.Repository, Base: req.Base, Handle: handle,
 		}}
@@ -138,6 +145,10 @@ func (s *sandbox) prepare(ctx context.Context, id Identity, repository, base str
 func (s *sandbox) resolve(id Identity, handle string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.resolveLocked(id, handle)
+}
+
+func (s *sandbox) resolveLocked(id Identity, handle string) string {
 	w, ok := s.lanes[handle]
 	if !ok || !s.allowed[id] || w.owner != id || !sameDir(s.root, s.parent) ||
 		!sameDir(filepath.Join(s.root, "sample.git"), s.source) {
