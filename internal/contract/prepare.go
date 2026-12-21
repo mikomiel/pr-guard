@@ -35,6 +35,14 @@ func Prepare(ctx context.Context, backend func(context.Context, PrepareRequest) 
 		!alias.MatchString(req.Repository) || !fullID.MatchString(req.Base) {
 		return Response{Version: version, Outcome: Invalid}
 	}
+	return workspaceCall(ctx, version, backend, req, func(data Payload) bool {
+		w, ok := data.(Workspace)
+		return ok && w.Repository == req.Repository && w.Base == req.Base && alias.MatchString(w.Handle)
+	})
+}
+
+// Both workspace operations require a complete reply for the original request.
+func workspaceCall[T any](ctx context.Context, version int, backend func(context.Context, T) Response, req T, valid func(Payload) bool) Response {
 	if ctx.Err() != nil {
 		return Response{Version: version, Outcome: Canceled}
 	}
@@ -45,8 +53,7 @@ func Prepare(ctx context.Context, backend func(context.Context, PrepareRequest) 
 	if res.Version == version {
 		switch res.Outcome {
 		case OK:
-			w, ok := res.Data.(Workspace)
-			if ok && w.Repository == req.Repository && w.Base == req.Base && alias.MatchString(w.Handle) {
+			if valid(res.Data) {
 				return res
 			}
 		case Invalid, Refused, Canceled, Uncertain:

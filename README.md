@@ -156,6 +156,28 @@ and real linked Git worktrees. Only the [test backend](internal/adapter/prepare_
 creates them, under an exclusively controlled temporary directory. It models
 substitution between calls, not a hostile process racing filesystem access.
 
+## Workspace preview (contract only)
+
+[Preview](internal/contract/preview.go) version 1 takes only `{"handle":"work-1"}`.
+It is separate from the example PR's `publish_requirements` read. Neither the
+CLI nor the MCP server exposes workspace operations.
+
+The backend checks ownership and reports the workspace, a snapshot ID,
+changes and requirements. Each change includes Git's two status columns
+(index and working tree), a repository-relative path and, for a rename or
+copy, the original path in `from`. Untracked files appear individually as
+`??`. Each requirement names its evidence state: `passed`, `failed` or `missing`.
+A successful preview means the report is available, not that checks passed.
+
+Run `go test -race ./internal/... -run TestPreview`. The disposable backend
+requires tests and adds a documentation check if either path touches `docs/`.
+It reports missing evidence rather than running checks. It compares against
+the prepared commit, refuses a moved HEAD and uses Git's rename detection.
+A move Git does not pair appears as separate removal and addition entries.
+The snapshot covers the base, index entries, status and working files in
+this fixture. It grants no permission: a publisher must recheck the current
+state and evidence independently.
+
 ## Performance
 
 Use the [synthetic benchmark](docs/benchmarks.md) to measure startup, memory
