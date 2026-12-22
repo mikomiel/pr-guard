@@ -17,23 +17,20 @@ type PublishRequest struct {
 	Paths       []string `json:"paths"`
 }
 
-// Publication records observed revisions. An empty remote tip means unknown.
-// With an uncertain outcome, the tip can also be another commit.
+// Publication records observed revisions. An empty commit or remote tip means
+// unknown. With an uncertain outcome, the tip can also be another commit.
 type Publication struct {
 	Handle      string `json:"handle"`
 	Base        string `json:"base"`
 	ExpectedTip string `json:"expected_tip"`
 	Snapshot    string `json:"snapshot"`
-	Commit      string `json:"commit"`
+	Commit      string `json:"commit,omitempty"`
 	RemoteTip   string `json:"remote_tip,omitempty"`
 }
 
 func (Publication) Operation() Operation { return OpPublish }
 
 func (r *PublishRequest) parse(args json.RawMessage) problem {
-	if !utf8.Valid(args) {
-		return problem{reason: MalformedArguments}
-	}
 	var handle, base, tip, snapshot, paths json.RawMessage
 	if bad := decodeFields(args, map[string]*json.RawMessage{
 		"handle": &handle, "base": &base, "expected_tip": &tip, "snapshot": &snapshot, "paths": &paths,
@@ -54,7 +51,7 @@ func (r *PublishRequest) parse(args json.RawMessage) problem {
 	}
 	seen := make(map[string]bool)
 	for _, path := range r.Paths {
-		// encoding/json substitutes the replacement rune for lone surrogates.
+		// encoding/json substitutes the replacement rune for invalid text.
 		if !validPath(path) || strings.ContainsRune(path, utf8.RuneError) || seen[path] {
 			return problem{InvalidValue, "paths"}
 		}
@@ -70,13 +67,14 @@ func Publish(ctx context.Context, backend func(context.Context, PublishRequest) 
 	bad := req.parse(args)
 	return dispatch(ctx, backend, version, req, bad, func(outcome Outcome, data Payload) bool {
 		p, ok := data.(Publication)
-		if !ok || p.Handle != req.Handle || p.Base != req.Base || p.ExpectedTip != req.ExpectedTip || p.Snapshot != req.Snapshot ||
-			!fullID.MatchString(p.Commit) || len(p.Commit) != len(req.Base) || p.Commit == req.Base || p.Commit == req.ExpectedTip {
+		if !ok || p.Handle != req.Handle || p.Base != req.Base || p.ExpectedTip != req.ExpectedTip || p.Snapshot != req.Snapshot {
 			return false
 		}
+		isID := func(id string) bool { return fullID.MatchString(id) && len(id) == len(req.Base) }
+		commit := isID(p.Commit) && p.Commit != req.Base && p.Commit != req.ExpectedTip
 		if outcome == OK {
-			return p.RemoteTip == p.Commit
+			return commit && p.RemoteTip == p.Commit
 		}
-		return p.RemoteTip == "" || (fullID.MatchString(p.RemoteTip) && len(p.RemoteTip) == len(p.Commit))
+		return (commit && p.RemoteTip == "") || ((commit || p.Commit == "") && isID(p.RemoteTip))
 	})
 }

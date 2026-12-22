@@ -49,6 +49,7 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 			}
 			n, err := strconv.Atoi(args[2])
 			if err != nil || strconv.Itoa(n) != args[2] {
+				result = map[string]any{"outcome": contract.Invalid, "reason": contract.UnsupportedVersion}
 				break
 			}
 			version = n
@@ -83,11 +84,11 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 }
 
 func readCLI(ctx context.Context, in io.Reader, backend contract.Backend, version int, op contract.Operation) contract.Response {
-	res := contract.Response{Version: version, Outcome: contract.Invalid, Reason: contract.MalformedArguments}
+	res := contract.Response{Version: version, Outcome: contract.Invalid, Reason: contract.UnsupportedVersion}
 	if version != contract.Version {
-		res.Reason = contract.UnsupportedVersion
 		return res
 	}
+	res.Reason = contract.ArgumentsTooLarge
 	// The one-shot command must also respond to Ctrl+C while stdin is open.
 	var raw []byte
 	var err error

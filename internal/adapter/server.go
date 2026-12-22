@@ -3,6 +3,7 @@ package adapter
 
 import (
 	"context"
+	"slices"
 	"strconv"
 
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -32,33 +33,42 @@ func resolvedServer(resolve Resolver) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "pr-guard", Version: "dev"}, &mcp.ServerOptions{
 		Capabilities: &mcp.ServerCapabilities{},
 	})
-	addRead[pullInput, contract.CheckSummary](s, backend, contract.Status, "Read a synthetic PR check at a fixed commit. Not merge authorization.")
-	addRead[struct{}, contract.LaneList](s, backend, contract.Lanes, "List synthetic workspaces and their PR heads.")
-	addRead[pullInput, contract.RequiredChecks](s, backend, contract.PublishRequirements, "List checks required for the synthetic change. Does not publish.")
-	addRead[pullInput, contract.PullState](s, backend, contract.WorkflowStatus, "Read the synthetic PR state and draft flag.")
-	addRead[pullInput, contract.CheckResult](s, backend, contract.CIStatus, "Read the synthetic check result, run and attempt.")
-	addRead[waitInput, contract.Event](s, backend, contract.WaitEvent, "Wait for the synthetic CI completion after a cursor or return a timeout.")
-	s.AddReceivingMiddleware(inputErrors)
+	reads := []string{
+		addRead[pullInput, contract.CheckSummary](s, backend, contract.Status, "Read a synthetic PR check at a fixed commit. Not merge authorization."),
+		addRead[struct{}, contract.LaneList](s, backend, contract.Lanes, "List synthetic workspaces and their PR heads."),
+		addRead[pullInput, contract.RequiredChecks](s, backend, contract.PublishRequirements, "List checks required for the synthetic change. Does not publish."),
+		addRead[pullInput, contract.PullState](s, backend, contract.WorkflowStatus, "Read the synthetic PR state and draft flag."),
+		addRead[pullInput, contract.CheckResult](s, backend, contract.CIStatus, "Read the synthetic check result, run and attempt."),
+		addRead[waitInput, contract.Event](s, backend, contract.WaitEvent, "Wait for the synthetic CI completion after a cursor or return a timeout."),
+	}
+	s.AddReceivingMiddleware(inputErrors(reads))
 	return s
 }
 
 // The SDK rejects some arguments before it calls a typed tool, but it reports an
 // error from the tool itself in the same way. Only the contract can say that a
-// request was invalid and never reached a backend. Otherwise the tool may have
-// acted. Never pass on the SDK's text, which can include caller data.
-func inputErrors(next mcp.MethodHandler) mcp.MethodHandler {
-	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-		result, err := next(ctx, method, req)
-		if r, ok := result.(*mcp.CallToolResult); ok && err == nil && r != nil && r.IsError && r.Meta[outcomeKey] == nil {
-			if call, ok := req.(*mcp.CallToolRequest); ok {
-				res := read(ctx, nil, call)
-				if res.Outcome == contract.Invalid && res.Reason != contract.UnknownOperation {
-					return toolResult(res), nil
+// request was invalid and never reached a backend, and only for the reads
+// registered here. Any other tool may have acted, so its error is uncertain. A
+// new write tool must validate its arguments itself to report them as invalid.
+//
+// This does not cover a tool that replaces a read under the same name: its error
+// is still invalid if the contract rejects the request.
+//
+// The SDK's text can include caller data, so it never enters a tool result.
+func inputErrors(reads []string) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			result, err := next(ctx, method, req)
+			if r, ok := result.(*mcp.CallToolResult); ok && err == nil && r != nil && r.IsError && r.Meta[outcomeKey] == nil {
+				if call, ok := req.(*mcp.CallToolRequest); ok && slices.Contains(reads, call.Params.Name) {
+					if res := read(ctx, nil, call); res.Outcome == contract.Invalid {
+						return toolResult(res), nil
+					}
 				}
+				return toolResult(contract.Response{Outcome: contract.Uncertain}), nil
 			}
-			return toolResult(contract.Response{Outcome: contract.Uncertain}), nil
+			return result, err
 		}
-		return result, err
 	}
 }
 
@@ -94,14 +104,15 @@ func read(ctx context.Context, backend contract.Backend, req *mcp.CallToolReques
 		}
 		version = n
 	}
-	op, args := contract.Operation(req.Params.Name), req.Params.Arguments
-	if op == contract.Lanes && args == nil {
+	args := req.Params.Arguments
+	if args == nil { // The protocol lets a client leave them out.
 		args = []byte("{}")
 	}
-	return contract.Read(ctx, backend, version, op, args)
+	return contract.Read(ctx, backend, version, contract.Operation(req.Params.Name), args)
 }
 
-func addRead[In any, Out contract.Payload](s *mcp.Server, backend func(*mcp.ServerSession) contract.Backend, op contract.Operation, description string) {
+// addRead returns the name under which it registered the read.
+func addRead[In any, Out contract.Payload](s *mcp.Server, backend func(*mcp.ServerSession) contract.Backend, op contract.Operation, description string) string {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: string(op), Description: description,
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)},
@@ -117,4 +128,5 @@ func addRead[In any, Out contract.Payload](s *mcp.Server, backend func(*mcp.Serv
 		}
 		return toolResult(r), out, nil
 	})
+	return string(op)
 }
