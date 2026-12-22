@@ -28,7 +28,7 @@ type Sandbox struct {
 	source  os.FileInfo
 	allowed map[string]bool // By principal.
 	records *Records
-	dirs    map[string]os.FileInfo // Workspace directories as this Sandbox first saw them.
+	dirs    map[string]os.FileInfo // Workspace directories as this Sandbox first verified them.
 	busy    map[string]bool        // Workspaces with a running write.
 }
 
@@ -185,14 +185,11 @@ func (s *Sandbox) pathLocked(handle string, lane record) string {
 		return ""
 	}
 	path := filepath.Join(s.root, handle)
-	if s.dirs[handle] == nil { // Only after a restart.
-		dir, err := os.Lstat(path)
-		if err != nil {
-			return ""
-		}
-		s.dirs[handle] = dir
+	dir := s.dirs[handle]
+	if dir == nil { // Only after a restart.
+		dir, _ = os.Lstat(path)
 	}
-	if !sameDir(path, s.dirs[handle]) {
+	if dir == nil || !sameDir(path, dir) {
 		return ""
 	}
 	file := filepath.Join(path, ".git")
@@ -203,5 +200,6 @@ func (s *Sandbox) pathLocked(handle string, lane record) string {
 	if link, err := os.ReadFile(file); err != nil || string(link) != lane.Link {
 		return ""
 	}
+	s.dirs[handle] = dir
 	return path
 }

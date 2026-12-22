@@ -18,6 +18,7 @@ type Publisher struct {
 	Checked         string            // Snapshot that Checks belongs to.
 	Checks          map[string]string // Evidence by requirement name.
 	Lose            string            // Drop the reply after "commit" or "push".
+	BeforeCommit    func()            // Runs after the checks, before the first effect.
 	BeforePush      func()            // Runs after the commit, during the write.
 	Commits, Pushes int               // Commits created and pushes attempted.
 }
@@ -104,8 +105,13 @@ func (p *Publisher) Publish(ctx context.Context, by Caller, req contract.Publish
 	if !ok || exit.ExitCode() != 1 || ctx.Err() != nil {
 		return refused
 	}
+	if p.BeforeCommit != nil {
+		p.BeforeCommit()
+	}
+	if !p.mark(req.Handle, true) {
+		return refuse(req.Version, contract.BackendUnavailable)
+	}
 	accepted = true
-	p.mark(by, req.Handle, true)
 	unknown := contract.Response{Version: req.Version, Outcome: contract.Uncertain}
 	tree, err := Git(ctx, path, "write-tree").Output()
 	if err != nil {
@@ -142,6 +148,6 @@ func (p *Publisher) Publish(ctx context.Context, by Caller, req contract.Publish
 		unknown.Data = evidence
 		return unknown
 	}
-	p.mark(by, req.Handle, false)
+	p.mark(req.Handle, false) // If this fails, the publication is still confirmed.
 	return contract.Response{Version: req.Version, Outcome: contract.OK, Data: evidence}
 }

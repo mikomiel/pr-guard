@@ -123,13 +123,20 @@ func (s *Sandbox) begin(by Caller, handle string) (end func(accepted bool), reas
 	}, ""
 }
 
-// mark records whether the running write still lacks a confirmed effect.
-func (s *Sandbox) mark(by Caller, handle string, unresolved bool) {
+// mark records whether the running write still lacks a confirmed effect. It does
+// not authorize the caller again, because a write that has started runs to its
+// end. Without a readable record it changes nothing and returns false.
+func (s *Sandbox) mark(handle string, unresolved bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	lane, _ := s.findLocked(by, handle)
+	lanes, ok := s.records.load()
+	lane, found := lanes[handle]
+	if !ok || !found {
+		return false
+	}
 	lane.Unresolved = unresolved
 	s.saveLocked(handle, lane)
+	return true
 }
 
 func (s *Sandbox) saveLocked(handle string, lane record) {

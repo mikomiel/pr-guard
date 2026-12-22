@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -308,6 +309,22 @@ func TestOwnershipRestart(t *testing.T) {
 	}
 	restart(records, "alice")
 	o.holder(alice, "self")
+
+	// A directory that fails the checks is not remembered as the workspace.
+	restart(records, "alice")
+	path, moved := filepath.Join(o.root, "work-1"), filepath.Join(o.root, "moved")
+	if err := errors.Join(os.Rename(path, moved), os.Mkdir(path, 0700), os.WriteFile(filepath.Join(path, ".git"), []byte("gitdir: other\n"), 0600)); err != nil {
+		t.Fatal(err)
+	}
+	if got := o.Resolve(alice, "work-1"); got != "" {
+		t.Fatalf("resolved another directory: %s", got)
+	}
+	if err := errors.Join(os.RemoveAll(path), os.Rename(moved, path)); err != nil {
+		t.Fatal(err)
+	}
+	if got := o.Resolve(alice, "work-1"); got != path {
+		t.Fatalf("got %q", got)
+	}
 }
 
 // publisher has a staged change in work-1 with passed checks.
@@ -415,6 +432,89 @@ func TestOwnershipUnresolvedWrite(t *testing.T) {
 		if p.Commits != 1 || p.tip() != tip {
 			t.Fatal("a claim or a refused write had an effect")
 		}
+	}
+}
+
+// The record comes before the first effect, so it also covers a failed commit.
+func TestOwnershipFailedCommit(t *testing.T) {
+	p := newPublisher(t)
+	lock := filepath.Join(p.ownership.root, "sample.git", "worktrees", "work-1", "HEAD.lock")
+	if err := os.WriteFile(lock, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.publish(alice); got.Outcome != contract.Uncertain || p.Pushes != 0 {
+		t.Fatalf("got %+v", got)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	p.refused(p.publish(alice), "unresolved")
+}
+
+// An operator can change or lose the records while a write runs.
+func TestOwnershipRecordsChangeDuringWrite(t *testing.T) {
+	for _, damaged := range []string{"{", "{}", `{"work-1":1}`} {
+		p := newPublisher(t)
+		p.BeforeCommit = func() { p.ownership.records.JSON = []byte(damaged) }
+		p.refused(p.publish(alice), "backend_unavailable")
+		if got := string(p.ownership.records.JSON); got != damaged || p.Commits != 0 {
+			t.Fatalf("records %s, %d commits", got, p.Commits)
+		}
+
+		p = newPublisher(t)
+		p.BeforePush = func() { p.ownership.records.JSON = []byte(damaged) }
+		if got := p.publish(alice); got.Outcome != contract.OK || p.Pushes != 1 {
+			t.Fatalf("got %+v", got)
+		}
+		if got := string(p.ownership.records.JSON); got != damaged {
+			t.Fatalf("records were replaced with %s", got)
+		}
+	}
+
+	// A write that has started runs to its end, also after the principal changed.
+	p := newPublisher(t)
+	var want record
+	p.BeforePush = func() {
+		lanes, _ := p.ownership.records.load()
+		want = lanes["work-1"]
+		want.Principal = "bob"
+		p.Publisher.saveLocked("work-1", want) // Nothing else runs now.
+	}
+	if got := p.publish(alice); got.Outcome != contract.OK {
+		t.Fatalf("got %+v", got)
+	}
+	want.Unresolved = false
+	if lanes, ok := p.ownership.records.load(); !ok || lanes["work-1"] != want {
+		t.Fatalf("got %+v, want %+v", lanes, want)
+	}
+}
+
+// The requests run at the same time to let the race detector see them.
+func TestOwnershipParallelRequests(t *testing.T) {
+	p := newPublisher(t)
+	var wg sync.WaitGroup
+	several := func(call func() contract.Response) {
+		wg.Go(func() {
+			for range 5 {
+				if got := call(); got.Outcome != contract.OK && got.Outcome != contract.Refused {
+					t.Errorf("got %+v", got)
+				}
+			}
+		})
+	}
+	p.BeforePush = func() { several(func() contract.Response { return p.release(alice) }) }
+	several(func() contract.Response { return p.claim(second, "work-1") })
+	several(func() contract.Response { return p.release(second) })
+	several(func() contract.Response { return p.lanes(second, `{}`) })
+	several(func() contract.Response { return p.preview(alice, "work-1") })
+	several(func() contract.Response { return p.publish(second) })
+	// alice holds the workspace until the push, so this one succeeds.
+	if got := p.publish(alice); got.Outcome != contract.OK {
+		t.Errorf("got %+v", got)
+	}
+	wg.Wait()
+	if p.Commits != 1 || p.Pushes != 1 || p.tip() == p.base {
+		t.Fatalf("%d commits, %d pushes", p.Commits, p.Pushes)
 	}
 }
 
