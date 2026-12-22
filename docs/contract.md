@@ -323,7 +323,11 @@ go test ./internal/adapter -run TestConformance -v -args \
   -backend=/usr/local/bin/my-backend -repository=sample -pull-request=7
 ```
 
-The test sends only reads. It skips those that the program does not support.
+With these flags, the test creates nothing. To also check `prepare`, add `-base`
+with the full commit ID of the repository's current tip. The test then creates
+one workspace, which you must remove yourself. It skips operations that the
+program does not support.
+
 It checks the format and the refusals, but cannot tell whether an answer is true
 or a list is complete. On a failure it prints the program's reply and stderr,
 which can contain private data.

@@ -21,19 +21,20 @@ var (
 	backendPath = flag.String("backend", "", "absolute path of the program that TestConformance checks instead of the example")
 	backendRepo = flag.String("repository", "", "repository that the program can read")
 	backendPull = flag.Int64("pull-request", 0, "pull request in that repository")
+	backendBase = flag.String("base", "", "current tip of that repository. With it, the test creates a workspace")
 )
 
 // TestConformance checks a backend program. docs/contract.md tells its author
-// how to run it. Every request is a read.
+// how to run it. Only -base makes it create something.
 func TestConformance(t *testing.T) {
-	path, repo, pull := *backendPath, *backendRepo, *backendPull
-	if path == "" && repo == "" && pull == 0 {
-		path, repo, pull = filepath.Join(t.TempDir(), "backend"), "sample", 7
+	path, repo, pull, base := *backendPath, *backendRepo, *backendPull, *backendBase
+	if path == "" && repo == "" && pull == 0 && base == "" {
+		path, repo, pull, base = filepath.Join(t.TempDir(), "backend"), "sample", 7, "76543210fedcba9876543210fedcba9876543210"
 		if out, err := exec.Command("go", "build", "-o", path, "../../examples/backend").CombinedOutput(); err != nil {
 			t.Fatalf("build the example: %v\n%s", err, out)
 		}
 	} else if path == "" || repo == "" || pull == 0 {
-		t.Fatal("-backend, -repository and -pull-request belong together")
+		t.Fatal("-backend, -repository and -pull-request belong together, and -base needs them")
 	}
 	p, err := NewProgram(t.Context(), path)
 	if err != nil {
@@ -106,24 +107,104 @@ func TestConformance(t *testing.T) {
 		"unknown operation": {1, "pr_guard_does_not_exist"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := ask(t, path, tc.version, tc.op, "{}")
+			got := ask(t, path, tc.version, testSession, tc.op, "{}")
 			want := fmt.Sprintf(`{"version":%d,"outcome":"refused","reason":"backend_unavailable"}`, tc.version)
 			if !reflect.DeepEqual(jsonValue(t, got), jsonValue(t, []byte(want))) {
 				t.Errorf("got %s, want %s", got, want)
 			}
 		})
 	}
+
+	t.Run("unknown handle", func(t *testing.T) {
+		res := askSession(t, path, testSession, "preview", `{"handle":"pr-guard-does-not-exist"}`)
+		if res.Reason == contract.BackendUnavailable {
+			t.Skip("the program does not support preview")
+		}
+		if res.Outcome != contract.Refused || res.Reason != contract.UnknownWorkspace {
+			t.Errorf("got %+v, want refused with unknown_workspace", res)
+		}
+	})
+	t.Run("workspace", func(t *testing.T) {
+		if base == "" {
+			t.Skip("creates a workspace, so it needs -base")
+		}
+		checkWorkspace(t, path, repo, base)
+	})
+	// Last, because it ends the lease of the new workspace.
+	t.Run("release", func(t *testing.T) {
+		res := askSession(t, path, testSession, "release", "{}")
+		if res.Reason == contract.BackendUnavailable {
+			t.Skip("the program does not support release")
+		}
+		if res.Outcome != contract.OK {
+			t.Errorf("got %+v, want ok", res)
+		}
+	})
 }
 
-// askRead checks the reply to one valid read with the rules of the adapter. It
-// also rejects fields that the contract does not define, because the adapter
-// drops them silently.
+const testSession = "0000000000000000000000000000000000000000000000000000000000000001"
+
+// checkWorkspace creates one workspace, but only after the program has refused
+// the requests that must not create one.
+func checkWorkspace(t *testing.T, path, repo, base string) {
+	prepare := func(session, repo, base string) contract.Response {
+		return askSession(t, path, session, "prepare", fmt.Sprintf(`{"repository":%q,"base":%q}`, repo, base))
+	}
+	res := prepare(testSession, repo, strings.Repeat("0", len(base)))
+	if res.Reason == contract.BackendUnavailable {
+		t.Skip("the program does not support prepare")
+	}
+	if res.Outcome != contract.Refused {
+		t.Fatalf("with a base that is not the tip: got %+v, want refused", res)
+	}
+	if res := prepare(testSession, "pr-guard-does-not-exist", base); res.Outcome != contract.Refused {
+		t.Fatalf("in an unknown repository: got %+v, want refused", res)
+	}
+	if res := prepare("", repo, base); res.Outcome != contract.Refused {
+		t.Fatalf("without a session: got %+v, want refused", res)
+	}
+
+	res = prepare(testSession, repo, base)
+	if res.Outcome != contract.OK {
+		t.Fatalf("got %+v, want ok", res)
+	}
+	created := res.Data.(contract.Workspace)
+	t.Logf("created the workspace %s", created.Handle)
+	lanes := askRead(t, path, "lanes", "{}")
+	list, _ := lanes.Data.(contract.LaneList)
+	if !slices.ContainsFunc(list.Lanes, func(l contract.Lane) bool {
+		return l.Handle == created.Handle && l.Repository == repo && l.Base == base
+	}) {
+		t.Errorf("lanes does not show the workspace: %+v", lanes)
+	}
+	res = askSession(t, path, testSession, "preview", fmt.Sprintf(`{"handle":%q}`, created.Handle))
+	if report, _ := res.Data.(contract.Report); report.Workspace != created {
+		t.Errorf("preview: got %+v, want a report for %+v", res, created)
+	}
+}
+
 func askRead(t *testing.T, path, op, args string) contract.Response {
 	t.Helper()
-	raw := ask(t, path, contract.Version, op, args)
-	res := contract.Read(t.Context(), func(context.Context, contract.Request) contract.Response {
-		return decodeReply(programRequest{Version: contract.Version, Operation: contract.Operation(op)}, raw)
-	}, contract.Version, contract.Operation(op), []byte(args))
+	return askSession(t, path, testSession, op, args)
+}
+
+// askSession checks the reply to one valid request with the rules of the adapter. It
+// also rejects fields that the contract does not define, because the adapter
+// drops them silently.
+func askSession(t *testing.T, path, session, op, args string) (res contract.Response) {
+	t.Helper()
+	ctx, version, raw := t.Context(), contract.Version, ask(t, path, contract.Version, session, op, args)
+	reply := decodeReply(programRequest{Version: version, Operation: contract.Operation(op)}, raw)
+	switch contract.Operation(op) {
+	case contract.OpPrepare:
+		res = contract.Prepare(ctx, func(context.Context, contract.PrepareRequest) contract.Response { return reply }, version, []byte(args))
+	case contract.OpPreview:
+		res = contract.Preview(ctx, func(context.Context, contract.PreviewRequest) contract.Response { return reply }, version, []byte(args))
+	case contract.OpRelease:
+		res = contract.ReleaseLeases(ctx, func(context.Context, contract.ReleaseLeasesRequest) contract.Response { return reply }, version)
+	default:
+		res = contract.Read(ctx, func(context.Context, contract.Request) contract.Response { return reply }, version, contract.Operation(op), []byte(args))
+	}
 	if res.Outcome == contract.Uncertain {
 		t.Fatalf("the adapter does not accept this reply to %s %s: %s", op, args, raw)
 	}
@@ -138,14 +219,21 @@ func askRead(t *testing.T, path, op, args string) contract.Response {
 }
 
 // ask runs the program like the adapter, but shows what went wrong.
-func ask(t *testing.T, path string, version int, op, args string) []byte {
+func ask(t *testing.T, path string, version int, session, op, args string) []byte {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), readLimit)
+	limit := readLimit
+	if op == string(contract.OpPrepare) {
+		limit = writeLimit
+	}
+	if session != "" {
+		session = fmt.Sprintf(`"session":%q,`, session)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path)
 	cmd.Env, cmd.Dir, cmd.WaitDelay = []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, "/", stopGrace
 	// A later version of the adapter can add a field.
-	cmd.Stdin = strings.NewReader(fmt.Sprintf(`{"version":%d,"session":"%064d","operation":%q,"arguments":%s,"added_later":{}}`, version, 1, op, args))
+	cmd.Stdin = strings.NewReader(fmt.Sprintf(`{"version":%d,%s"operation":%q,"arguments":%s,"added_later":{}}`, version, session, op, args))
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	start := time.Now()
