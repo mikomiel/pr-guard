@@ -20,6 +20,11 @@ const (
 	WorkflowStatus      Operation = "workflow_status"
 	CIStatus            Operation = "ci_status"
 	WaitEvent           Operation = "wait_event"
+
+	// Workspace operations. Read does not accept them.
+	OpPrepare Operation = "prepare"
+	OpPreview Operation = "preview"
+	OpPublish Operation = "publish"
 )
 
 // Request contains only validated arguments for the selected operation.
@@ -57,7 +62,18 @@ type Backend func(context.Context, Request) Response
 // Read validates the caller's version and arguments before invoking a backend once.
 func Read(ctx context.Context, backend Backend, version int, op Operation, args json.RawMessage) Response {
 	req := Request{Version: version, Operation: op}
-	if version != Version || !req.parse(args) {
+	parsed := req.parse(args)
+	return dispatch(ctx, backend, version, req, parsed, func(outcome Outcome, data Payload) bool {
+		return outcome == OK && reflect.ValueOf(data).Kind() == reflect.Struct && data.Operation() == op
+	})
+}
+
+// dispatch is the only path to a backend. It calls at most once and never
+// infers failure from a lost or mismatched reply, even if the caller has since
+// canceled. Only an ok or uncertain reply can carry data, and only if accept
+// ties that data to this request.
+func dispatch[T any](ctx context.Context, backend func(context.Context, T) Response, version int, req T, parsed bool, accept func(Outcome, Payload) bool) Response {
+	if version != Version || !parsed {
 		return Response{Version: version, Outcome: Invalid}
 	}
 	if ctx.Err() != nil {
@@ -66,15 +82,14 @@ func Read(ctx context.Context, backend Backend, version int, op Operation, args 
 	if backend == nil {
 		return Response{Version: version, Outcome: Refused}
 	}
-
 	res := backend(ctx, req)
 	if res.Version == version {
 		switch res.Outcome {
-		case OK:
-			if reflect.ValueOf(res.Data).Kind() == reflect.Struct && res.Data.Operation() == op {
+		case OK, Uncertain:
+			if accept(res.Outcome, res.Data) {
 				return res
 			}
-		case Invalid, Refused, Canceled, Uncertain:
+		case Invalid, Refused, Canceled:
 			if res.Data == nil {
 				return res
 			}

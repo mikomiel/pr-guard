@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/mikomiel/pr-guard/internal/contract"
 )
 
 // All six reads describe the same immutable example, not a local repository.
@@ -18,98 +20,51 @@ type pullInput struct {
 	PullRequest int `json:"pull_request" jsonschema:"Positive pull request number. The example contains only PR 1."`
 }
 
-// Revision identifies the fixture shared by all pull request observations.
-type Revision struct {
-	Synthetic   bool   `json:"synthetic"`
-	PullRequest int    `json:"pull_request"`
-	Head        string `json:"head"`
-}
-
-func (in pullInput) resolve(ctx context.Context) (Revision, error) {
+func (in pullInput) resolve(ctx context.Context) (contract.Revision, error) {
 	if err := ctx.Err(); err != nil {
-		return Revision{}, err
+		return contract.Revision{}, err
 	}
 	if in.PullRequest < 1 {
-		return Revision{}, errors.New("pull_request must be positive")
+		return contract.Revision{}, errors.New("pull_request must be positive")
 	}
 	if in.PullRequest != examplePR {
-		return Revision{}, errors.New("pull request not found in example")
+		return contract.Revision{}, errors.New("pull request not found in example")
 	}
-	return Revision{Synthetic: true, PullRequest: examplePR, Head: exampleHead}, nil
+	return contract.Revision{Synthetic: true, PullRequest: examplePR, Head: exampleHead}, nil
 }
 
-type observation struct {
-	Revision
-	Check string `json:"check"`
-}
-
-func status(ctx context.Context, in pullInput) (observation, error) {
+func status(ctx context.Context, in pullInput) (contract.CheckSummary, error) {
 	return ExampleStatus(ctx, in.PullRequest)
 }
 
 // ExampleStatus lets the benchmark time the same synthetic read without MCP.
-func ExampleStatus(ctx context.Context, number int) (observation, error) {
+func ExampleStatus(ctx context.Context, number int) (contract.CheckSummary, error) {
 	rev, err := (pullInput{PullRequest: number}).resolve(ctx)
-	return observation{Revision: rev, Check: conclusion}, err
+	return contract.CheckSummary{Revision: rev, Check: conclusion}, err
 }
 
-type lane struct {
-	Lane        string `json:"lane"`
-	PullRequest int    `json:"pull_request"`
-	Head        string `json:"head"`
+func lanes(ctx context.Context, _ struct{}) (contract.LaneList, error) {
+	return contract.LaneList{Synthetic: true, Lanes: []contract.Lane{{Lane: "example", PullRequest: examplePR, Head: exampleHead}}}, ctx.Err()
 }
 
-type listing struct {
-	Synthetic bool   `json:"synthetic"`
-	Lanes     []lane `json:"lanes"`
-}
-
-func lanes(ctx context.Context, _ struct{}) (listing, error) {
-	return listing{Synthetic: true, Lanes: []lane{{Lane: "example", PullRequest: examplePR, Head: exampleHead}}}, ctx.Err()
-}
-
-type preview struct {
-	Revision
-	RequiredChecks []string `json:"required_checks"`
-}
-
-func requirements(ctx context.Context, in pullInput) (preview, error) {
+func requirements(ctx context.Context, in pullInput) (contract.RequiredChecks, error) {
 	rev, err := in.resolve(ctx)
-	return preview{Revision: rev, RequiredChecks: []string{checkName}}, err
+	return contract.RequiredChecks{Revision: rev, Checks: []string{checkName}}, err
 }
 
-type pullState struct {
-	Revision
-	State string `json:"state"`
-	Draft bool   `json:"draft"`
-}
-
-func workflow(ctx context.Context, in pullInput) (pullState, error) {
+func workflow(ctx context.Context, in pullInput) (contract.PullState, error) {
 	rev, err := in.resolve(ctx)
-	return pullState{Revision: rev, State: "open"}, err
+	return contract.PullState{Revision: rev, State: "open"}, err
 }
 
-// Run binds a check result and its completion event to the same attempt.
-type Run struct {
-	Revision
-	RunID   int `json:"run"`
-	Attempt int `json:"attempt"`
-}
-
-func (in pullInput) run(ctx context.Context) (Run, error) {
+func (in pullInput) run(ctx context.Context) (contract.Run, error) {
 	rev, err := in.resolve(ctx)
-	return Run{Revision: rev, RunID: 1, Attempt: 1}, err
+	return contract.Run{Revision: rev, RunID: 1, Attempt: 1}, err
 }
 
-type checkResult struct {
-	Run
-	Check      string `json:"check"`
-	Conclusion string `json:"conclusion"`
-}
-
-func ci(ctx context.Context, in pullInput) (checkResult, error) {
+func ci(ctx context.Context, in pullInput) (contract.CheckResult, error) {
 	run, err := in.run(ctx)
-	return checkResult{Run: run, Check: checkName, Conclusion: conclusion}, err
+	return contract.CheckResult{Run: run, Check: checkName, Conclusion: conclusion}, err
 }
 
 type waitInput struct {
@@ -118,33 +73,27 @@ type waitInput struct {
 	TimeoutMS int `json:"timeout_ms" jsonschema:"Maximum wait in milliseconds (1 to 30000)."`
 }
 
-type event struct {
-	Run
-	Cursor int    `json:"cursor"`
-	Event  string `json:"event"`
-}
-
-func waitEvent(ctx context.Context, in waitInput) (event, error) {
+func waitEvent(ctx context.Context, in waitInput) (contract.Event, error) {
 	run, err := in.run(ctx)
 	if err != nil {
-		return event{}, err
+		return contract.Event{}, err
 	}
 	if in.After < 0 || in.After > 1 {
-		return event{}, errors.New("after must be 0 or 1")
+		return contract.Event{}, errors.New("after must be 0 or 1")
 	}
 	if in.TimeoutMS < 1 || in.TimeoutMS > 30000 {
-		return event{}, errors.New("timeout_ms must be between 1 and 30000")
+		return contract.Event{}, errors.New("timeout_ms must be between 1 and 30000")
 	}
 	if in.After == 0 {
-		return event{Run: run, Cursor: 1, Event: "ci_completed"}, nil
+		return contract.Event{Run: run, Cursor: 1, Event: "ci_completed"}, nil
 	}
 	// The fixture has no second event. Cancellation is not a timeout observation.
 	timer := time.NewTimer(time.Duration(in.TimeoutMS) * time.Millisecond)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return event{}, ctx.Err()
+		return contract.Event{}, ctx.Err()
 	case <-timer.C:
-		return event{Run: run, Cursor: 1, Event: "timeout"}, ctx.Err()
+		return contract.Event{Run: run, Cursor: 1, Event: "timeout"}, ctx.Err()
 	}
 }

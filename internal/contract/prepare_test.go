@@ -57,6 +57,7 @@ func TestPrepareOnce(t *testing.T) {
 		{Response{}, Uncertain},
 		{Response{2, OK, ok}, Uncertain},
 		{Response{1, Refused, ok}, Uncertain},
+		{Response{1, Uncertain, ok}, Uncertain},
 		{Response{1, OK, fixture{"prepare"}}, Uncertain},
 		{Response{1, OK, Workspace{"other", base, "work-1"}}, Uncertain},
 		{Response{1, OK, Workspace{"sample", base[:40], "work-1"}}, Uncertain},

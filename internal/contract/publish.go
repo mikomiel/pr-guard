@@ -27,7 +27,7 @@ type Publication struct {
 	RemoteTip   string `json:"remote_tip,omitempty"`
 }
 
-func (Publication) Operation() Operation { return "publish" }
+func (Publication) Operation() Operation { return OpPublish }
 
 func (r *PublishRequest) parse(args json.RawMessage) bool {
 	var handle, base, tip, snapshot, paths json.RawMessage
@@ -54,34 +54,13 @@ func (r *PublishRequest) parse(args json.RawMessage) bool {
 // success. An uncertain reply can carry evidence without authorizing a retry.
 func Publish(ctx context.Context, backend func(context.Context, PublishRequest) Response, version int, args json.RawMessage) Response {
 	req := PublishRequest{Version: version}
-	if version != Version || !req.parse(args) {
-		return Response{Version: version, Outcome: Invalid}
-	}
-	if ctx.Err() != nil {
-		return Response{Version: version, Outcome: Canceled}
-	}
-	if backend == nil {
-		return Response{Version: version, Outcome: Refused}
-	}
-	res := backend(ctx, req)
-	unknown := Response{Version: version, Outcome: Uncertain}
-	if res.Version != version {
-		return unknown
-	}
-	switch res.Outcome {
-	case Invalid, Refused, Canceled:
-		if res.Data == nil {
-			return res
-		}
-	case OK, Uncertain:
-		p, ok := res.Data.(Publication)
+	parsed := req.parse(args)
+	return dispatch(ctx, backend, version, req, parsed, func(outcome Outcome, data Payload) bool {
+		p, ok := data.(Publication)
 		if !ok || p.Handle != req.Handle || p.Base != req.Base || p.ExpectedTip != req.ExpectedTip || p.Snapshot != req.Snapshot ||
 			!fullID.MatchString(p.Commit) || len(p.Commit) != len(req.Base) || p.Commit == req.Base || p.Commit == req.ExpectedTip {
-			return unknown
+			return false
 		}
-		if p.RemoteTip == p.Commit || (res.Outcome == Uncertain && p.RemoteTip == "") {
-			return res
-		}
-	}
-	return unknown
+		return p.RemoteTip == p.Commit || (outcome == Uncertain && p.RemoteTip == "")
+	})
 }
