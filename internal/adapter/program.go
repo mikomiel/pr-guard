@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"os"
@@ -93,6 +94,9 @@ func (p *Program) read(ctx context.Context, session string, r contract.Request) 
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	defer context.AfterFunc(p.stop, cancel)()
+	if p.stop.Err() != nil {
+		return unavailable
+	}
 	return p.run(ctx, req)
 }
 
@@ -226,6 +230,9 @@ func (c *stream) finish() ([]byte, bool) {
 	return b, true
 }
 
+// decodeReply uses version 2 of encoding/json. Version 1 accepts a repeated name
+// and ignores its case, so the schema could check one value and the client get
+// another.
 func decodeReply(req programRequest, raw []byte) contract.Response {
 	uncertain := contract.Response{Version: req.Version, Outcome: contract.Uncertain}
 	var reply struct {
@@ -233,7 +240,7 @@ func decodeReply(req programRequest, raw []byte) contract.Response {
 		Data *json.RawMessage `json:"data"`
 	}
 	// Only the adapter knows whether the client canceled.
-	if json.Unmarshal(raw, &reply) != nil || reply.Outcome == contract.Canceled {
+	if jsonv2.Unmarshal(raw, &reply) != nil || reply.Outcome == contract.Canceled {
 		return uncertain
 	}
 	res := reply.Response
@@ -272,13 +279,13 @@ func decode[Out contract.Payload](raw json.RawMessage) (contract.Payload, error)
 		return nil, err
 	}
 	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
+	if err := jsonv2.Unmarshal(raw, &value); err != nil {
 		return nil, err
 	}
 	if err := schema.Validate(value); err != nil {
 		return nil, err
 	}
 	var out Out
-	err = json.Unmarshal(raw, &out)
+	err = jsonv2.Unmarshal(raw, &out)
 	return out, err
 }
