@@ -178,7 +178,7 @@ For `refused`:
 | `busy` | A write to the workspace is running. | | Try again later. |
 | `unresolved` | An earlier write to the workspace has no confirmed end. | | Find out what that write did. Do not repeat it. |
 
-The last five are only for [workspace operations](#workspace-operations-contract-only).
+The last five are only for [workspace operations](#workspace-operations).
 
 A response can omit the reason or the field. More reasons can be added, so
 treat an unknown or missing reason as the plain outcome. Do not repeat an
@@ -255,9 +255,9 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
 - `version` repeats the version of the request.
 - Names are case-sensitive. A repeated name makes the reply invalid.
 - `data` has all [fields](#read-operations) of the result with the allowed
-  [values](#results), and `synthetic: false` for real data. Its text reaches the
-  model. Never put error or log text there, and treat names that come from a
-  forge as untrusted.
+  [values](#results). In a read, real data has `synthetic: false`. `prepare` and
+  `preview` have no such field. The text in `data` reaches the model. Never put
+  error or log text there, and treat names that come from a forge as untrusted.
 - A program that does not support the version or the operation does nothing and
   answers `refused` with `backend_unavailable`. It may support only some reads
   and no workspace operation.
@@ -294,7 +294,11 @@ must outlive the program must leave the group and not keep its stdout.
 If the client disconnects, or the adapter gets SIGINT, SIGTERM or SIGHUP, the
 adapter refuses new requests and stops running reads in this way. Their results
 can be lost. It then waits for a running [write](#a-program-that-writes), sends
-[`release`](#holder-and-lease) and exits. A second signal ends the adapter at once and can leave programs running.
+[`release`](#holder-and-lease) and exits. A second signal ends the adapter at
+once and can leave programs running.
+
+A client that closes the adapter's stdin must also read or close its stdout.
+Otherwise the adapter can wait to write a reply and does not end before a signal.
 
 ### A program that writes
 
@@ -427,6 +431,20 @@ substitution between calls, not a hostile process racing filesystem access.
 
 [Preview](../internal/contract/preview.go) version 1 takes only `{"handle":"work-1"}`.
 It is separate from the example PR's `publish_requirements` read.
+
+A program answers, for example:
+
+```json
+{"version":1,"outcome":"ok","data":{"repository":"sample","base":"0123456789abcdef0123456789abcdef01234567","handle":"work-1","snapshot":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff","changes":[{"status":" M","path":"main.go"},{"status":"R ","path":"docs/new.md","from":"docs/old.md"}],"requirements":[{"name":"CI / test","evidence":"missing"}]}}
+```
+
+- `snapshot` is 64 lowercase hex digits.
+- `changes` and `requirements` are always present, also when empty.
+- A path is relative and clean: no leading `/`, no `.` or `..` element and no
+  empty element.
+- `from` is present only for a rename or a copy, and differs from `path`.
+- The `name` of a requirement is any text that is not empty, like the name of a
+  check. Each name appears only once.
 
 The backend checks ownership and reports the workspace, a snapshot ID,
 changes and requirements. Each change includes Git's two status columns

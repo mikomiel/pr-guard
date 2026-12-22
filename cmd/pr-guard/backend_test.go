@@ -296,3 +296,31 @@ func TestStopDuringWrite(t *testing.T) {
 		}
 	}
 }
+
+// A program that hangs in the release delays the exit only for a limited time.
+func TestHangingRelease(t *testing.T) {
+	path, pid := script(t, `trap '' TERM; cat > "${0%/*}/request"; while :; do sleep 0.05; done`)
+	cmd := exec.Command(os.Args[0], "mcp", "--backend", path) // Its stdin is empty.
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	program := 0
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		if program > 0 {
+			syscall.Kill(-program, syscall.SIGKILL)
+		}
+	})
+	for end := time.Now().Add(5 * time.Second); program == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		raw, _ := os.ReadFile(pid)
+		program, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+	}
+	if program == 0 {
+		t.Fatal("no release")
+	}
+	waitAdapter(t, cmd, func() {})
+	request, _ := os.ReadFile(filepath.Join(filepath.Dir(path), "request"))
+	if err := syscall.Kill(program, 0); cmd.ProcessState.ExitCode() != 0 || err != syscall.ESRCH || !strings.Contains(string(request), `"operation":"release"`) {
+		t.Errorf("%v, program: %v, request: %s", cmd.ProcessState, err, request)
+	}
+}

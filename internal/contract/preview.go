@@ -61,7 +61,7 @@ func (r Report) valid() bool {
 	}
 	seen := make(map[string]bool)
 	for _, req := range r.Requirements {
-		if !alias.MatchString(req.Name) || seen[req.Name] ||
+		if !isName(req.Name) || seen[req.Name] ||
 			(req.Evidence != "missing" && req.Evidence != "passed" && req.Evidence != "failed") {
 			return false
 		}
