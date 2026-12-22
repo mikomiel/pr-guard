@@ -1,7 +1,8 @@
 # Ownership after a lost connection
 
-Status: proposed for [#40](https://github.com/mikomiel/pr-guard/issues/40).
-Nothing here is implemented. A maintainer decides before work starts.
+Status: accepted by the maintainer on 2026-12-22 for
+[#40](https://github.com/mikomiel/pr-guard/issues/40). Nothing here is
+implemented yet.
 
 ## Problem
 
@@ -37,7 +38,7 @@ new connection of the same principal can become the holder.
 **D. Operator only.** Keep today's rule and let the operator repair workspaces
 by hand. This is safe, but #17, #18 and #20 would stop at every disconnect.
 
-## Recommendation: C
+## Decision: C
 
 It survives a lost `prepare` reply, puts no secret in a message and stores
 nothing in the adapter. The label only narrows what a principal may do.
@@ -148,16 +149,13 @@ Use two principals and synthetic Git state.
 Existing tests refuse every read from a second connection. With option C that
 changes for the same principal only.
 
-## Decisions for the maintainer
+## Decided on 2026-12-22
 
-1. **Accept option C?** Recommended: yes.
-2. **Where is the principal set?** Recommended: only in the backend's own
-   configuration, so the adapter has no identity option. Two principals then
-   need two backend configurations. The alternative is an adapter start argument
-   passed to the backend.
-3. **May a client of the same principal claim without the operator?**
-   Recommended: yes, after the lease ends. Requiring approval would make
-   every disconnect a manual step.
-4. **Is 30 minutes the right default lease?** It is a proposal, not a measured
-   value. A shorter lease risks two clients editing the same files. A longer one
-   means more waiting after a crash, when no `release` is sent.
+1. Ownership follows option C.
+2. The principal is set only in the backend's own configuration. The adapter has
+   no identity option, so two principals need two backend configurations.
+3. A client of the same principal may claim without the operator once the lease
+   has ended. Requiring approval would make every disconnect a manual step.
+4. The default lease is 30 minutes. This is a judgment, not a measured value. A
+   shorter lease risks two clients editing the same files. A longer one means
+   more waiting after a crash, when no `release` is sent.
