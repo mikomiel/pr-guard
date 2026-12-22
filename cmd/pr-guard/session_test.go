@@ -234,6 +234,8 @@ func TestSessionIsolation(t *testing.T) {
 					}
 					fields["repository"] = nil
 					s.Required = append(slices.Clone(s.Required), "repository")
+				} else if tool.Name == "wait_event" { // A timeout has no run.
+					s.Required = append(slices.Clone(s.Required), "run", "attempt")
 				}
 				if s.Type != "object" || len(s.Properties) != len(fields) {
 					t.Fatalf("%s: unexpected schema %+v", tool.Name, s)

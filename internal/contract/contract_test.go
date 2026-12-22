@@ -64,7 +64,7 @@ func (f fixture) Operation() Operation { return f.op }
 func TestReadOnce(t *testing.T) {
 	args := json.RawMessage(`{"timeout_ms":600000,"pull_request":9007199254740991,"after":9007199254740990,"repository":"sample"}`)
 	want := Request{Version: 1, Operation: WaitEvent, Repository: "sample", PullRequest: 1<<53 - 1, After: 1<<53 - 2, TimeoutMS: 600000}
-	event := Event{Run: Run{Revision: Revision{Repository: "sample", PullRequest: 1<<53 - 1}}, Cursor: 1<<53 - 1, Event: "done"}
+	event := Event{Revision: Revision{Repository: "sample", PullRequest: 1<<53 - 1}, RunID: 1, Attempt: 1, Cursor: 1<<53 - 1, Event: "done"}
 	for _, tc := range []struct {
 		reply Response
 		want  Outcome
@@ -102,38 +102,68 @@ func TestReadOnce(t *testing.T) {
 func TestReadMatchesRequest(t *testing.T) {
 	rev := Revision{Repository: "sample", PullRequest: 2}
 	event := func(cursor int64, name string) Event {
-		return Event{Run: Run{Revision: rev}, Cursor: cursor, Event: name}
+		return Event{Revision: rev, RunID: 1, Attempt: 1, Cursor: cursor, Event: name}
 	}
-	const pr, named, wait = `{"pull_request":2}`, `{"pull_request":2,"repository":"sample"}`, `{"pull_request":2,"after":5,"timeout_ms":1}`
-	for _, tc := range []struct {
+	timeout := func(cursor int64) Event { return Event{Revision: rev, Cursor: cursor, Event: EventTimeout} }
+	lanes := func(repositories []string, lanes ...string) LaneList {
+		list := LaneList{Repositories: repositories, Lanes: []Lane{}}
+		for _, name := range lanes {
+			list.Lanes = append(list.Lanes, Lane{Repository: name})
+		}
+		return list
+	}
+	const pr, named, wait, last = `{"pull_request":2}`, `{"pull_request":2,"repository":"sample"}`, `{"pull_request":2,"after":5,"timeout_ms":1}`, `{"pull_request":2,"after":9007199254740991,"timeout_ms":1}`
+	type matchCase struct {
 		op   Operation
 		args string
 		data Payload
 		want Outcome
-	}{
+	}
+	cases := []matchCase{
 		{Status, pr, CheckSummary{Revision: rev}, OK},
 		{Status, named, CheckSummary{Revision: rev}, OK},
-		{Status, `{"pull_request":2,"repository":"other"}`, CheckSummary{Revision: rev}, Uncertain},
-		{Status, `{"pull_request":3}`, CheckSummary{Revision: rev}, Uncertain},
 		{Status, pr, CheckSummary{Revision: Revision{PullRequest: 2}}, Uncertain},
 		{Status, pr, &CheckSummary{Revision: rev}, Uncertain},
 		{Status, pr, PullState{Revision: rev}, Uncertain},
-		{WorkflowStatus, named, PullState{Revision: rev}, OK},
-		{PublishRequirements, named, RequiredChecks{Revision: rev}, OK},
-		{CIStatus, named, CheckResult{Run: Run{Revision: rev}}, OK},
-		{Lanes, `{}`, LaneList{}, OK},
-		{Lanes, `{}`, LaneList{Lanes: []Lane{{Repository: "sample"}, {Repository: "other"}}}, OK},
-		{Lanes, `{"repository":"sample"}`, LaneList{Lanes: []Lane{{Repository: "sample"}, {Repository: "other"}}}, Uncertain},
-		{Lanes, `{}`, LaneList{Lanes: []Lane{{}}}, Uncertain},
-		{Status, pr, LaneList{}, Uncertain},
+		{PublishRequirements, pr, RequiredChecks{Revision: rev}, Uncertain}, // A null list is not an empty one.
+		{Lanes, `{}`, lanes([]string{}), OK},
+		{Lanes, `{}`, lanes([]string{"sample", "other"}, "other"), OK},
+		{Lanes, `{"repository":"sample"}`, lanes([]string{"sample"}, "sample"), OK},
+		{Lanes, `{"repository":"sample"}`, lanes([]string{"sample", "other"}), Uncertain},
+		{Lanes, `{"repository":"sample"}`, lanes([]string{"other"}), Uncertain},
+		{Lanes, `{"repository":"sample"}`, lanes([]string{}), Uncertain},
+		{Lanes, `{}`, lanes([]string{"sample"}, "other"), Uncertain},
+		{Lanes, `{}`, lanes([]string{""}, ""), Uncertain},
+		{Lanes, `{}`, lanes(nil), Uncertain},
+		{Lanes, `{}`, LaneList{Repositories: []string{"sample"}}, Uncertain},
+		{Status, pr, lanes([]string{"sample"}), Uncertain},
 		{WaitEvent, wait, event(9, "done"), OK}, // Cursors can have gaps.
-		{WaitEvent, wait, event(5, EventTimeout), OK},
+		{WaitEvent, wait, timeout(5), OK},
+		{WaitEvent, last, timeout(1<<53 - 1), OK}, // Even if no later cursor is possible.
+		{WaitEvent, wait, event(5, EventTimeout), Uncertain},
+		{WaitEvent, wait, Event{Revision: rev, RunID: 1, Cursor: 5, Event: EventTimeout}, Uncertain},
+		{WaitEvent, wait, Event{Revision: rev, Attempt: 1, Cursor: 5, Event: EventTimeout}, Uncertain},
+		{WaitEvent, wait, Event{Revision: rev, RunID: 1, Cursor: 9, Event: "done"}, Uncertain},
+		{WaitEvent, wait, Event{Revision: rev, Attempt: 1, Cursor: 9, Event: "done"}, Uncertain},
 		{WaitEvent, wait, event(5, "done"), Uncertain},
 		{WaitEvent, wait, event(4, "done"), Uncertain},
-		{WaitEvent, wait, event(4, EventTimeout), Uncertain},
-		{WaitEvent, wait, event(9, EventTimeout), Uncertain},
+		{WaitEvent, wait, timeout(4), Uncertain},
+		{WaitEvent, wait, timeout(9), Uncertain},
 		{WaitEvent, wait, event(1<<53, "done"), Uncertain},
-	} {
+	}
+	for _, data := range []Payload{CheckSummary{Revision: rev}, RequiredChecks{Revision: rev, Checks: []string{}},
+		PullState{Revision: rev}, CheckResult{Run: Run{Revision: rev}}, event(9, "done")} {
+		for number, forNumber := range map[string]Outcome{"2": OK, "3": Uncertain} {
+			for name, want := range map[string]Outcome{"sample": forNumber, "other": Uncertain} {
+				args := `{"repository":"` + name + `","pull_request":` + number
+				if data.Operation() == WaitEvent {
+					args += `,"after":5,"timeout_ms":1`
+				}
+				cases = append(cases, matchCase{data.Operation(), args + "}", data, want})
+			}
+		}
+	}
+	for _, tc := range cases {
 		got := Read(t.Context(), func(context.Context, Request) Response {
 			return Response{Version: 1, Outcome: OK, Data: tc.data}
 		}, 1, tc.op, []byte(tc.args))

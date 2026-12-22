@@ -23,9 +23,12 @@ type Lane struct {
 	Head        string `json:"head"`
 }
 
+// LaneList names every repository that the caller can see, or only the one it
+// asked for. A repository can have no lane.
 type LaneList struct {
-	Synthetic bool   `json:"synthetic"`
-	Lanes     []Lane `json:"lanes"`
+	Synthetic    bool     `json:"synthetic"`
+	Repositories []string `json:"repositories"`
+	Lanes        []Lane   `json:"lanes"`
 }
 
 type RequiredChecks struct {
@@ -39,7 +42,7 @@ type PullState struct {
 	Draft bool   `json:"draft"`
 }
 
-// Run binds a check result and its completion event to the same attempt.
+// Run binds a check result to one attempt.
 type Run struct {
 	Revision
 	RunID   int64 `json:"run"`
@@ -55,12 +58,18 @@ type CheckResult struct {
 // EventTimeout reports that the full wait passed without a later event.
 const EventTimeout = "timeout"
 
-// Event has a cursor above the requested one, or the same cursor on a timeout.
-// Cursors are ordered, but the size of a step means nothing.
+// Event has a cursor above the requested one and the run and attempt that it is
+// about. Its head is the commit of that run. A timeout has the requested cursor,
+// no run or attempt, and the head at the end of the wait.
+//
+// A cursor belongs to one repository, pull request and commit. Cursors are
+// ordered, but the size of a step means nothing.
 type Event struct {
-	Run
-	Cursor int64  `json:"cursor"`
-	Event  string `json:"event"`
+	Revision
+	RunID   int64  `json:"run,omitempty" jsonschema:"Absent for a timeout."`
+	Attempt int    `json:"attempt,omitempty" jsonschema:"Absent for a timeout."`
+	Cursor  int64  `json:"cursor"`
+	Event   string `json:"event"`
 }
 
 func (CheckSummary) Operation() Operation   { return Status }
@@ -79,10 +88,16 @@ func (r Request) matches(data Payload) bool {
 	var rev Revision
 	switch d := data.(type) {
 	case LaneList:
-		return r.Operation == Lanes && !slices.ContainsFunc(d.Lanes, func(l Lane) bool { return !named(l.Repository) })
+		return r.Operation == Lanes && d.Repositories != nil && d.Lanes != nil &&
+			(r.Repository == "" || slices.Contains(d.Repositories, r.Repository)) &&
+			!slices.ContainsFunc(d.Repositories, func(name string) bool { return !named(name) }) &&
+			!slices.ContainsFunc(d.Lanes, func(l Lane) bool { return !slices.Contains(d.Repositories, l.Repository) })
 	case CheckSummary:
 		rev = d.Revision
 	case RequiredChecks:
+		if d.Checks == nil {
+			return false
+		}
 		rev = d.Revision
 	case PullState:
 		rev = d.Revision
@@ -90,7 +105,9 @@ func (r Request) matches(data Payload) bool {
 		rev = d.Revision
 	case Event:
 		rev = d.Revision
-		if d.Cursor > maxInteger || (d.Event == EventTimeout) != (d.Cursor == r.After) || d.Cursor < r.After {
+		timeout := d.Event == EventTimeout
+		if d.Cursor > maxInteger || d.Cursor < r.After || timeout != (d.Cursor == r.After) ||
+			timeout != (d.RunID == 0) || timeout != (d.Attempt == 0) {
 			return false
 		}
 	default:

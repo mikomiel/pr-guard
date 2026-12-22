@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -35,7 +36,7 @@ func resolvedServer(resolve Resolver) *mcp.Server {
 	})
 	reads := []string{
 		addRead[pullInput, contract.CheckSummary](s, backend, contract.Status, "Read a synthetic PR check at a fixed commit. Not merge authorization."),
-		addRead[lanesInput, contract.LaneList](s, backend, contract.Lanes, "List synthetic workspaces and their PR heads."),
+		addRead[lanesInput, contract.LaneList](s, backend, contract.Lanes, "List the visible repositories and the synthetic workspaces with their PR heads."),
 		addRead[pullInput, contract.RequiredChecks](s, backend, contract.PublishRequirements, "List checks required for the synthetic change. Does not publish."),
 		addRead[pullInput, contract.PullState](s, backend, contract.WorkflowStatus, "Read the synthetic PR state and draft flag."),
 		addRead[pullInput, contract.CheckResult](s, backend, contract.CIStatus, "Read the synthetic check result, run and attempt."),
@@ -108,10 +109,25 @@ func read(ctx context.Context, backend contract.Backend, req *mcp.CallToolReques
 	return contract.Read(ctx, backend, version, contract.Operation(req.Params.Name), args)
 }
 
+// outputSchema describes Out as the SDK does, but with lists that are never null.
+// The contract rejects a null list, so the schema must not promise one.
+func outputSchema[Out any]() *jsonschema.Schema {
+	s, err := jsonschema.For[Out](nil)
+	if err != nil {
+		panic(err) // The types are fixed, so this is a programming error.
+	}
+	for _, p := range s.Properties {
+		if slices.Equal(p.Types, []string{"null", "array"}) {
+			p.Type, p.Types = "array", nil
+		}
+	}
+	return s
+}
+
 // addRead returns the name under which it registered the read.
 func addRead[In any, Out contract.Payload](s *mcp.Server, backend func(*mcp.ServerSession) contract.Backend, op contract.Operation, description string) string {
 	mcp.AddTool(s, &mcp.Tool{
-		Name: string(op), Description: description,
+		Name: string(op), Description: description, OutputSchema: outputSchema[Out](),
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, _ In) (*mcp.CallToolResult, Out, error) {
 		var zero Out
