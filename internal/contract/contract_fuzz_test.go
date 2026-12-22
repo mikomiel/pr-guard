@@ -26,10 +26,13 @@ func tokens(t *testing.T, args []byte) int {
 }
 
 // accepted requires the arguments to be one JSON object with exactly these fields.
-func accepted[T int | string](t *testing.T, args []byte, want map[string]T) {
+func accepted(t *testing.T, args []byte, want map[string]any) {
 	t.Helper()
-	var got map[string]*T
-	same := func(a *T, b T) bool { return a != nil && *a == b }
+	var got map[string]json.RawMessage
+	same := func(raw json.RawMessage, b any) bool {
+		a := reflect.New(reflect.TypeOf(b))
+		return string(raw) != "null" && json.Unmarshal(raw, a.Interface()) == nil && a.Elem().Interface() == b
+	}
 	if err := json.Unmarshal(args, &got); err != nil || !maps.EqualFunc(got, want, same) {
 		t.Fatalf("accepted %q as %v: %v", args, want, err)
 	}
@@ -55,6 +58,9 @@ func FuzzRead(f *testing.F) {
 	f.Add("wait_event", []byte(`{"pull_request":1,"after":null,"timeout_ms":1}`))
 	f.Add("wait_event", []byte(`{"pull_request":1,"after":2,"timeout_ms":1}`))
 	f.Add("ci_status", []byte(`{"pull_request":1} {}`))
+	f.Add("status", []byte(`{"repository":"sample","pull_request":9007199254740991}`))
+	f.Add("lanes", []byte(`{"repository":""}`))
+	f.Add("wait_event", []byte(`{"pull_request":1,"after":9007199254740992,"timeout_ms":600001}`))
 	f.Fuzz(func(t *testing.T, op string, args []byte) {
 		calls := 0
 		var req Request
@@ -66,18 +72,24 @@ func FuzzRead(f *testing.F) {
 		if !dispatched(t, calls, res) {
 			return
 		}
-		want := map[string]int{}
+		want := map[string]any{}
+		if req.Repository != "" {
+			want["repository"] = req.Repository
+			if !alias.MatchString(req.Repository) {
+				t.Fatalf("unchecked value: %+v", req)
+			}
+		}
 		switch req.Operation {
 		case Lanes:
 		case WaitEvent:
 			want["after"], want["timeout_ms"] = req.After, req.TimeoutMS
-			if req.After < 0 || req.After > 1 || req.TimeoutMS < 1 || req.TimeoutMS > 30000 {
+			if req.After < 0 || req.After > 1<<53-1 || req.TimeoutMS < 1 || req.TimeoutMS > 600000 {
 				t.Fatalf("out of range: %+v", req)
 			}
 			fallthrough
 		case Status, PublishRequirements, WorkflowStatus, CIStatus:
 			want["pull_request"] = req.PullRequest
-			if req.PullRequest < 1 {
+			if req.PullRequest < 1 || req.PullRequest > 1<<53-1 {
 				t.Fatalf("out of range: %+v", req)
 			}
 		default:
@@ -105,7 +117,7 @@ func FuzzWorkspace(f *testing.F) {
 			if !alias.MatchString(prepare.Repository) || !fullID.MatchString(prepare.Base) {
 				t.Fatalf("unchecked value: %+v", prepare)
 			}
-			accepted(t, args, map[string]string{"repository": prepare.Repository, "base": prepare.Base})
+			accepted(t, args, map[string]any{"repository": prepare.Repository, "base": prepare.Base})
 		}
 
 		calls = 0
@@ -119,7 +131,7 @@ func FuzzWorkspace(f *testing.F) {
 			if !alias.MatchString(preview.Handle) {
 				t.Fatalf("unchecked value: %+v", preview)
 			}
-			accepted(t, args, map[string]string{"handle": preview.Handle})
+			accepted(t, args, map[string]any{"handle": preview.Handle})
 		}
 	})
 }
