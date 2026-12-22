@@ -112,6 +112,9 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 		// A malformed command has no parsed request version to report.
 		result = map[string]contract.Outcome{"outcome": contract.Invalid}
 	}
+	if len(args) > 0 && args[0] == "mcp" {
+		out = io.Discard // The client expects only the protocol there.
+	}
 	if err := json.NewEncoder(out).Encode(result); err != nil {
 		fmt.Fprintln(stderr, "pr-guard: output failed")
 		return 4

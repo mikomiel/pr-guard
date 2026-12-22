@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"slices"
 	"syscall"
+	"time"
 
 	"github.com/mikomiel/pr-guard/internal/adapter"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -39,6 +40,8 @@ func serveProgram(ctx context.Context, program *adapter.Program) error {
 	}
 	context.AfterFunc(ctx, func() {
 		program.Drain()
+		// Close waits for the last replies, also if the client reads nothing.
+		time.AfterFunc(time.Second, func() { os.Exit(0) })
 		session.Close()
 	})
 	err = session.Wait()

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -15,7 +16,7 @@ func TestMain(m *testing.M) {
 		runObserved()
 		return
 	}
-	if len(os.Args) > 1 && (os.Args[1] == "mcp" || os.Args[1] == "read") {
+	if len(os.Args) > 1 && slices.Contains([]string{"mcp", "read", "doctor"}, os.Args[1]) {
 		main()
 		return
 	}

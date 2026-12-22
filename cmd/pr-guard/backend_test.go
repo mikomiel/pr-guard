@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -49,7 +51,11 @@ func TestBackendOption(t *testing.T) {
 		{"tools", "--backend", path},
 		{"--backend", path, "read", "lanes"},
 	} {
-		if code, out, diag := run(args...); code != 2 || out != "{\"outcome\":\"invalid_request\"}\n" || strings.Contains(diag, "synthetic-marker") {
+		want := "{\"outcome\":\"invalid_request\"}\n"
+		if args[0] == "mcp" { // Its stdout is only for the protocol.
+			want = ""
+		}
+		if code, out, diag := run(args...); code != 2 || out != want || diag == "" || strings.Contains(diag, "synthetic-marker") {
 			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out, diag)
 		}
 	}
@@ -72,13 +78,37 @@ func TestBackendOption(t *testing.T) {
 	}
 }
 
+// The executable starts a server only for a complete mcp command.
+func TestBackendCommand(t *testing.T) {
+	path, _ := script(t, `echo '`+emptyLanes+`'`)
+	for _, tc := range []struct {
+		args []string
+		code int
+		out  string
+	}{
+		{[]string{"doctor", "--backend", path}, 0, `"backend":"program"`},
+		{[]string{"mcp", "--backend", path, "extra"}, 2, ""},
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], tc.args...)
+		if _, err := cmd.StdinPipe(); err != nil { // Stays open.
+			t.Fatal(err)
+		}
+		out, err := cmd.Output()
+		if cmd.ProcessState.ExitCode() != tc.code || !strings.Contains(string(out), tc.out) || (tc.out == "" && len(out) > 0) {
+			t.Errorf("%v: %v, stdout %q", tc.args, err, out)
+		}
+	}
+}
+
 // startAdapter runs one wait_event and returns when its program runs. The
-// program is outside the adapter's process group.
-func startAdapter(t *testing.T, command, body string) (cmd *exec.Cmd, in io.WriteCloser, out io.Closer, program int) {
+// program is outside the adapter's process group. The shell runs setup first.
+func startAdapter(t *testing.T, setup, command, body string) (cmd *exec.Cmd, in io.WriteCloser, out io.Closer, program int) {
 	t.Helper()
 	const args = `{"pull_request":1,"after":0,"timeout_ms":60000}`
 	path, pid := script(t, body)
-	cmd = exec.Command(os.Args[0], command, "--backend", path)
+	cmd = exec.Command("/bin/sh", "-c", setup+`exec "$0" "$@"`, os.Args[0], command, "--backend", path)
 	input := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"example","version":"1"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"wait_event","arguments":` + args + "}}\n"
@@ -143,7 +173,7 @@ func TestStopWithProgram(t *testing.T) {
 		"read SIGINT":       {"read", syscall.SIGINT, 130},
 		"read SIGHUP":       {"read", syscall.SIGHUP, 130},
 	} {
-		cmd, in, out, program := startAdapter(t, tc.command, "exec sleep 60")
+		cmd, in, out, program := startAdapter(t, "", tc.command, "exec sleep 60")
 		switch tc.signal {
 		case nil:
 			in.Close()
@@ -165,7 +195,7 @@ func TestStopWithProgram(t *testing.T) {
 // The first signal waits for a program that ignores it. The second does not.
 func TestSecondSignal(t *testing.T) {
 	for _, command := range []string{"mcp", "read"} {
-		cmd, _, _, program := startAdapter(t, command, "trap '' TERM; while :; do sleep 0.05; done")
+		cmd, _, _, program := startAdapter(t, "", command, "trap '' TERM; while :; do sleep 0.05; done")
 		start := time.Now()
 		waitAdapter(t, cmd, func() { cmd.Process.Signal(syscall.SIGTERM) })
 		status := cmd.ProcessState.Sys().(syscall.WaitStatus)
@@ -173,4 +203,29 @@ func TestSecondSignal(t *testing.T) {
 			t.Errorf("%s: %v after %v, program: %v", command, cmd.ProcessState, took, syscall.Kill(program, 0))
 		}
 	}
+}
+
+// The adapter waits for a program that ignores the signal, but not for a client
+// that reads nothing.
+func TestStopWithoutReader(t *testing.T) {
+	cmd, in, _, program := startAdapter(t, "", "mcp", "trap '' TERM; while :; do sleep 0.05; done")
+	for id := range 100 { // Their replies fill the pipe.
+		fmt.Fprintf(in, `{"jsonrpc":"2.0","id":%d,"method":"tools/list"}`+"\n", id+10)
+	}
+	cmd.Process.Signal(syscall.SIGTERM)
+	waitAdapter(t, cmd, func() {})
+	if err := syscall.Kill(program, 0); cmd.ProcessState.ExitCode() != 0 || err != syscall.ESRCH {
+		t.Errorf("%v, program: %v", cmd.ProcessState, err)
+	}
+}
+
+func TestIgnoredHangup(t *testing.T) {
+	cmd, in, _, program := startAdapter(t, "trap '' HUP; ", "mcp", "exec sleep 60")
+	cmd.Process.Signal(syscall.SIGHUP)
+	time.Sleep(200 * time.Millisecond)
+	if err := syscall.Kill(program, 0); err != nil {
+		t.Errorf("SIGHUP stopped the program: %v", err)
+	}
+	in.Close()
+	waitAdapter(t, cmd, func() {})
 }
