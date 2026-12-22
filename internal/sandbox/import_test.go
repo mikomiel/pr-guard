@@ -9,8 +9,7 @@ import (
 
 func TestNotInProduction(t *testing.T) {
 	const module = "github.com/mikomiel/pr-guard/"
-	out, err := exec.CommandContext(t.Context(), "go", "list", "-deps",
-		module+"cmd/pr-guard", module+"cmd/pr-guard-bench", module+"internal/adapter").Output()
+	out, err := exec.CommandContext(t.Context(), "go", "list", "-deps", module+"cmd/...", module+"internal/adapter").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
