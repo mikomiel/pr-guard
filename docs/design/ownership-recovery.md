@@ -119,19 +119,23 @@ The first matching row applies:
 | State | Evidence | Permitted next request |
 | --- | --- | --- |
 | `running` | The lock is still held. | `reconcile`, later |
-| `preparing` | The preparation has no end. What exists matches its record. | `resume` with `prepare` |
+| `preparing` | The preparation has no end. What exists matches its record. | `resume` with `prepare` or `stop` |
 | `unknown` | The remote tip or the pull requests cannot be read. | `reconcile`, later |
 | `confirmed` | Every intended effect is observed. | Any write |
-| `pushed` | The commit is the remote tip or in the target branch. No matching pull request exists yet. | `resume` with `pull_request` |
+| `pushed` | The commit is the remote tip or in the target branch. No matching pull request exists yet. | `resume` with `pull_request` or `stop` |
 | `conflict` | The tip is absent or another commit, the remote rejected the push, several pull requests match, or the workspace does not match its record. | `resume` with `stop` |
 | `not_started` | HEAD is still the base. | `resume` with `stop` |
-| `committed` | HEAD is the commit. No push has started. | `resume` with `push` |
+| `committed` | HEAD is the commit. No push has started. | `resume` with `push` or `stop` |
 | `push_unconfirmed` | A push has started. The tip is still the expected one. | `resume` with `push` |
 
-`stop` ends the record without another effect. It keeps the files and the commit
-and is refused in every state that does not list it. The remote tip is reported
-as a commit, `absent` (the remote answered that there is no such branch) or
-`unknown` (it did not answer). Neither of the last two proves that a push failed.
+`stop` ends the record without another effect and keeps the files and the commit.
+It is the way out if a step can never succeed or is no longer wanted. It is
+refused in every state that does not list it. After a stopped preparation, the
+workspace can only be retired.
+
+The remote tip is reported as a commit, `absent` (the remote answered that there
+is no such branch) or `unknown` (it did not answer). Neither of the last two
+proves that a push failed.
 
 ## Who can do what
 
@@ -218,7 +222,8 @@ Use two principals and synthetic Git state.
 | Backend restart | Principal, holder and write record survive. Missing or unreadable records refuse writes. |
 | Revocation or rename | The next call is refused. Files and records are kept. |
 | #17 | A reconnect continues from a cursor and never reports an older attempt as current. A cursor of an older head gives `unknown_cursor`. |
-| #18 | Replies dropped after commit, push and pull request creation reconcile to one effect. Each state permits only its listed request. An absent tip and an unreachable remote differ. A claim or reconnect alone writes nothing. |
+| #18 | Replies dropped after commit, push and pull request creation reconcile to one effect. Each state permits only its listed requests. An absent tip and an unreachable remote differ. A claim or reconnect alone writes nothing. |
+| Way out | From each unresolved state except `unknown` and `push_unconfirmed`, `stop` frees the workspace without a new remote effect and keeps the files and the commit. After a stopped preparation, only `retire` is accepted. |
 | #20 | A different principal and a connection that is not the holder cannot retire. An untracked or an ignored file prevents it, even if a plain `git status` is clean. A commit that was never pushed prevents it, or is still reachable from the named ref afterwards. An interrupted cleanup loses no content. |
 
 Existing tests refuse every read from a second connection. With option C that
