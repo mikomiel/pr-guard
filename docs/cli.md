@@ -1,7 +1,7 @@
 # Command line
 
-[Build the executable](../README.md#build) first. `version`, `doctor`, `tools` and
-`read` write JSON to stdout and diagnostics to stderr.
+[Install](../README.md#install) or [build](../README.md#build) the executable first.
+`version`, `doctor`, `tools` and `read` write JSON to stdout and diagnostics to stderr.
 
 | Command | Result |
 | --- | --- |
@@ -15,8 +15,11 @@
 `version` prints:
 
 ```json
-{"contract_version":1,"name":"pr-guard","version":"dev"}
+{"contract_version":1,"name":"pr-guard","version":"0.1.0"}
 ```
+
+A build from a checkout reports the version that Go derives from Git, or `dev`
+without one.
 
 ## Doctor
 
@@ -29,7 +32,7 @@ wrapped here:
   "version": 1,
   "outcome": "ok",
   "data": {"synthetic": true, "repository": "example", "pull_request": 1, "head": "0123456789abcdef0123456789abcdef01234567", "conclusion": "success"},
-  "build_version": "dev",
+  "build_version": "0.1.0",
   "go_version": "go1.27.5",
   "contract_version": 1,
   "mcp_protocol_versions": ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"],
