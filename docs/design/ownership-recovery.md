@@ -46,7 +46,7 @@ nothing in the adapter. The label only narrows what a principal may do.
 | Question | Answer |
 | --- | --- |
 | What proves ownership? | The principal that the backend determines for the call. A handle, label or cursor proves nothing. |
-| Who stores it? | The backend, outside the workspace: principal, holder label, lease end and a record of each write. It must outlive one backend process (#43). |
+| Who stores it? | The backend, outside the workspace: principal, holder label, lease end and a record of each [write with several steps](#interrupted-writes). It must outlive one backend process (#43). |
 | When does it expire? | The [lease](#lease) does, by default after 30 minutes. The principal's ownership does not. Time alone never deletes a workspace. |
 | How is it revoked? | The operator removes the principal's access or clears the holder in the backend. The next call sees the change. A write that has started runs to its end. |
 | What if a principal is renamed or revoked? | A new name is a new principal and owns nothing. After either change, files and records stay until the operator assigns them again. |
@@ -100,7 +100,8 @@ connection, its process and its lock are gone.
   waits for it, up to the time limit for a backend process, and then stops that
   process. A client that is still connected gets the result or `uncertain`, never
   `canceled`.
-- The backend records the intended write before its first effect, and each step
+- `prepare` and `publish` have several steps, so the backend keeps a record of
+  them. It records the intended write before its first effect, and each step
   before it starts. It records the end only when every intended effect is
   confirmed or the client stops the write. Without an end, and with no process
   still running, the write is *unresolved*.
@@ -109,6 +110,14 @@ connection, its process and its lock are gone.
   Reads, including `reconcile`, still work.
 - Every remote write depends on the tip that the client named, so a late push
   cannot overwrite a newer one. It is never forced.
+
+A single forge write of #15 or #16 (create or edit the pull request, comment,
+hold, release or rerun) has only one effect. It needs the holder and the lock
+like any other write, and it is refused while a recorded write is unresolved.
+But it has no record and is never unresolved itself, so `claim` does not report
+it. After `uncertain`, the client repeats the same request. The backend first
+looks for the effect and acts only if it is missing. The pull request step of
+`publish` is not such a write: it stays part of the record of `publish`.
 
 `reconcile` is a read. It combines the record with what it observes now and
 reports one state. `resume` is a write by the holder. It names one step and the
@@ -221,6 +230,7 @@ Use two principals and synthetic Git state.
 | Missing principal | Every workspace request is refused, including `prepare`, and nothing changes. |
 | Backend restart | Principal, holder and write record survive. Missing or unreadable records refuse writes. |
 | Revocation or rename | The next call is refused. Files and records are kept. |
+| #15, #16 | After a lost reply, `claim` reports no unresolved write and `publish` is accepted. The same request again finds the effect and does not add a second one. While a `publish` is unresolved, these writes are refused. |
 | #17 | A reconnect continues from a cursor and never reports an older attempt as current. A cursor of an older head gives `unknown_cursor`. |
 | #18 | Replies dropped after commit, push and pull request creation reconcile to one effect. Each state permits only its listed requests. An absent tip and an unreachable remote differ. A claim or reconnect alone writes nothing. |
 | Way out | From each unresolved state except `unknown` and `push_unconfirmed`, `stop` frees the workspace without a new remote effect and keeps the files and the commit. After a stopped preparation, only `retire` is accepted. |
