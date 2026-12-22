@@ -35,7 +35,7 @@ func callTool(t *testing.T, ctx context.Context, cs *mcp.ClientSession, name, ar
 }
 
 func TestWorkspaceTools(t *testing.T) {
-	report := strings.Replace(workspaceData, `{`, `{"snapshot":"`+otherHead+`","changes":[{"status":"R ","path":"b","from":"a"}],"requirements":[{"name":"test","evidence":"missing"}],`, 1)
+	report := strings.Replace(workspaceData, `{`, `{"snapshot":"`+otherHead+`","changes":[{"status":"R ","path":"b","from":"a"}],"requirements":[{"name":"CI / test","evidence":"missing"}],`, 1)
 	p, dir := testProgram(t, `cat > "$d/request"; case "$(cat "$d/request")" in
 		*'"prepare"'*) echo '`+prepareReply+`';;
 		*'"preview"'*) echo '{"version":1,"outcome":"ok","data":`+report+`}';;
@@ -199,5 +199,34 @@ func TestWriteLimits(t *testing.T) {
 	r = p.prepare(t.Context(), Identity{}, contract.PrepareRequest{Version: 1, Repository: "alpha", Base: exampleHead})
 	if r.Outcome != contract.Refused || r.Reason != contract.BackendUnavailable || exists(filepath.Join(dir, "started")) {
 		t.Errorf("without a free slot: %+v", r)
+	}
+}
+
+func TestDrainWaitsForReplies(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = w
+	defer func() { os.Stdout = stdout; r.Close(); w.Close() }()
+
+	p, _ := testProgram(t, "")
+	stop, cancel := context.WithCancel(t.Context())
+	cancel()
+	p.stop = stop
+	p.replies.Store(1)
+	start, done := time.Now(), make(chan time.Duration, 1)
+	go func() { p.Drain(); done <- time.Since(start) }()
+	select {
+	case took := <-done:
+		t.Fatalf("Drain returned after %s, before the reply was written", took)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if _, err := (replyWriter{p}).Write([]byte(`{"result":{"_meta":{"` + outcomeKey + `":"ok"}}}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	if took := <-done; took >= replyGrace {
+		t.Errorf("Drain returned only after %s", took)
 	}
 }

@@ -38,6 +38,8 @@ func TestPreviewValidation(t *testing.T) {
 		func(r *Report) { r.Changes[0].Path = "../old" },
 		func(r *Report) { r.Requirements = nil },
 		func(r *Report) { r.Requirements[0].Evidence = "" },
+		func(r *Report) { r.Requirements[0].Name = "" },
+		func(r *Report) { r.Requirements[0].Name = "te\ufffdst" },
 		func(r *Report) { r.Requirements = append(r.Requirements, r.Requirements[0]) },
 		func(r *Report) { r.Changes[0].Status = " M" },
 		func(r *Report) { r.Changes[0].Status = "RR" },
