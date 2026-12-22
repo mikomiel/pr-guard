@@ -9,17 +9,32 @@ import (
 )
 
 // All six reads describe the same immutable example, not a local repository.
+// It is the only visible repository, so a read can omit its name.
 const (
+	exampleRepo = "example"
 	exampleHead = "0123456789abcdef0123456789abcdef01234567"
 	examplePR   = 1
 	checkName   = "test"
 	conclusion  = "success"
 )
 
-var errNotFound = errors.New("pull request not found in example")
+// notFound names the argument whose target is not in the example.
+type notFound string
+
+func (field notFound) Error() string { return string(field) + " not found in example" }
+
+// outsideLimit names an argument that only the example rejects.
+type outsideLimit string
+
+func (field outsideLimit) Error() string { return string(field) + " is outside the example's limits" }
+
+type lanesInput struct {
+	Repository string `json:"repository,omitempty" jsonschema:"Repository alias. Omit it to include every visible repository."`
+}
 
 type pullInput struct {
-	PullRequest int `json:"pull_request" jsonschema:"Positive pull request number. The example contains only PR 1."`
+	Repository  string `json:"repository,omitempty" jsonschema:"One of the repositories that lanes returns. Required if there is more than one."`
+	PullRequest int64  `json:"pull_request" jsonschema:"Positive pull request number."`
 }
 
 func (in pullInput) resolve(ctx context.Context) (contract.Revision, error) {
@@ -29,24 +44,30 @@ func (in pullInput) resolve(ctx context.Context) (contract.Revision, error) {
 	if in.PullRequest < 1 {
 		return contract.Revision{}, errors.New("pull_request must be positive")
 	}
-	if in.PullRequest != examplePR {
-		return contract.Revision{}, errNotFound
+	if in.Repository != "" && in.Repository != exampleRepo {
+		return contract.Revision{}, notFound("repository")
 	}
-	return contract.Revision{Synthetic: true, PullRequest: examplePR, Head: exampleHead}, nil
+	if in.PullRequest != examplePR {
+		return contract.Revision{}, notFound("pull_request")
+	}
+	return contract.Revision{Synthetic: true, Repository: exampleRepo, PullRequest: examplePR, Head: exampleHead}, nil
 }
 
 func status(ctx context.Context, in pullInput) (contract.CheckSummary, error) {
-	return ExampleStatus(ctx, in.PullRequest)
-}
-
-// ExampleStatus lets the benchmark time the same synthetic read without MCP.
-func ExampleStatus(ctx context.Context, number int) (contract.CheckSummary, error) {
-	rev, err := (pullInput{PullRequest: number}).resolve(ctx)
+	rev, err := in.resolve(ctx)
 	return contract.CheckSummary{Revision: rev, Check: conclusion}, err
 }
 
-func lanes(ctx context.Context, _ struct{}) (contract.LaneList, error) {
-	return contract.LaneList{Synthetic: true, Lanes: []contract.Lane{{Lane: "example", PullRequest: examplePR, Head: exampleHead}}}, ctx.Err()
+// ExampleStatus lets the benchmark time the same synthetic read without MCP.
+func ExampleStatus(ctx context.Context, number int64) (contract.CheckSummary, error) {
+	return status(ctx, pullInput{PullRequest: number})
+}
+
+func lanes(ctx context.Context, in lanesInput) (contract.LaneList, error) {
+	if in.Repository != "" && in.Repository != exampleRepo {
+		return contract.LaneList{}, notFound("repository")
+	}
+	return contract.LaneList{Synthetic: true, Repositories: []string{exampleRepo}, Lanes: []contract.Lane{{Lane: "example", Repository: exampleRepo, PullRequest: examplePR, Head: exampleHead}}}, ctx.Err()
 }
 
 func requirements(ctx context.Context, in pullInput) (contract.RequiredChecks, error) {
@@ -71,8 +92,8 @@ func ci(ctx context.Context, in pullInput) (contract.CheckResult, error) {
 
 type waitInput struct {
 	pullInput
-	After     int `json:"after" jsonschema:"Last observed cursor: 0 before the event or 1 after it."`
-	TimeoutMS int `json:"timeout_ms" jsonschema:"Maximum wait in milliseconds (1 to 30000)."`
+	After     int64 `json:"after" jsonschema:"Last cursor received for this repository and pull request, or 0 to start."`
+	TimeoutMS int   `json:"timeout_ms" jsonschema:"Maximum wait in milliseconds (1 to 600000). A backend can allow less."`
 }
 
 func waitEvent(ctx context.Context, in waitInput) (contract.Event, error) {
@@ -81,13 +102,13 @@ func waitEvent(ctx context.Context, in waitInput) (contract.Event, error) {
 		return contract.Event{}, err
 	}
 	if in.After < 0 || in.After > 1 {
-		return contract.Event{}, errors.New("after must be 0 or 1")
+		return contract.Event{}, outsideLimit("after")
 	}
 	if in.TimeoutMS < 1 || in.TimeoutMS > 30000 {
-		return contract.Event{}, errors.New("timeout_ms must be between 1 and 30000")
+		return contract.Event{}, outsideLimit("timeout_ms")
 	}
 	if in.After == 0 {
-		return contract.Event{Run: run, Cursor: 1, Event: "ci_completed"}, nil
+		return contract.Event{Revision: run.Revision, RunID: run.RunID, Attempt: run.Attempt, Cursor: 1, Event: "ci_completed"}, nil
 	}
 	// The fixture has no second event. Cancellation is not a timeout observation.
 	timer := time.NewTimer(time.Duration(in.TimeoutMS) * time.Millisecond)
@@ -96,6 +117,6 @@ func waitEvent(ctx context.Context, in waitInput) (contract.Event, error) {
 	case <-ctx.Done():
 		return contract.Event{}, ctx.Err()
 	case <-timer.C:
-		return contract.Event{Run: run, Cursor: 1, Event: "timeout"}, ctx.Err()
+		return contract.Event{Revision: run.Revision, Cursor: 1, Event: contract.EventTimeout}, ctx.Err()
 	}
 }
