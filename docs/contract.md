@@ -127,3 +127,20 @@ A move Git does not pair appears as separate removal and addition entries.
 The snapshot covers the base, index entries, status and working files in
 this fixture. It grants no permission: a publisher must recheck the current
 state and evidence independently.
+
+### Publication
+
+[Publish](../internal/contract/publish.go) version 1 takes a workspace `handle`,
+full commit IDs `base` and `expected_tip`, the preview `snapshot` and an exact
+list of intended `paths` (both names for a rename). The backend owns the
+branch, destination and check evidence.
+
+Run `go test -race ./internal/... -run TestPublish`. The [test backend](../internal/adapter/publish_test.go)
+owns a temporary worktree and a local bare remote. It accepts one fully staged
+change from a detached HEAD onto a branch already at the prepared base. It
+rechecks ownership, revisions, scope, snapshot and simulated checks before writing.
+
+Only `ok` confirms publication: `remote_tip` equals the new local `commit`. An
+`uncertain` result can include the observed commit and, if verified, the remote
+tip. An absent tip does not prove a push failed. Reconcile before taking another
+action. The contract never retries automatically.
