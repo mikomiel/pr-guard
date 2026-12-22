@@ -33,7 +33,18 @@ Omitting `--version` selects contract version 1. Explicit versions are
 checked as supplied. A malformed command has no parsed version to report.
 
 `outcome` is one of the [contract outcomes](contract.md#outcomes). The `data`
-field matches the MCP structured result. A failed read omits `data`.
+field matches the MCP structured result. A failed read omits `data`. If it was
+invalid or refused, it can have a [`reason` and a `field`](contract.md#reasons):
+
+```sh
+printf '%s\n' '{"pull_request":2}' | ./pr-guard read status
+```
+
+```json
+{"version":1,"outcome":"refused","reason":"not_found","field":"pull_request"}
+```
+
+The diagnostic on stderr names only the outcome.
 
 ## Exit codes
 

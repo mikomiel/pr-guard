@@ -26,7 +26,8 @@ cursor. Timeout is not a failed check. Reads do not consume events.
 
 Use integer arguments. Missing, mistyped or extra fields, a PR below 1, a
 cursor other than 0 or 1, or a timeout outside 1–30000 are invalid. The
-example backend refuses any PR above 1. Do not send secrets or execution settings.
+example backend refuses any PR above 1 as `not_found`. Do not send secrets or
+execution settings.
 
 ## Outcomes
 
@@ -38,10 +39,51 @@ example backend refuses any PR above 1. Do not send secrets or execution setting
 | `canceled` | The read stopped. |
 | `uncertain` | No reliable outcome was established. |
 
-The adapter never retries. MCP tool results carry the outcome in `_meta` under
-`io.github.mikomiel/pr-guard-outcome`. Every outcome except `ok` is a tool
-error (`isError: true`, no structured result). Transport errors and unknown
-tools can produce protocol errors instead of tool results.
+The adapter never retries. Every outcome except `ok` is a tool error
+(`isError: true`, no structured result). Transport errors and unknown tools
+can produce protocol errors instead of tool results.
+
+MCP tool results carry these keys in `_meta`:
+
+| Key | Value |
+| --- | --- |
+| `io.github.mikomiel/pr-guard-outcome` | The outcome. Always present. |
+| `io.github.mikomiel/pr-guard-reason` | A [reason](#reasons), if one is known |
+| `io.github.mikomiel/pr-guard-field` | The argument that the reason is about, if one is known |
+
+The text of a failed call repeats these values for people and models. It can
+change, so a program must read them from `_meta`. The command line returns
+them as `outcome`, `reason` and `field` in its JSON output.
+
+## Reasons
+
+A reason explains why a request was `invalid_request` or `refused`. The other
+outcomes have none. "Field" marks the reasons that can name an argument.
+
+For `invalid_request`:
+
+| Reason | Meaning | Field | What the client does next |
+| --- | --- | --- | --- |
+| `unsupported_version` | The contract version is not supported. | | Send version 1 or omit the version. |
+| `unknown_operation` | No read operation has this name. | | Use a name from [Read operations](#read-operations). |
+| `malformed_arguments` | The arguments are not exactly one valid JSON object. | | Correct the JSON. |
+| `arguments_too_large` | The input is larger than 64 KiB. Command line only. | | Send a smaller input. |
+| `unknown_field` | An argument is not defined for this operation. | | Remove it. The response does not repeat its name, which could be a misplaced secret. |
+| `duplicate_field` | An argument appears more than once. | yes | Send it once. |
+| `missing_field` | A required argument is absent. | yes | Add it. |
+| `invalid_value` | An argument has the wrong type or a value that is not allowed. | yes | Correct the value. |
+
+For `refused`:
+
+| Reason | Meaning | Field | What the client does next |
+| --- | --- | --- | --- |
+| `backend_unavailable` | No compatible backend is available. | | Try again later or report the problem. |
+| `not_found` | The target does not exist, or the caller may not know that it does. | yes | Check the argument. Do not conclude that the target does not exist. |
+| `stale_revision` | A commit ID or snapshot in the request is no longer current. Reads do not use it. | yes | Read the current state and decide again. Do not only replace the value. |
+
+A response can omit the reason or the field. More reasons can be added, so
+treat an unknown or missing reason as the plain outcome. Do not repeat an
+`invalid_request` unchanged.
 
 ## Contract version
 
@@ -141,6 +183,8 @@ change from a detached HEAD onto a branch already at the prepared base. It
 rechecks ownership, revisions, scope, snapshot and simulated checks before writing.
 
 Only `ok` confirms publication: `remote_tip` equals the new local `commit`. An
-`uncertain` result can include the observed commit and, if verified, the remote
-tip. An absent tip does not prove a push failed. Reconcile before taking another
-action. The contract never retries automatically.
+`uncertain` result can include `commit`, `remote_tip` or both. Its `remote_tip`
+is the commit that the backend observed on the remote branch. That can be
+another commit, so always compare it with `commit`. An absent or different tip
+does not prove that the push failed. Reconcile before taking another action.
+The contract never retries automatically.
