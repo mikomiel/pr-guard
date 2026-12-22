@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -130,6 +131,29 @@ func TestOwnershipClaim(t *testing.T) {
 	}
 }
 
+func TestOwnershipParallelClaims(t *testing.T) {
+	o := newOwnership(t)
+	o.now = o.now.Add(time.Hour)
+	results := make([]contract.Response, 8)
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Go(func() { results[i] = o.claim(Caller{"alice", Label{9, byte(i)}}, "work-1") })
+	}
+	wg.Wait()
+	won := 0
+	for _, got := range results {
+		if got.Outcome == contract.OK {
+			o.claimed(got, false, true)
+			won++
+		} else {
+			o.refused(got, "held")
+		}
+	}
+	if won != 1 {
+		t.Fatalf("%d claims succeeded", won)
+	}
+}
+
 func TestOwnershipLease(t *testing.T) {
 	o := newOwnership(t)
 	later := func(d time.Duration) { o.now = o.now.Add(d) }
@@ -166,6 +190,18 @@ func TestOwnershipLease(t *testing.T) {
 	o.refused(o.claim(alice, "work-1"), "held")
 	later(30 * time.Minute)
 	o.claimed(o.claim(alice, "work-1"), false, true)
+
+	// A read is enough to cut it.
+	later(-24 * time.Hour)
+	o.holder(second, "other")
+	later(30 * time.Minute)
+	o.claimed(o.claim(second, "work-1"), false, true)
+
+	// A repeated claim renews it.
+	later(29 * time.Minute)
+	o.claimed(o.claim(second, "work-1"), false, true)
+	later(2 * time.Minute)
+	o.refused(o.claim(alice, "work-1"), "held")
 }
 
 func TestOwnershipRelease(t *testing.T) {
@@ -202,6 +238,10 @@ func TestOwnershipPrincipal(t *testing.T) {
 	if got := o.lanes(alice, `{"repository":"other"}`); got.Reason != contract.NotFound || got.Field != "repository" {
 		t.Fatal(got)
 	}
+	if got := o.Read(t.Context(), alice, contract.Request{Version: 1, Operation: contract.Status}); got.Reason != contract.BackendUnavailable {
+		t.Fatal(got)
+	}
+	o.allowed[""] = true // An empty principal is none, whatever the configuration.
 	before := string(o.records.JSON)
 	unavailable := func(by Caller) {
 		t.Helper()
@@ -221,6 +261,19 @@ func TestOwnershipPrincipal(t *testing.T) {
 	}
 	if entries, err := filepath.Glob(filepath.Join(o.root, "work-*")); err != nil || len(entries) != 1 || string(o.records.JSON) != before {
 		t.Fatal("a refused call changed something")
+	}
+}
+
+// A gap in the numbers must not give away the handle of another workspace.
+func TestOwnershipNumbering(t *testing.T) {
+	o := newOwnership(t)
+	foreign := record{Principal: "bob", Base: o.base}
+	o.records.save(map[string]record{"work-2": foreign})
+	if got, ok := o.prepare(alice).Data.(contract.Workspace); !ok || got.Handle != "work-3" {
+		t.Fatalf("got %+v", got)
+	}
+	if lanes, _ := o.records.load(); lanes["work-2"] != foreign {
+		t.Fatalf("got %+v", lanes)
 	}
 }
 

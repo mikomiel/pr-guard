@@ -39,9 +39,9 @@ func Claim(ctx context.Context, backend func(context.Context, ClaimRequest) Resp
 	})
 }
 
-// ReleaseLeasesRequest ends the leases that the label of one connection still
-// holds. Only an adapter sends it, after that connection has ended. It must not
-// be a tool or a command.
+// ReleaseLeasesRequest removes the label of one connection as the holder of every
+// workspace, except where a write is running. Only an adapter sends it, after that
+// connection has ended. It must not be a tool or a command.
 type ReleaseLeasesRequest struct {
 	Version int
 }

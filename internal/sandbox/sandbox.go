@@ -135,7 +135,13 @@ func (s *Sandbox) Prepare(ctx context.Context, by Caller, req contract.PrepareRe
 	if err != nil || strings.TrimSpace(string(tip)) != req.Base {
 		return refused
 	}
-	handle := fmt.Sprintf("work-%d", len(lanes)+1)
+	// The number reveals that other workspaces exist. A real backend must not do
+	// that. Never reuse a handle that has a record.
+	handle := ""
+	for n, taken := len(lanes)+1, true; taken; n++ {
+		handle = fmt.Sprintf("work-%d", n)
+		_, taken = lanes[handle]
+	}
 	path := filepath.Join(s.root, handle)
 	now := s.Now()
 	lane := record{Principal: by.Principal, Base: req.Base, Created: now, Holder: by.label(), LeaseEnd: now.Add(s.Lease), Unresolved: true}
