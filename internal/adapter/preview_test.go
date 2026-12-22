@@ -73,41 +73,45 @@ func (s *sandbox) preview(ctx context.Context, id Identity, handle string) contr
 	return contract.Preview(ctx, func(ctx context.Context, req contract.PreviewRequest) contract.Response {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		path := s.resolveLocked(id, req.Handle)
-		refused := contract.Response{Version: req.Version, Outcome: contract.Refused}
-		if path == "" {
-			return refused
-		}
-		base := s.lanes[req.Handle].base
-		head, err := gitFixture(ctx, path, "rev-parse", "--verify", "HEAD").Output()
-		if err != nil || strings.TrimSpace(string(head)) != base {
-			return refused
-		}
-		raw, err := gitFixture(ctx, path, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--find-renames").Output()
-		list, ok := changes(raw)
-		if err != nil || !ok {
-			return refused
-		}
-		index, err := gitFixture(ctx, path, "ls-files", "--stage", "-z").Output()
-		if err != nil {
-			return refused
-		}
-		snapshot, err := fingerprint(path, base, index, raw)
-		if err != nil {
-			return refused
-		}
-		required := []contract.Requirement{{Name: "test", Evidence: "missing"}}
-		for _, c := range list {
-			if strings.HasPrefix(c.Path, "docs/") || strings.HasPrefix(c.From, "docs/") {
-				required = append(required, contract.Requirement{Name: "docs", Evidence: "missing"})
-				break
-			}
-		}
-		return contract.Response{Version: req.Version, Outcome: contract.OK, Data: contract.Report{
-			Workspace: contract.Workspace{Handle: req.Handle, Repository: "sample", Base: base},
-			Snapshot:  snapshot, Changes: list, Requirements: required,
-		}}
+		return s.previewLocked(ctx, id, req)
 	}, 1, fmt.Appendf(nil, `{"handle":%q}`, handle))
+}
+
+func (s *sandbox) previewLocked(ctx context.Context, id Identity, req contract.PreviewRequest) contract.Response {
+	path := s.resolveLocked(id, req.Handle)
+	refused := contract.Response{Version: req.Version, Outcome: contract.Refused}
+	if path == "" {
+		return refused
+	}
+	base := s.lanes[req.Handle].base
+	head, err := gitFixture(ctx, path, "rev-parse", "--verify", "HEAD").Output()
+	if err != nil || strings.TrimSpace(string(head)) != base {
+		return refused
+	}
+	raw, err := gitFixture(ctx, path, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--find-renames").Output()
+	list, ok := changes(raw)
+	if err != nil || !ok {
+		return refused
+	}
+	index, err := gitFixture(ctx, path, "ls-files", "--stage", "-z").Output()
+	if err != nil {
+		return refused
+	}
+	snapshot, err := fingerprint(path, base, index, raw)
+	if err != nil {
+		return refused
+	}
+	required := []contract.Requirement{{Name: "test", Evidence: "missing"}}
+	for _, c := range list {
+		if strings.HasPrefix(c.Path, "docs/") || strings.HasPrefix(c.From, "docs/") {
+			required = append(required, contract.Requirement{Name: "docs", Evidence: "missing"})
+			break
+		}
+	}
+	return contract.Response{Version: req.Version, Outcome: contract.OK, Data: contract.Report{
+		Workspace: contract.Workspace{Handle: req.Handle, Repository: "sample", Base: base},
+		Snapshot:  snapshot, Changes: list, Requirements: required,
+	}}
 }
 
 func TestPreview(t *testing.T) {

@@ -108,7 +108,7 @@ func (r *Request) parse(args json.RawMessage) bool {
 }
 
 // Consume each required field exactly once, with its exact spelling.
-func decodeFields[T int | string](args json.RawMessage, fields map[string]*T) bool {
+func decodeFields[T int | string | json.RawMessage](args json.RawMessage, fields map[string]*T) bool {
 	d := json.NewDecoder(bytes.NewReader(args))
 	if start, err := d.Token(); err != nil || start != json.Delim('{') {
 		return false
