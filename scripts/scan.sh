@@ -77,3 +77,13 @@ blobs | scan_blobs
   git log --all --format='%an %ae %cn %ce%n%B' --name-only --diff-merges=first-parent
   blobs
 } | python3 -I scripts/check_public.py
+# The exception accepts any version, so compare each exempt line with the
+# public checksum database. A well-formed but altered checksum must fail.
+python3 -I scripts/check_sums_test.py
+blobs | python3 -I scripts/check_sums.py
+code=0
+message=$(python3 -I scripts/check_sums.py <<< "${checksum%Q=}U=" 2>&1) || code=$?
+if [[ $code != 1 || $message != *"checksum differs"* ]]; then
+  echo "Checksum regression check failed (exit $code)" >&2
+  exit 1
+fi
