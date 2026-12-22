@@ -95,18 +95,19 @@ func TestMalformedMCP(t *testing.T) {
 	for _, tc := range []struct {
 		version any
 		args    string
+		reason  string
 	}{
-		{"2", `{"pull_request":1}`},
-		{nil, `{"pull_request":1}`},
-		{"1", `{"pull_request":1,"pull_request":1}`},
-		{"1", `{"pull_request":1,"extra":true}`},
+		{"2", `{"pull_request":1}`, "unsupported_version"},
+		{nil, `{"pull_request":1}`, "unsupported_version"},
+		{"1", `{"pull_request":1,"pull_request":1}`, "duplicate_field (pull_request)"},
+		{"1", `{"pull_request":1,"extra":true}`, "unknown_field"},
 	} {
 		r, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "status", Arguments: json.RawMessage(tc.args), Meta: mcp.Meta{versionKey: tc.version}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !r.IsError || r.StructuredContent != nil || r.Meta[outcomeKey] != string(contract.Invalid) ||
-			len(r.Content) != 1 || r.Content[0].(*mcp.TextContent).Text != string(contract.Invalid) ||
+			len(r.Content) != 1 || r.Content[0].(*mcp.TextContent).Text != string(contract.Invalid)+": "+tc.reason ||
 			calls.Load() != 0 {
 			t.Fatalf("invalid input %+v: %+v, calls=%d", tc, r, calls.Load())
 		}

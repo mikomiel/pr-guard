@@ -47,7 +47,7 @@ func TestPreviewValidation(t *testing.T) {
 				Snapshot: strings.Repeat("b", 64), Changes: []Change{{"R ", "new", "old"}},
 				Requirements: []Requirement{{"test", "missing"}}}
 			corrupt(&r)
-			return Response{req.Version, OK, r}
+			return Response{Version: req.Version, Outcome: OK, Data: r}
 		}, 1, args)
 		if got.Outcome != Uncertain || got.Data != nil {
 			t.Fatal(got)

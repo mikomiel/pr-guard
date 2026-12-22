@@ -2,6 +2,8 @@ package contract
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 )
@@ -39,18 +41,26 @@ func TestPublishContract(t *testing.T) {
 	pushed.RemoteTip = head
 	wrong := pushed
 	wrong.Snapshot = strings.Repeat("d", 64)
+	diverged, unchanged, short := local, local, local
+	diverged.RemoteTip = strings.Repeat("d", 40)
+	unchanged.RemoteTip = base // Observed, but the push has not arrived.
+	short.RemoteTip = "main"
 	for _, tc := range []struct {
 		reply Response
 		want  Outcome
 		data  Payload
 	}{
-		{Response{1, OK, pushed}, OK, pushed},
-		{Response{1, Uncertain, local}, Uncertain, local},
-		{Response{1, Uncertain, pushed}, Uncertain, pushed},
-		{Response{1, OK, local}, Uncertain, nil},
-		{Response{1, OK, wrong}, Uncertain, nil},
-		{Response{2, OK, pushed}, Uncertain, nil},
-		{Response{1, Refused, local}, Uncertain, nil},
+		{Response{Version: 1, Outcome: OK, Data: pushed}, OK, pushed},
+		{Response{Version: 1, Outcome: Uncertain, Data: local}, Uncertain, local},
+		{Response{Version: 1, Outcome: Uncertain, Data: pushed}, Uncertain, pushed},
+		{Response{Version: 1, Outcome: Uncertain, Data: diverged}, Uncertain, diverged},
+		{Response{Version: 1, Outcome: Uncertain, Data: unchanged}, Uncertain, unchanged},
+		{Response{Version: 1, Outcome: Uncertain, Data: short}, Uncertain, nil},
+		{Response{Version: 1, Outcome: OK, Data: diverged}, Uncertain, nil},
+		{Response{Version: 1, Outcome: OK, Data: local}, Uncertain, nil},
+		{Response{Version: 1, Outcome: OK, Data: wrong}, Uncertain, nil},
+		{Response{Version: 2, Outcome: OK, Data: pushed}, Uncertain, nil},
+		{Response{Version: 1, Outcome: Refused, Data: local}, Uncertain, nil},
 		{Response{}, Uncertain, nil},
 	} {
 		calls := 0
@@ -63,6 +73,36 @@ func TestPublishContract(t *testing.T) {
 		}, 1, []byte(args))
 		if calls != 1 || got.Version != 1 || got.Outcome != tc.want || got.Data != tc.data {
 			t.Fatalf("%+v: %d calls, got %+v", tc.reply, calls, got)
+		}
+	}
+}
+
+func TestWorkspaceFields(t *testing.T) {
+	id, snapshot := strings.Repeat("a", 40), strings.Repeat("c", 64)
+	for _, op := range []struct {
+		args map[string]any
+		call func([]byte) Response
+	}{
+		{map[string]any{"repository": "sample", "base": id}, func(raw []byte) Response { return Prepare(t.Context(), nil, 1, raw) }},
+		{map[string]any{"handle": "work-1"}, func(raw []byte) Response { return Preview(t.Context(), nil, 1, raw) }},
+		{map[string]any{"handle": "work-1", "base": id, "expected_tip": id, "snapshot": snapshot, "paths": []string{"note"}},
+			func(raw []byte) Response { return Publish(t.Context(), nil, 1, raw) }},
+	} {
+		for name := range op.args {
+			for _, bad := range []any{nil, 1, "../synthetic-marker", []string{"../synthetic-marker"}, "missing"} {
+				args, want := maps.Clone(op.args), InvalidValue
+				if args[name] = bad; bad == "missing" {
+					delete(args, name)
+					want = MissingField
+				}
+				raw, err := json.Marshal(args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := op.call(raw); got != (Response{Version: 1, Outcome: Invalid, Reason: want, Field: name}) {
+					t.Errorf("%s: got %+v", raw, got)
+				}
+			}
 		}
 	}
 }

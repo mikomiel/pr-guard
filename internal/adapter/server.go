@@ -12,6 +12,8 @@ import (
 const (
 	versionKey = "io.github.mikomiel/pr-guard-version"
 	outcomeKey = "io.github.mikomiel/pr-guard-outcome"
+	reasonKey  = "io.github.mikomiel/pr-guard-reason"
+	fieldKey   = "io.github.mikomiel/pr-guard-field"
 )
 
 // NewServer creates a separate catalog for one connection. There is no live backend.
@@ -40,25 +42,63 @@ func resolvedServer(resolve Resolver) *mcp.Server {
 	return s
 }
 
-// The SDK may reject arguments before it calls a typed tool. Keep its input
-// diagnostics (which can include caller data) off the wire.
+// The SDK rejects some arguments before it calls a typed tool, but it reports an
+// error from the tool itself in the same way. Only the contract can say that a
+// request was invalid and never reached a backend. Otherwise the tool may have
+// acted. Never pass on the SDK's text, which can include caller data.
 func inputErrors(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		result, err := next(ctx, method, req)
 		if r, ok := result.(*mcp.CallToolResult); ok && err == nil && r != nil && r.IsError && r.Meta[outcomeKey] == nil {
-			return toolResult(contract.Invalid), nil
+			if call, ok := req.(*mcp.CallToolRequest); ok {
+				res := read(ctx, nil, call)
+				if res.Outcome == contract.Invalid && res.Reason != contract.UnknownOperation {
+					return toolResult(res), nil
+				}
+			}
+			return toolResult(contract.Response{Outcome: contract.Uncertain}), nil
 		}
 		return result, err
 	}
 }
 
-func toolResult(outcome contract.Outcome) *mcp.CallToolResult {
-	r := &mcp.CallToolResult{Meta: mcp.Meta{outcomeKey: string(outcome)}}
-	if outcome != contract.OK {
-		r.IsError = true
-		r.Content = []mcp.Content{&mcp.TextContent{Text: string(outcome)}}
+// toolResult repeats the reason in the text because clients often show a model
+// only the content of a failed call.
+func toolResult(res contract.Response) *mcp.CallToolResult {
+	r := &mcp.CallToolResult{Meta: mcp.Meta{outcomeKey: string(res.Outcome)}}
+	if res.Outcome == contract.OK {
+		return r
 	}
+	text := string(res.Outcome)
+	if res.Reason != "" {
+		r.Meta[reasonKey] = string(res.Reason)
+		text += ": " + string(res.Reason)
+	}
+	if res.Field != "" {
+		r.Meta[fieldKey] = res.Field
+		text += " (" + res.Field + ")"
+	}
+	r.IsError = true
+	r.Content = []mcp.Content{&mcp.TextContent{Text: text}}
 	return r
+}
+
+// read applies the contract to a raw tool call.
+func read(ctx context.Context, backend contract.Backend, req *mcp.CallToolRequest) contract.Response {
+	version := contract.Version // Calls predating explicit contract versions stay on v1.
+	if raw, ok := req.Params.Meta[versionKey]; ok {
+		value, _ := raw.(string)
+		n, err := strconv.Atoi(value)
+		if err != nil || strconv.Itoa(n) != value {
+			return contract.Response{Outcome: contract.Invalid, Reason: contract.UnsupportedVersion}
+		}
+		version = n
+	}
+	op, args := contract.Operation(req.Params.Name), req.Params.Arguments
+	if op == contract.Lanes && args == nil {
+		args = []byte("{}")
+	}
+	return contract.Read(ctx, backend, version, op, args)
 }
 
 func addRead[In any, Out contract.Payload](s *mcp.Server, backend func(*mcp.ServerSession) contract.Backend, op contract.Operation, description string) {
@@ -67,27 +107,14 @@ func addRead[In any, Out contract.Payload](s *mcp.Server, backend func(*mcp.Serv
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, _ In) (*mcp.CallToolResult, Out, error) {
 		var zero Out
-		version := 1 // Calls predating explicit contract versions stay on v1.
-		if raw, ok := req.Params.Meta[versionKey]; ok {
-			value, _ := raw.(string)
-			n, err := strconv.Atoi(value)
-			if err != nil || strconv.Itoa(n) != value {
-				return toolResult(contract.Invalid), zero, nil
-			}
-			version = n
-		}
-		args := req.Params.Arguments
-		if op == contract.Lanes && args == nil {
-			args = []byte("{}")
-		}
-		r := contract.Read(ctx, backend(req.Session), version, op, args)
+		r := read(ctx, backend(req.Session), req)
 		if r.Outcome != contract.OK {
-			return toolResult(r.Outcome), zero, nil
+			return toolResult(r), zero, nil
 		}
 		out, ok := r.Data.(Out)
 		if !ok {
-			return toolResult(contract.Uncertain), zero, nil
+			return toolResult(contract.Response{Outcome: contract.Uncertain}), zero, nil
 		}
-		return toolResult(contract.OK), out, nil
+		return toolResult(r), out, nil
 	})
 }

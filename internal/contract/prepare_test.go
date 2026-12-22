@@ -52,16 +52,16 @@ func TestPrepareOnce(t *testing.T) {
 		reply Response
 		want  Outcome
 	}{
-		{Response{1, OK, ok}, OK},
-		{Response{1, Refused, nil}, Refused},
+		{Response{Version: 1, Outcome: OK, Data: ok}, OK},
+		{Response{Version: 1, Outcome: Refused}, Refused},
 		{Response{}, Uncertain},
-		{Response{2, OK, ok}, Uncertain},
-		{Response{1, Refused, ok}, Uncertain},
-		{Response{1, Uncertain, ok}, Uncertain},
-		{Response{1, OK, fixture{"prepare"}}, Uncertain},
-		{Response{1, OK, Workspace{"other", base, "work-1"}}, Uncertain},
-		{Response{1, OK, Workspace{"sample", base[:40], "work-1"}}, Uncertain},
-		{Response{1, OK, Workspace{"sample", base, "../work"}}, Uncertain},
+		{Response{Version: 2, Outcome: OK, Data: ok}, Uncertain},
+		{Response{Version: 1, Outcome: Refused, Data: ok}, Uncertain},
+		{Response{Version: 1, Outcome: Uncertain, Data: ok}, Uncertain},
+		{Response{Version: 1, Outcome: OK, Data: fixture{"prepare"}}, Uncertain},
+		{Response{Version: 1, Outcome: OK, Data: Workspace{"other", base, "work-1"}}, Uncertain},
+		{Response{Version: 1, Outcome: OK, Data: Workspace{"sample", base[:40], "work-1"}}, Uncertain},
+		{Response{Version: 1, Outcome: OK, Data: Workspace{"sample", base, "../work"}}, Uncertain},
 	} {
 		calls := 0
 		got := Prepare(t.Context(), func(_ context.Context, req PrepareRequest) Response {

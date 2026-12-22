@@ -83,8 +83,9 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 }
 
 func readCLI(ctx context.Context, in io.Reader, backend contract.Backend, version int, op contract.Operation) contract.Response {
-	res := contract.Response{Version: version, Outcome: contract.Invalid}
+	res := contract.Response{Version: version, Outcome: contract.Invalid, Reason: contract.MalformedArguments}
 	if version != contract.Version {
+		res.Reason = contract.UnsupportedVersion
 		return res
 	}
 	// The one-shot command must also respond to Ctrl+C while stdin is open.
@@ -97,10 +98,10 @@ func readCLI(ctx context.Context, in io.Reader, backend contract.Backend, versio
 	}()
 	select {
 	case <-ctx.Done():
-		res.Outcome = contract.Canceled
+		res.Outcome, res.Reason = contract.Canceled, ""
 	case <-ready:
 		if err != nil {
-			res.Outcome = contract.Uncertain
+			res.Outcome, res.Reason = contract.Uncertain, ""
 		} else if len(raw) <= maxInput {
 			return contract.Read(ctx, backend, version, op, raw)
 		}
