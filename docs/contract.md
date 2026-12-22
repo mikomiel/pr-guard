@@ -269,9 +269,9 @@ leases that this label still holds, except where a write is running. A client
 cannot send it. If it is lost, the leases end by themselves.
 
 Run `go test -race ./internal/sandbox -run TestOwnership` to exercise two
-principals, several connections and a changed clock. The
-[test backend](../internal/sandbox/ownership.go) keeps its records in memory. It
-does not check yet that the caller of a write is the holder.
+principals, several connections, a changed clock, a restarted backend and
+requests during a push. The [test backend](../internal/sandbox/ownership.go)
+keeps its records in memory.
 
 ### Preparation
 
