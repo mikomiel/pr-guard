@@ -22,6 +22,9 @@ func TestHelp(t *testing.T) {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q", arg, code, out.String(), diag.String())
 		}
 	}
+	if !strings.Contains(usage, "1 MCP session failed (mcp only)") {
+		t.Error("usage omits the exit code of a failed MCP session")
+	}
 	r, w := io.Pipe()
 	r.Close()
 	if code := runCLI(t.Context(), []string{"help"}, nil, w, io.Discard, nil); code != 4 {

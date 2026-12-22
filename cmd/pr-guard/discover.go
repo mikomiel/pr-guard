@@ -24,8 +24,8 @@ Example:
   printf '%s\n' '{"pull_request":1}' | pr-guard read status
 
 All commands except help and mcp write JSON to stdout. Diagnostics go to stderr.
-Exit codes: 0 success, 2 invalid request, 3 refused, 4 uncertain or I/O failure,
-130 canceled.
+Exit codes: 0 success, 1 MCP session failed (mcp only), 2 invalid request,
+3 refused, 4 uncertain or I/O failure, 130 canceled.
 `
 
 // catalog is what an MCP client learns from the server.
