@@ -57,8 +57,9 @@ represent exactly. Cursors in results have the same limit.
 `wait_event` returns an event after the cursor in `after`. Start with 0,
 then pass the `cursor` of the last result. Reads do not consume events.
 
-- A cursor belongs to one repository, pull request and commit. Start again with
-  0 when any of them changes.
+- A cursor belongs to one repository, pull request and commit. The head can
+  change while you wait, and the backend then refuses the old cursor. Read the
+  current state, for example with `status`, and start again with `after: 0`.
 - Cursors are ordered, but can have gaps. Do not calculate the next one.
 - An event has a higher cursor than `after`, and the `run` and `attempt` that
   it is about. Its `head` is the commit of that run.
