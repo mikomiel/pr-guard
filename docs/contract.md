@@ -5,8 +5,8 @@ MCP tools and the [command line](cli.md) share one
 
 ## Read operations
 
-All six operations are read-only and use the same fixed example. Every
-successful result has `synthetic: true`. Except for `lanes`, results include
+All six operations are read-only. The values below are those of the built-in
+example. Its results have `synthetic: true`. Except for `lanes`, results include
 `repository`, `pull_request` and the full commit ID in `head`. The operations
 report observations, not permission to publish or merge.
 
@@ -199,18 +199,17 @@ A missing or incompatible target is refused before the backend can act.
 
 The resolver receives a hash of a random value generated for each connection.
 This label grants no permissions. The client cannot choose it or select the
-backend. The executable always uses the built-in synthetic example. Only
+backend. The executable uses the built-in synthetic example or the one
+[program](#backend-programs) that the operator selected. Only
 the [upgrade tests](../internal/adapter/resolver_test.go) substitute backends
 and simulate a mutation. No write operation is exposed.
 
 ## Backend programs
 
-No command can select a backend program yet. The [runner](../internal/adapter/program.go)
-is tested, but only the built-in example answers requests.
-
-A backend program is one executable on Linux or macOS that the operator chooses.
-A client cannot choose it, or pass it arguments or environment variables. The
-adapter starts it once for each valid request and never retries.
+A backend program is one executable on Linux or macOS. The operator chooses it
+with [`--backend`](cli.md#backend) when starting the adapter. A client cannot
+choose it, or pass it arguments or environment variables. The adapter starts it
+once for each valid request and never retries.
 
 The program reads one JSON object from stdin, up to the end of the stream:
 
@@ -262,6 +261,9 @@ to the group and SIGKILL 2 seconds later. When the main process ends, the adapte
 kills what is left of the group. It cannot stop a process that left the group or
 runs as another user, and it stops nothing if the adapter itself is killed.
 Choose shorter time limits of your own.
+
+If the client disconnects, or the adapter gets SIGINT or SIGTERM, the adapter
+stops running reads in this way and then exits. A second signal ends it at once.
 
 ## Workspace operations (contract only)
 

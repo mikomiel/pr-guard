@@ -84,13 +84,13 @@ func TestDoctorReport(t *testing.T) {
 }
 
 func TestDoctorFailures(t *testing.T) {
-	d := doctor(t.Context(), adapter.NewServer(), nil)
+	d := doctor(t.Context(), adapter.NewServer(), nil, false)
 	if d.Outcome != contract.Refused || d.Backend != "none" || d.Note != "" ||
 		d.Checks["mcp_server"] != contract.OK || d.Checks["backend_read"] != contract.Refused {
 		t.Errorf("no backend: %+v", d)
 	}
 	empty := mcp.NewServer(&mcp.Implementation{Name: "example", Version: "1"}, nil)
-	d = doctor(t.Context(), empty, adapter.Example)
+	d = doctor(t.Context(), empty, adapter.Example, false)
 	if d.Outcome != contract.Uncertain || d.Data != nil ||
 		d.Checks["mcp_server"] != contract.Uncertain || d.Checks["backend_read"] != contract.OK {
 		t.Errorf("empty server: %+v", d)

@@ -10,12 +10,14 @@ results. It sends typed arguments and gets structured results.
 
 ## Status
 
-**Preview: synthetic data only.** No release is available.
+**Preview.** No release is available.
 
 - **Works today:** six read-only operations, over MCP stdio or the command line.
-- **Synthetic:** every answer describes one built-in example pull request.
-  pr-guard does not read your repository, contact a forge, run commands or
+- **Synthetic by default:** every answer describes one built-in example pull
+  request. pr-guard itself does not read your repository, contact a forge or
   decide whether to merge.
+- **Your own backend:** pr-guard can get its answers from
+  [a program that you write](docs/contract.md#backend-programs). None is included.
 - **Contract only:** workspace operations are defined and tested, but not
   available to clients.
 

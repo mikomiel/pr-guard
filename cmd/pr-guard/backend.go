@@ -1,0 +1,34 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"slices"
+
+	"github.com/mikomiel/pr-guard/internal/adapter"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// backendOption takes "--backend PATH" out of a command that supports it. This
+// is the only way to select a program.
+func backendOption(ctx context.Context, args []string) ([]string, *adapter.Program, error) {
+	i := slices.Index(args, "--backend")
+	if i < 1 || !slices.Contains([]string{"mcp", "read", "doctor"}, args[0]) {
+		return args, nil, nil
+	}
+	if i+1 == len(args) {
+		return args, nil, errors.New("missing path")
+	}
+	program, err := adapter.NewProgram(ctx, args[i+1])
+	return slices.Concat(args[:i], args[i+2:]), program, err
+}
+
+// serveProgram ends when the client disconnects or ctx is canceled, after the
+// running programs have ended.
+func serveProgram(ctx context.Context, program *adapter.Program) error {
+	err := adapter.NewProgramServer(program).Run(ctx, &mcp.StdioTransport{})
+	if ctx.Err() != nil {
+		return nil // Asked to stop.
+	}
+	return err
+}

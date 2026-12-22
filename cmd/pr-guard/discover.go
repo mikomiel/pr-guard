@@ -9,7 +9,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const usage = `pr-guard serves synthetic pull request reads. It never contacts a forge.
+const usage = `pr-guard serves pull request reads. By default they describe a synthetic example.
 
 Usage:
   pr-guard help                        Show this text (also --help, -h)
@@ -18,6 +18,9 @@ Usage:
   pr-guard tools                       List the available reads and their schemas
   pr-guard read [--version N] NAME     Run one read with JSON arguments from stdin
   pr-guard mcp                         Serve MCP over stdio
+
+mcp, read and doctor accept --backend PATH after the command. PATH is the
+absolute path of the program that answers the reads.
 
 Example:
   printf '%s\n' '{"pull_request":1}' | pr-guard read status
@@ -99,7 +102,7 @@ func inspectOutcome(ctx context.Context, err error) contract.Outcome {
 	}
 }
 
-// diagnosis extends the status response that doctor has always returned.
+// diagnosis extends the response to the read that checks the backend.
 type diagnosis struct {
 	contract.Response
 	Build     string                      `json:"build_version"`
@@ -111,16 +114,23 @@ type diagnosis struct {
 	Checks    map[string]contract.Outcome `json:"checks"`
 }
 
-func doctor(ctx context.Context, server *mcp.Server, backend contract.Backend) diagnosis {
+func doctor(ctx context.Context, server *mcp.Server, backend contract.Backend, program bool) diagnosis {
 	c, err := inspect(ctx, server)
+	op, args := contract.Status, `{"pull_request":1}`
+	if program { // It does not need to have that pull request.
+		op, args = contract.Lanes, `{}`
+	}
 	d := diagnosis{
-		Response: contract.Read(ctx, backend, contract.Version, contract.Status, []byte(`{"pull_request":1}`)),
+		Response: contract.Read(ctx, backend, contract.Version, op, []byte(args)),
 		Build:    c.build, Go: runtime.Version(), Contract: contract.Version, Protocols: c.protocols,
 		Backend: "unknown",
 	}
 	d.Checks = map[string]contract.Outcome{"mcp_server": inspectOutcome(ctx, err), "backend_read": d.Outcome}
 	if backend == nil {
 		d.Backend = "none"
+	}
+	if program {
+		d.Backend = "program"
 	}
 	if status, ok := d.Data.(contract.CheckSummary); ok && status.Synthetic {
 		d.Backend = "synthetic"

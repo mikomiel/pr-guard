@@ -12,11 +12,28 @@
 | `pr-guard read [--version N] NAME` | Runs one [read operation](contract.md#read-operations). |
 | `pr-guard mcp` | Serves one [MCP client](../README.md#connect-an-mcp-client) over stdio. |
 
+`mcp`, `read` and `doctor` also accept [`--backend PATH`](#backend).
+
 `version` prints:
 
 ```json
 {"contract_version":1,"name":"pr-guard","version":"dev"}
 ```
+
+## Backend
+
+By default, a synthetic example answers every read. To use your own
+[backend program](contract.md#backend-programs), put `--backend` and its path
+after the command:
+
+```sh
+printf '%s\n' '{}' | ./pr-guard read --backend /usr/local/bin/my-backend lanes
+```
+
+The path must be absolute and lead to a regular file. Otherwise the command
+fails before it reads any input. No environment variable or request can set the
+path. Anyone who can edit the configuration of your MCP client can change it,
+so protect that file from the clients that use it.
 
 ## Doctor
 
@@ -28,7 +45,7 @@ wrapped here:
 {
   "version": 1,
   "outcome": "ok",
-  "data": {"synthetic": true, "pull_request": 1, "head": "0123456789abcdef0123456789abcdef01234567", "check": "success"},
+  "data": {"synthetic": true, "repository": "example", "pull_request": 1, "head": "0123456789abcdef0123456789abcdef01234567", "conclusion": "success"},
   "build_version": "dev",
   "go_version": "go1.27.5",
   "contract_version": 1,
@@ -42,6 +59,10 @@ wrapped here:
 If a check fails, `checks` shows its outcome, `data` is omitted and the exit
 code is not 0. `backend` is `none` without a backend and `unknown` if the
 read does not identify it.
+
+With `--backend`, `doctor` reads `lanes` instead, `backend` is `program` and there
+is no `note`. It copies up to 64 KiB of the program's stderr to its own. The other
+commands discard it, because it can contain private data.
 
 ## Read input and output
 
@@ -84,4 +105,4 @@ Check the process exit code before using the output.
 | 2 | Invalid command, arguments or version |
 | 3 | Refused by the backend or no backend available |
 | 4 | Uncertain outcome or I/O failure |
-| 130 | Canceled read, including Ctrl+C during a wait |
+| 130 | Canceled read, including Ctrl+C or SIGTERM during a wait |

@@ -1,4 +1,4 @@
-// Command pr-guard serves synthetic reads over MCP stdio or the command line.
+// Command pr-guard serves pull request reads over MCP stdio or the command line.
 package main
 
 import (
@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"slices"
 	"strconv"
+	"syscall"
 
 	"github.com/mikomiel/pr-guard/internal/adapter"
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -26,13 +27,27 @@ func main() {
 		}
 		return
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// A backend program has its own process group, so a signal must not end the
+	// adapter before that program has stopped. A second signal does.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop)
+	if args, program, err := backendOption(ctx, os.Args[1:]); err == nil && program != nil && len(args) == 1 && args[0] == "mcp" {
+		if err := serveProgram(ctx, program); err != nil {
+			fmt.Fprintln(os.Stderr, "MCP session failed")
+			os.Exit(1)
+		}
+		return
+	}
 	code := runCLI(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, adapter.Example)
 	stop()
 	os.Exit(code)
 }
 
 func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer, backend contract.Backend) int {
+	args, program, badBackend := backendOption(ctx, args)
+	if program != nil {
+		backend = program.Read
+	}
 	if wantsHelp(args) {
 		if _, err := io.WriteString(out, usage); err != nil {
 			fmt.Fprintln(stderr, "pr-guard: output failed")
@@ -44,11 +59,16 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 	var problem string
 	res := contract.Response{Outcome: contract.Invalid}
 	switch {
+	case badBackend != nil:
+		problem = "--backend needs the absolute path of a regular file" + helpHint
 	case len(args) == 1 && args[0] == "version":
 		result = map[string]any{"name": "pr-guard", "version": "dev", "contract_version": contract.Version}
 		res.Outcome = contract.OK
 	case len(args) == 1 && args[0] == "doctor":
-		d := doctor(ctx, adapter.NewServer(), backend)
+		if program != nil {
+			program.Stderr = stderr
+		}
+		d := doctor(ctx, adapter.NewServer(), backend, program != nil)
 		res, result = d.Response, d
 	case len(args) == 1 && args[0] == "tools":
 		c, err := inspect(ctx, adapter.NewServer())
