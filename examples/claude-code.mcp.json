@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "pr-guard": {
+      "type": "stdio",
+      "command": "/usr/local/bin/pr-guard",
+      "args": ["mcp"]
+    }
+  }
+}
