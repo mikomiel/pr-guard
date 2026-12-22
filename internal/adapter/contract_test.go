@@ -32,8 +32,22 @@ func connect(t *testing.T, server *mcp.Server) (context.Context, *mcp.ClientSess
 	return ctx, cs
 }
 
+// otherBackend answers every read with public contract types only.
+func otherBackend(_ context.Context, r contract.Request) contract.Response {
+	run := contract.Run{Revision: contract.Revision{PullRequest: r.PullRequest, Head: "abc"}, RunID: 7, Attempt: 2}
+	data := map[contract.Operation]contract.Payload{
+		contract.Status:              contract.CheckSummary{Revision: run.Revision, Check: "failure"},
+		contract.Lanes:               contract.LaneList{Lanes: []contract.Lane{{Lane: "other", PullRequest: 3, Head: "abc"}}},
+		contract.PublishRequirements: contract.RequiredChecks{Revision: run.Revision, Checks: []string{"lint"}},
+		contract.WorkflowStatus:      contract.PullState{Revision: run.Revision, State: "closed", Draft: true},
+		contract.CIStatus:            contract.CheckResult{Run: run, Check: "lint", Conclusion: "failure"},
+		contract.WaitEvent:           contract.Event{Run: run, Cursor: 1, Event: "timeout"},
+	}
+	return contract.Response{Version: r.Version, Outcome: contract.OK, Data: data[r.Operation]}
+}
+
 func TestReadParity(t *testing.T) {
-	for _, backend := range []contract.Backend{Example, nil} {
+	for _, backend := range []contract.Backend{Example, otherBackend, nil} {
 		ctx, cs := connect(t, newServer(backend))
 		for _, op := range []contract.Operation{contract.Lanes, contract.Status, contract.PublishRequirements,
 			contract.WorkflowStatus, contract.CIStatus, contract.WaitEvent} {
