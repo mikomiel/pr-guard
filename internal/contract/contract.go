@@ -32,6 +32,8 @@ const (
 	OpPrepare Operation = "prepare"
 	OpPreview Operation = "preview"
 	OpPublish Operation = "publish"
+	OpClaim   Operation = "claim"
+	OpRelease Operation = "release"
 )
 
 // Request contains only validated arguments for the selected operation. An empty
