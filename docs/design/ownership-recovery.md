@@ -30,23 +30,23 @@ cannot tell a stale client from a current one. The adapter also gains state to
 protect and clean up.
 
 **C. Principal and holder.** Split ownership in two. A *principal* is the
-stable owner. The backend takes it from its own operator configuration. The
-*holder* is the one connection that may write now, identified by the existing
-label. A new connection of the same principal can become the holder.
+stable owner, taken by the backend from its own operator configuration. The
+*holder* is the one connection that may write now, identified by its label. A
+new connection of the same principal can become the holder.
 
 **D. Operator only.** Keep today's rule and let the operator repair workspaces
 by hand. This is safe, but #17, #18 and #20 would stop at every disconnect.
 
 ## Recommendation: C
 
-It survives a lost `prepare` reply, puts no secret in a message and keeps the
-adapter stateless. The label can only narrow what a principal may already do.
+It survives a lost `prepare` reply, puts no secret in a message and stores
+nothing in the adapter. The label only narrows what a principal may do.
 
 | Question | Answer |
 | --- | --- |
 | What proves ownership? | The principal that the backend determines for the call. A handle, label or cursor proves nothing. |
 | Who stores it? | The backend, outside the workspace: principal, holder label, lease end and a record of each write. It must outlive one backend process (#43). |
-| When does it expire? | The lease expires, by default 5 minutes after the holder's last call. The principal's ownership does not. Time alone never deletes a workspace. |
+| When does it expire? | The lease expires, by default 30 minutes after the holder's last call, or when its connection ends cleanly. The principal's ownership does not. Time alone never deletes a workspace. |
 | How is it revoked? | The operator removes the principal's access or clears the holder in the backend. The next call sees the change. A write that has started runs to its end. |
 
 How it works:
@@ -61,6 +61,16 @@ How it works:
    state and does not continue unfinished work.
 5. An expired lease does not stop the holder. It only allows another connection
    to claim. After that, the old holder's writes are refused.
+6. When a connection ends cleanly and its calls have finished, the adapter asks
+   the backend once to `release` the leases of its own label.
+
+The lease is long because clients edit files without calling the adapter. With a
+short one, a second client could claim a directory that the first still edits.
+
+`release` avoids that wait after a normal disconnect. Clients cannot call it. It
+ends only leases that the label still holds, skips a workspace with a running
+write and changes no files. If the call is lost, the lease runs out. A clean end
+does not prove that editing stopped, so `claim` reports a takeover.
 
 A backend that cannot tell principals apart must refuse `claim`. Ownership then
 ends with the connection, as it does today.
@@ -69,15 +79,16 @@ ends with the connection, as it does today.
 
 | Client | Can | Cannot |
 | --- | --- | --- |
-| Second client, same principal | Read. Claim once the lease has expired. | Write before a successful claim, or claim during a write. |
+| Second client, same principal | Read. Claim once the lease has ended. | Write before a successful claim, or claim during a write. |
 | Second client, other principal | Nothing with this workspace. | Learn that the handle exists. The refusal is the same as for an unknown handle. |
 | Stale client, after another claim | Read. Claim again under the same rules. | Write, even with a correct snapshot and tip. |
 | Client with a copied label | Nothing more than before. No request has a field for a label. | Become the holder by sending it as an argument or in `_meta`. |
 | Client with a copied handle or cursor | Only what its own principal allows. | Use either one as proof. |
 
-**Limits.** This separates connections, not processes on one machine. A program
-running as the same system user could edit the files, change the backend's
-records or start the adapter itself. Two clients that need protection from each
+**Limits.** All clients of one operator that share a principal can claim each
+other's workspaces once the lease has ended. Refusing the old holder's writes
+does not stop it from editing files. A program running as the same system user
+could also change the backend's records. Clients that need protection from each
 other need different principals and separate system access.
 
 ## What each issue needs
@@ -86,8 +97,12 @@ Shared changes, before the three issues:
 
 - The adapter adds the connection label to each backend request, outside the
   client's arguments. It never appears in a tool schema, result or error.
-- New operation `claim` with `handle`. It returns the workspace and the
-  remaining lease in seconds. Repeating it on the same connection is safe.
+- New operation `claim` with `handle`. It returns the workspace, the remaining
+  lease in seconds and `taken_over`. If true, another connection held the
+  workspace before, and the files may contain its unfinished edits. Repeating
+  `claim` on the same connection is safe and keeps this warning.
+- New backend request `release`, sent only by the adapter. It is not a tool or
+  command.
 - `lanes` lists all workspaces of the principal, including those without a pull
   request, each with `holder`: `self`, `other` or `none`.
 - New reason codes on top of #38: `unknown_workspace`, `not_holder`, `held` and
@@ -120,7 +135,8 @@ Use two principals and synthetic Git state.
 | Area | Must show |
 | --- | --- |
 | Lost `prepare` reply | A new connection finds the workspace in `lanes`, claims it and creates no second one. |
-| Claim | Refused for a live lease, a running write and another principal. Of two concurrent claims, one succeeds. |
+| Claim | Refused for a live lease, a running write and another principal. Of two concurrent claims, one succeeds. A takeover is reported, also when `claim` is repeated. |
+| Release | A clean end allows an immediate claim. A lost release only delays it. A late release affects neither a new holder nor a running write. |
 | Stale holder | After a claim by another connection, its write has no effect. A write that started first finishes before the claim can succeed. |
 | Forged identity | A label sent in arguments or `_meta` changes nothing. A foreign handle and an unknown handle give equal replies. |
 | Backend restart | Principal, holder and write record survive. Missing or unreadable records refuse writes. |
@@ -129,19 +145,19 @@ Use two principals and synthetic Git state.
 | #18 | Replies dropped after commit, push and pull request creation reconcile to one effect. A claim or reconnect alone writes nothing. |
 | #20 | A different principal and a connection that is not the holder cannot retire. An interrupted cleanup loses no uncommitted content. |
 
-The current sandbox refuses every read from a second connection. With option C
-that stays true for another principal and changes for the same one.
+Existing tests refuse every read from a second connection. With option C that
+changes for the same principal only.
 
 ## Decisions for the maintainer
 
 1. **Accept option C?** Recommended: yes.
 2. **Where is the principal set?** Recommended: only in the backend's own
-   configuration, so the adapter has no identity option. An operator who wants
-   two separate principals starts two adapters with differently configured
-   backends. The alternative is an adapter start argument passed to the backend.
+   configuration, so the adapter has no identity option. Two principals then
+   need two backend configurations. The alternative is an adapter start argument
+   passed to the backend.
 3. **May a client of the same principal claim without the operator?**
-   Recommended: yes, after the lease expires. Requiring approval would make
+   Recommended: yes, after the lease ends. Requiring approval would make
    every disconnect a manual step.
-4. **Is 5 minutes the right default lease?** It is a proposal, not a measured
-   value. A shorter lease means less waiting after a crash. A longer one
-   protects a client that is busy outside the adapter.
+4. **Is 30 minutes the right default lease?** It is a proposal, not a measured
+   value. A shorter lease risks two clients editing the same files. A longer one
+   means more waiting after a crash, when no `release` is sent.
