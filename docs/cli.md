@@ -1,0 +1,52 @@
+# Command line
+
+[Install](../README.md#install) or [build](../README.md#build) the executable
+first. `version`, `doctor` and `read` write JSON to stdout and diagnostics to stderr.
+
+| Command | Result |
+| --- | --- |
+| `pr-guard version` | Reports the program and read contract versions. |
+| `pr-guard doctor` | Checks the local synthetic backend by reading `status` for PR 1. Starts no listener. |
+| `pr-guard read [--version N] NAME` | Runs one [read operation](contract.md#read-operations). |
+| `pr-guard mcp` | Serves one [MCP client](../README.md#connect-an-mcp-client) over stdio. |
+
+`version` prints:
+
+```json
+{"contract_version":1,"name":"pr-guard","version":"0.1.0"}
+```
+
+A build from a checkout reports the version that Go derives from Git, or `dev`
+without one.
+
+## Read input and output
+
+Write one JSON argument object to stdin and close the stream. The limit is
+64 KiB including whitespace. Use `{}` for `lanes`:
+
+```sh
+printf '%s\n' '{}' | ./pr-guard read --version 1 lanes
+```
+
+```json
+{"version":1,"outcome":"ok","data":{"synthetic":true,"lanes":[{"lane":"example","pull_request":1,"head":"0123456789abcdef0123456789abcdef01234567"}]}}
+```
+
+Omitting `--version` selects contract version 1. Explicit versions are
+checked as supplied. A malformed command has no parsed version to report.
+
+`outcome` is one of the [contract outcomes](contract.md#outcomes). The `data`
+field matches the MCP structured result. A failed read omits `data`.
+
+## Exit codes
+
+Check the process exit code before using the output.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Success |
+| 1 | `mcp` only: the session failed |
+| 2 | Invalid command, arguments or version |
+| 3 | Refused by the backend or no backend available |
+| 4 | Uncertain outcome or I/O failure |
+| 130 | Canceled read, including Ctrl+C during a wait |
