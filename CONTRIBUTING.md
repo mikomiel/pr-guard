@@ -37,8 +37,10 @@ file with the fix; `go test` then runs it every time.
 
 Commit locally with a public-safe identity. Review the full diff and messages.
 Run `bash scripts/scan.sh` before pushing. Use only synthetic examples; the
-scanner cannot recognize every private name. Never paste real configuration,
-credentials or unsanitized output into an issue, PR or test.
+scanner cannot recognize every private name. The scan uses only its own
+settings and stops if the checkout has a root `.gitleaksignore` file. Never
+paste real configuration, credentials or unsanitized output into an issue, PR
+or test.
 
 The required `public-content` job checks the result of the pinned merge-guard
 scan before running the local scanner. Both scans must pass. The shared scan
