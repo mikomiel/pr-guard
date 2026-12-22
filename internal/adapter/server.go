@@ -30,12 +30,12 @@ func resolvedServer(resolve Resolver) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "pr-guard", Version: "dev"}, &mcp.ServerOptions{
 		Capabilities: &mcp.ServerCapabilities{},
 	})
-	addRead[pullInput, observation](s, backend, contract.Status, "Read a synthetic PR check at a fixed commit. Not merge authorization.")
-	addRead[struct{}, listing](s, backend, contract.Lanes, "List synthetic workspaces and their PR heads.")
-	addRead[pullInput, preview](s, backend, contract.PublishRequirements, "List checks required for the synthetic change. Does not publish.")
-	addRead[pullInput, pullState](s, backend, contract.WorkflowStatus, "Read the synthetic PR state and draft flag.")
-	addRead[pullInput, checkResult](s, backend, contract.CIStatus, "Read the synthetic check result, run and attempt.")
-	addRead[waitInput, event](s, backend, contract.WaitEvent, "Wait for the synthetic CI completion after a cursor or return a timeout.")
+	addRead[pullInput, contract.CheckSummary](s, backend, contract.Status, "Read a synthetic PR check at a fixed commit. Not merge authorization.")
+	addRead[struct{}, contract.LaneList](s, backend, contract.Lanes, "List synthetic workspaces and their PR heads.")
+	addRead[pullInput, contract.RequiredChecks](s, backend, contract.PublishRequirements, "List checks required for the synthetic change. Does not publish.")
+	addRead[pullInput, contract.PullState](s, backend, contract.WorkflowStatus, "Read the synthetic PR state and draft flag.")
+	addRead[pullInput, contract.CheckResult](s, backend, contract.CIStatus, "Read the synthetic check result, run and attempt.")
+	addRead[waitInput, contract.Event](s, backend, contract.WaitEvent, "Wait for the synthetic CI completion after a cursor or return a timeout.")
 	s.AddReceivingMiddleware(inputErrors)
 	return s
 }
