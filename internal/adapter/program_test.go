@@ -81,7 +81,7 @@ func TestNewProgram(t *testing.T) {
 // back over MCP.
 func TestProgramReads(t *testing.T) {
 	t.Setenv("SYNTHETIC_MARKER", "1")
-	p, dir := testProgram(t, `cat > "$d/request"; echo "$PWD $PATH ${SYNTHETIC_MARKER-unset}" > "$d/env"; cat "$d/reply"; echo synthetic-marker >&2`)
+	p, dir := testProgram(t, `sleep 0.2; cat > "$d/request"; echo "$PWD $PATH ${SYNTHETIC_MARKER-unset}" > "$d/env"; cat "$d/reply"; echo synthetic-marker >&2`)
 	ctx, cs := connect(t, NewProgramServer(p))
 	var session string
 	for _, tc := range []struct{ name, args string }{
@@ -147,8 +147,13 @@ func TestProgramReplies(t *testing.T) {
 		return contract.Read(t.Context(), p.Read, r.Version, r.Operation, args)
 	}
 	for name, tc := range map[string]struct{ script, want string }{
-		"ok":                {`echo '` + statusReply + `'`, "ok"},
-		"added field":       {`echo '` + strings.Replace(statusReply, `"data":{`, `"extra":1,"data":{"extra":1,`, 1) + `'`, "ok"},
+		"ok":          {`echo '` + statusReply + `'`, "ok"},
+		"added field": {`echo '` + strings.Replace(statusReply, `"data":{`, `"extra":1,"data":{"extra":1,`, 1) + `'`, "ok"},
+		"other case": {`echo '` + strings.NewReplacer(`"ok",`, `"ok","Outcome":"refused",`, `"failure"`, `"failure","Conclusion":"success"`,
+			`"synthetic":false`, `"synthetic":false,"Synthetic":true`).Replace(statusReply) + `'`, "ok"},
+		"repeated outcome":  {`echo '` + strings.Replace(statusReply, `"outcome"`, `"outcome":"refused","outcome"`, 1) + `'`, "uncertain"},
+		"repeated data":     {`echo '` + strings.Replace(statusReply, `"data"`, `"data":{},"data"`, 1) + `'`, "uncertain"},
+		"repeated value":    {`echo '` + strings.Replace(statusReply, `"conclusion"`, `"conclusion":"success","conclusion"`, 1) + `'`, "uncertain"},
 		"unread request":    {`exec <&-; echo '` + statusReply + `'`, "ok"},
 		"refused":           {`echo '{"version":1,"outcome":"refused","reason":"not_found","field":"pull_request"}'`, "refused not_found pull_request"},
 		"null data":         {`echo '{"version":1,"outcome":"refused","reason":"not_found","data":null}'`, "refused not_found"},
@@ -170,6 +175,9 @@ func TestProgramReplies(t *testing.T) {
 		r := read(p, statusRequest)
 		if got := strings.TrimSpace(string(r.Outcome) + " " + string(r.Reason) + " " + r.Field); got != tc.want {
 			t.Errorf("%s: got %q, want %q", name, got, tc.want)
+		}
+		if sum, ok := r.Data.(contract.CheckSummary); ok && (sum.Synthetic || sum.Conclusion != contract.ConclusionFailure) {
+			t.Errorf("%s: changed to %+v", name, sum)
 		}
 	}
 
@@ -205,7 +213,7 @@ func TestProgramStops(t *testing.T) {
 	}{
 		"leftover child": {child + `echo '` + statusReply + `'`, time.Minute, false, contract.OK},
 		"time limit":     {child + `wait`, 300 * time.Millisecond, false, contract.Uncertain},
-		"canceled":       {child + `wait`, time.Minute, true, contract.Canceled},
+		"canceled":       {`sleep 60 & echo $! > "$d/new"; mv "$d/new" "$d/child"; wait`, time.Minute, true, contract.Canceled},
 		"ignored signal": {`trap '' TERM; ` + child + `wait`, time.Minute, true, contract.Canceled},
 		"wrapper": {`(trap 'sleep 0.3; touch "$d/clean"; exit' TERM; sh -c 'echo $PPID' > "$d/new"; mv "$d/new" "$d/child"
 			while :; do sleep 0.05; done); exit 1`, time.Minute, true, contract.Canceled},
@@ -224,7 +232,7 @@ func TestProgramStops(t *testing.T) {
 		}
 		start := time.Now()
 		r := p.run(ctx, programRequest{Version: 1, Operation: contract.Status, Arguments: pullInput{PullRequest: 1}})
-		if took := time.Since(start); r.Outcome != tc.want || took > stopGrace+3*time.Second || (name == "leftover child" && took > stopGrace) {
+		if took := time.Since(start); r.Outcome != tc.want || took > stopGrace+3*time.Second || ((name == "leftover child" || name == "canceled") && took > stopGrace*3/4) {
 			t.Errorf("%s: %+v after %v", name, r, took)
 		}
 		eventually(t, name+": child still runs", func() bool { return ended(t, file) })
@@ -294,5 +302,8 @@ func TestProgramLimits(t *testing.T) {
 	}
 	if len(p.waits) != 0 || len(p.slots) != 0 {
 		t.Error("a finished program keeps its slot")
+	}
+	if r := p.Read(t.Context(), statusRequest); r.Outcome != contract.Refused || r.Reason != contract.BackendUnavailable {
+		t.Errorf("read after the stop: %+v", r)
 	}
 }

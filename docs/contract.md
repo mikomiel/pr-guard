@@ -67,7 +67,8 @@ add fields. Three fields have a set of values that can also grow:
 Never treat an unknown value as a success.
 
 - **`lanes`:** a `handle` identifies one workspace and appears only once in a
-  result, also across repositories. `pull_request` and `head` are both absent
+  result, also across repositories. It has the same form as a
+  [repository alias](#repositories). `pull_request` and `head` are both absent
   if the workspace has no pull request.
 - **`status`:** the backend decides how it combines all checks into one
   `conclusion`.
@@ -234,9 +235,11 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
 ```
 
 - `version` repeats the version of the request.
-- `data` has all fields of the [result](#results) and `synthetic: false` for real
-  data. Its text reaches the model. Never put error or log text there, and treat
-  names that come from a forge as untrusted.
+- Names are case-sensitive. A repeated name makes the reply invalid.
+- `data` has all [fields](#read-operations) of the result with the allowed
+  [values](#results), and `synthetic: false` for real data. Its text reaches the
+  model. Never put error or log text there, and treat names that come from a
+  forge as untrusted.
 - A program that does not support the version or the operation does nothing and
   answers `refused` with `backend_unavailable`. It may support only some reads.
 - If `after` does not fit the current head, also when the head changes during
