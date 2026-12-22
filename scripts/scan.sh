@@ -19,10 +19,11 @@ scan() {
     --ignore-gitleaks-allow --gitleaks-ignore-path "$tools/empty"
 }
 # Always scan stdin as text: start it with more text than the scanner buffers.
+# The blank lines let the scanner read the lead as its own block.
 scan_text() {
   local config="$1"
   shift
-  { printf 'text%.0s\n' {1..25000}; cat; } | scan "$config" stdin "$@"
+  { printf 'text%.0s\n\n' {1..25000}; cat; } | scan "$config" stdin "$@"
 }
 scan default.toml git --log-opts='--all --diff-merges=first-parent' .
 scan default.toml dir .
@@ -62,7 +63,7 @@ sample_scans() (
   expect "$1" scan_blobs --log-level error < sample.txt
 )
 # The start of a stream must not decide whether the rest is scanned.
-{ printf '  '; printf 'ustar%.0s' {1..60}; printf '\n%s\n' "$key"; } > "$tools/lead.txt"
+{ printf '     '; printf 'ustar %.0s' {1..60}; printf '\n%s\n' "$key"; } > "$tools/lead.txt"
 expect 23 scan_text default.toml --log-level error < "$tools/lead.txt"
 expect 23 scan_blobs --log-level error < "$tools/lead.txt"
 printf '%s # gitleaks:%s\n' "$key" allow > "$tools/sample/sample.txt"
