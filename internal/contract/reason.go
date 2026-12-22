@@ -8,11 +8,12 @@ const (
 	UnsupportedVersion Reason = "unsupported_version"
 	UnknownOperation   Reason = "unknown_operation"
 	MalformedArguments Reason = "malformed_arguments"
-	ArgumentsTooLarge  Reason = "arguments_too_large"
-	UnknownField       Reason = "unknown_field"
-	DuplicateField     Reason = "duplicate_field"
-	MissingField       Reason = "missing_field"
-	InvalidValue       Reason = "invalid_value"
+	// ArgumentsTooLarge is an input limit of the command line only.
+	ArgumentsTooLarge Reason = "arguments_too_large"
+	UnknownField      Reason = "unknown_field"
+	DuplicateField    Reason = "duplicate_field"
+	MissingField      Reason = "missing_field"
+	InvalidValue      Reason = "invalid_value"
 
 	BackendUnavailable Reason = "backend_unavailable"
 	// NotFound means that the target does not exist or that the caller may not

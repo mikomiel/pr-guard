@@ -12,18 +12,23 @@ import (
 )
 
 // The SDK reports a tool's own error like rejected arguments. A tool that has
-// already acted must not be reported as an invalid request.
+// already acted must not be reported as an invalid request, and an invalid read
+// must not reach a tool that replaces it.
 func TestErrorAfterEffect(t *testing.T) {
 	for _, tc := range []struct {
 		name, args string
 		meta       mcp.Meta
+		effects    int
+		want       string
 	}{
-		{"status", `{"pull_request":1}`, nil}, // Replaces a read.
-		{"synthetic_write", `{"pull_request":1}`, nil},
-		{"synthetic_write", `{"pull_request":0}`, nil}, // Would be invalid for a read, as are these versions.
-		{"synthetic_write", `{"pull_request":1}`, mcp.Meta{versionKey: "2"}},
-		{"synthetic_write", `{"pull_request":1}`, mcp.Meta{versionKey: "v1"}},
-		{"synthetic_write", `{"pull_request":1}`, mcp.Meta{versionKey: 1}},
+		{"status", `{"pull_request":1}`, nil, 1, "uncertain"}, // Replaces a read.
+		{"status", `{"pull_request":0}`, nil, 0, "invalid_request: invalid_value (pull_request)"},
+		{"status", `{"pull_request":1}`, mcp.Meta{versionKey: "2"}, 0, "invalid_request: unsupported_version"},
+		{"synthetic_write", `{"pull_request":1}`, nil, 1, "uncertain"},
+		{"synthetic_write", `{"pull_request":0}`, nil, 1, "uncertain"}, // Invalid only for a read, as are these versions.
+		{"synthetic_write", `{"pull_request":1}`, mcp.Meta{versionKey: "2"}, 1, "uncertain"},
+		{"synthetic_write", `{"pull_request":1}`, mcp.Meta{versionKey: "v1"}, 1, "uncertain"},
+		{"synthetic_write", `{"pull_request":1}`, mcp.Meta{versionKey: 1}, 1, "uncertain"},
 	} {
 		s := NewServer()
 		effects := 0
@@ -36,7 +41,7 @@ func TestErrorAfterEffect(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if text := r.Content[0].(*mcp.TextContent).Text; effects != 1 || !r.IsError || text != "uncertain" || r.Meta[outcomeKey] != "uncertain" {
+		if text := r.Content[0].(*mcp.TextContent).Text; effects != tc.effects || !r.IsError || text != tc.want || r.Meta[outcomeKey] != strings.Split(tc.want, ":")[0] {
 			t.Errorf("%+v: %d effects, outcome %v, text %q", tc, effects, r.Meta[outcomeKey], text)
 		}
 	}
@@ -46,10 +51,11 @@ func TestErrorAfterEffect(t *testing.T) {
 func TestReasonParity(t *testing.T) {
 	const secret = "synthetic-marker"
 	backends := map[string]contract.Backend{"example": Example, "none": nil}
-	for _, tc := range []struct {
+	type parityCase struct {
 		backend, name, version, args string
 		want                         string
-	}{
+	}
+	cases := []parityCase{
 		{"example", "status", "2", `{"pull_request":1}`, "invalid_request: unsupported_version"},
 		{"example", "status", "2", `{}`, "invalid_request: unsupported_version"},
 		{"example", "status", "1", `{}`, "invalid_request: missing_field (pull_request)"},
@@ -61,7 +67,13 @@ func TestReasonParity(t *testing.T) {
 		{"example", "lanes", "1", `{"pull_request":1}`, "invalid_request: unknown_field"},
 		{"example", "status", "1", `{"pull_request":2}`, "refused: not_found (pull_request)"},
 		{"none", "status", "1", `{"pull_request":1}`, "refused: backend_unavailable"},
-	} {
+	}
+	// The SDK rejects this for every read, so the check must cover each one.
+	for _, op := range []contract.Operation{contract.Lanes, contract.Status, contract.PublishRequirements,
+		contract.WorkflowStatus, contract.CIStatus, contract.WaitEvent} {
+		cases = append(cases, parityCase{"example", string(op), "1", `{"` + secret + `":1}`, "invalid_request: unknown_field"})
+	}
+	for _, tc := range cases {
 		version := 1
 		if tc.version == "2" {
 			version = 2

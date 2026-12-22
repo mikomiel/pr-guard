@@ -45,26 +45,23 @@ func resolvedServer(resolve Resolver) *mcp.Server {
 	return s
 }
 
-// The SDK rejects some arguments before it calls a typed tool, but it reports an
-// error from the tool itself in the same way. Only the contract can say that a
-// request was invalid and never reached a backend, and only for the reads
-// registered here. Any other tool may have acted, so its error is uncertain. A
-// new write tool must validate its arguments itself to report them as invalid.
-//
-// This does not cover a tool that replaces a read under the same name: its error
-// is still invalid if the contract rejects the request.
+// inputErrors asks the contract about a registered read before the SDK does. The
+// SDK reports rejected arguments like an error from the tool itself, so after
+// the call an error without an outcome can only be uncertain: the tool may have
+// acted. A new write tool must validate its arguments itself to report them as
+// invalid.
 //
 // The SDK's text can include caller data, so it never enters a tool result.
 func inputErrors(reads []string) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if call, ok := req.(*mcp.CallToolRequest); ok && slices.Contains(reads, call.Params.Name) {
+				if res := read(ctx, nil, call); res.Outcome == contract.Invalid {
+					return toolResult(res), nil
+				}
+			}
 			result, err := next(ctx, method, req)
 			if r, ok := result.(*mcp.CallToolResult); ok && err == nil && r != nil && r.IsError && r.Meta[outcomeKey] == nil {
-				if call, ok := req.(*mcp.CallToolRequest); ok && slices.Contains(reads, call.Params.Name) {
-					if res := read(ctx, nil, call); res.Outcome == contract.Invalid {
-						return toolResult(res), nil
-					}
-				}
 				return toolResult(contract.Response{Outcome: contract.Uncertain}), nil
 			}
 			return result, err

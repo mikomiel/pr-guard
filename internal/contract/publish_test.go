@@ -9,9 +9,9 @@ import (
 )
 
 func TestPublishContract(t *testing.T) {
-	base, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	base, tip, head := strings.Repeat("a", 40), strings.Repeat("e", 40), strings.Repeat("b", 40)
 	snapshot := strings.Repeat("c", 64)
-	args := `{"handle":"work-1","base":"` + base + `","expected_tip":"` + base + `","snapshot":"` + snapshot + `","paths":["note"]}`
+	args := `{"handle":"work-1","base":"` + base + `","expected_tip":"` + tip + `","snapshot":"` + snapshot + `","paths":["note"]}`
 	never := func(context.Context, PublishRequest) Response {
 		t.Fatal("unexpected publication")
 		return Response{}
@@ -39,23 +39,24 @@ func TestPublishContract(t *testing.T) {
 	if got := Publish(ctx, never, 1, []byte(args)); got.Outcome != Canceled {
 		t.Fatal(got)
 	}
-	local := Publication{Handle: "work-1", Base: base, ExpectedTip: base, Snapshot: snapshot, Commit: head}
+	local := Publication{Handle: "work-1", Base: base, ExpectedTip: tip, Snapshot: snapshot, Commit: head}
 	pushed := local
 	pushed.RemoteTip = head
 	wrong := pushed
 	wrong.Snapshot = strings.Repeat("d", 64)
 	diverged, unchanged, short, long, unread, unseen := local, local, local, local, pushed, local
 	diverged.RemoteTip = strings.Repeat("d", 40)
-	unchanged.RemoteTip = base // Observed, but the push has not arrived.
+	unchanged.RemoteTip = tip // Observed, but the push has not arrived.
 	short.RemoteTip = "main"
 	long.RemoteTip = strings.Repeat("d", 64)
 	unread.Commit = "" // The reply to the commit was lost, but the tip is known.
 	unseen.Commit = ""
-	for _, tc := range []struct {
+	type replyCase struct {
 		reply Response
 		want  Outcome
 		data  Payload
-	}{
+	}
+	cases := []replyCase{
 		{Response{Version: 1, Outcome: OK, Data: pushed}, OK, pushed},
 		{Response{Version: 1, Outcome: Uncertain, Data: local}, Uncertain, local},
 		{Response{Version: 1, Outcome: Uncertain, Data: pushed}, Uncertain, pushed},
@@ -72,7 +73,16 @@ func TestPublishContract(t *testing.T) {
 		{Response{Version: 2, Outcome: OK, Data: pushed}, Uncertain, nil},
 		{Response{Version: 1, Outcome: Refused, Data: local}, Uncertain, nil},
 		{Response{}, Uncertain, nil},
-	} {
+	}
+	// Neither outcome may carry a commit that this publication cannot have made.
+	for _, ids := range [][2]string{{"main", head}, {"main", "main"}, {base, base}, {tip, tip}, {base, ""}, {tip, ""}, {"", ""}} {
+		p := local
+		p.Commit, p.RemoteTip = ids[0], ids[1]
+		for _, outcome := range []Outcome{OK, Uncertain} {
+			cases = append(cases, replyCase{Response{Version: 1, Outcome: outcome, Data: p}, Uncertain, nil})
+		}
+	}
+	for _, tc := range cases {
 		calls := 0
 		got := Publish(t.Context(), func(_ context.Context, req PublishRequest) Response {
 			calls++
