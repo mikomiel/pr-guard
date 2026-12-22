@@ -133,6 +133,68 @@ and simulate a mutation. No write operation is exposed.
 [merge-guard](https://github.com/mikomiel/merge-guard) checks reviews
 for this repository but is not a runtime dependency.
 
+## Workspace preparation (contract only)
+
+The [prepare contract](internal/contract/prepare.go) is not a CLI command or
+MCP tool. Version 1 accepts exactly two arguments, for example:
+
+```json
+{"repository":"sample","base":"0123456789abcdef0123456789abcdef01234567"}
+```
+
+Use a repository alias, not a path, and the full lowercase commit ID
+(40 or 64 hex digits). The backend checks the session's access and compares
+that ID with the current authorized tip before reserving a new workspace.
+On success it returns `repository`, `base` and a backend-assigned `handle`.
+Aliases and handles start with a lowercase ASCII letter or digit and use
+only those characters, underscores and hyphens, up to 64 characters.
+A handle is not proof of ownership. After a lost or uncertain reply, reconcile
+with the backend rather than repeating the request.
+
+Run `go test -race ./internal/... -run TestPrepare` to exercise two sessions
+and real linked Git worktrees. Only the [test backend](internal/adapter/prepare_test.go)
+creates them, under an exclusively controlled temporary directory. It models
+substitution between calls, not a hostile process racing filesystem access.
+
+## Workspace preview (contract only)
+
+[Preview](internal/contract/preview.go) version 1 takes only `{"handle":"work-1"}`.
+It is separate from the example PR's `publish_requirements` read. Neither the
+CLI nor the MCP server exposes workspace operations.
+
+The backend checks ownership and reports the workspace, a snapshot ID,
+changes and requirements. Each change includes Git's two status columns
+(index and working tree), a repository-relative path and, for a rename or
+copy, the original path in `from`. Untracked files appear individually as
+`??`. Each requirement names its evidence state: `passed`, `failed` or `missing`.
+A successful preview means the report is available, not that checks passed.
+
+Run `go test -race ./internal/... -run TestPreview`. The disposable backend
+requires tests and adds a documentation check if either path touches `docs/`.
+It reports missing evidence rather than running checks. It compares against
+the prepared commit, refuses a moved HEAD and uses Git's rename detection.
+A move Git does not pair appears as separate removal and addition entries.
+The snapshot covers the base, index entries, status and working files in
+this fixture. It grants no permission: a publisher must recheck the current
+state and evidence independently.
+
+## Workspace publication (contract only)
+
+[Publish](internal/contract/publish.go) version 1 takes a workspace `handle`,
+full commit IDs `base` and `expected_tip`, the preview `snapshot` and an exact
+list of intended `paths` (both names for a rename). The backend owns the
+branch, destination and check evidence. No CLI command or MCP tool publishes.
+
+Run `go test -race ./internal/... -run TestPublish`. The test backend owns a
+temporary worktree and a local bare remote. It accepts one fully staged change
+from a detached HEAD onto a branch already at the prepared base. It rechecks
+ownership, revisions, scope, snapshot and simulated checks before writing.
+
+Only `ok` confirms a matching local `commit` and `remote_tip`. An `uncertain`
+result can include the observed commit and, if verified, the remote tip.
+An absent tip does not prove a push failed. Reconcile before taking another
+action. The contract never retries automatically.
+
 ## Performance
 
 Use the [synthetic benchmark](docs/benchmarks.md) to measure startup, memory

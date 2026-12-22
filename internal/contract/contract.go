@@ -1,4 +1,4 @@
-// Package contract defines versioned reads shared by MCP and CLI clients.
+// Package contract defines versioned requests and backend results.
 package contract
 
 import (
@@ -98,7 +98,17 @@ func (r *Request) parse(args json.RawMessage) bool {
 		return false
 	}
 
-	// Consume each required field exactly once, with its exact spelling.
+	if !decodeFields(args, fields) {
+		return false
+	}
+	if r.Operation == WaitEvent && (r.After < 0 || r.After > 1 || r.TimeoutMS < 1 || r.TimeoutMS > 30000) {
+		return false
+	}
+	return r.Operation == Lanes || r.PullRequest > 0
+}
+
+// Consume each required field exactly once, with its exact spelling.
+func decodeFields[T int | string | json.RawMessage](args json.RawMessage, fields map[string]*T) bool {
 	d := json.NewDecoder(bytes.NewReader(args))
 	if start, err := d.Token(); err != nil || start != json.Delim('{') {
 		return false
@@ -110,7 +120,7 @@ func (r *Request) parse(args json.RawMessage) bool {
 		}
 		name, ok := key.(string)
 		dst := fields[name]
-		var value *int
+		var value *T
 		if !ok || dst == nil || d.Decode(&value) != nil || value == nil {
 			return false
 		}
@@ -120,11 +130,6 @@ func (r *Request) parse(args json.RawMessage) bool {
 	if end, err := d.Token(); err != nil || end != json.Delim('}') || len(fields) != 0 {
 		return false
 	}
-	if _, err := d.Token(); err != io.EOF {
-		return false
-	}
-	if r.Operation == WaitEvent && (r.After < 0 || r.After > 1 || r.TimeoutMS < 1 || r.TimeoutMS > 30000) {
-		return false
-	}
-	return r.Operation == Lanes || r.PullRequest > 0
+	_, err := d.Token()
+	return err == io.EOF
 }
