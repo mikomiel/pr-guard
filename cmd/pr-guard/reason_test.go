@@ -23,6 +23,8 @@ func TestCLIReasons(t *testing.T) {
 		{"read --version 99999999999999999999 status", `{}`, version},
 		{"read --version 1", `{}`, usage},
 		{"read status extra", `{}`, usage},
+		{"read synthetic-marker", `{}`, `{"version":1,"outcome":"invalid_request","reason":"unknown_operation"}`},
+		{"read --version 2 synthetic-marker", `{}`, `{"version":2,"outcome":"invalid_request","reason":"unsupported_version"}`},
 		{"read lanes", `{}` + strings.Repeat(" ", maxInput), `{"version":1,"outcome":"invalid_request","reason":"arguments_too_large"}`},
 		{"read lanes", ``, `{"version":1,"outcome":"invalid_request","reason":"malformed_arguments"}`},
 		{"read status", `{"pull_request":"synthetic-marker"}`, `{"version":1,"outcome":"invalid_request","reason":"invalid_value","field":"pull_request"}`},
@@ -33,6 +35,14 @@ func TestCLIReasons(t *testing.T) {
 		if out.String() != tc.want+"\n" || strings.Contains(diag.String(), "synthetic-marker") {
 			t.Errorf("%.60q: stdout %q, stderr %q", tc.command, out.String(), diag.String())
 		}
+	}
+}
+
+func TestDoctorReason(t *testing.T) {
+	var out bytes.Buffer
+	code := runCLI(t.Context(), []string{"doctor"}, nil, &out, io.Discard, nil)
+	if want := `{"version":1,"outcome":"refused","reason":"backend_unavailable",`; code != 3 || !strings.HasPrefix(out.String(), want) {
+		t.Errorf("exit %d, stdout %s", code, out.String())
 	}
 }
 

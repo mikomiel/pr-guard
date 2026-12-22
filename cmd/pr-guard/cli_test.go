@@ -57,6 +57,12 @@ func TestCLI(t *testing.T) {
 		wantDiag := ""
 		if tc.code != 0 {
 			wantDiag = "pr-guard: " + string(tc.want) + "\n"
+			switch tc.command {
+			case "":
+				wantDiag = "pr-guard: missing command. Run \"pr-guard help\" for usage.\n"
+			case "read synthetic-marker":
+				wantDiag = "pr-guard: unknown operation. Run \"pr-guard help\" for usage.\n"
+			}
 		}
 		if code != tc.code || string(got.Version) != tc.version || got.Outcome != tc.want ||
 			(got.Data != nil) != (code == 0) || diag.String() != wantDiag || strings.Contains(out.String(), "synthetic-marker") {
