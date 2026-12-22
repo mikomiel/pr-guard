@@ -220,9 +220,8 @@ and simulate a mutation. No write operation is exposed.
 ## Workspace operations (contract only)
 
 Neither the CLI nor the MCP server exposes workspace operations. Only test
-backends implement these contracts, and none implements `claim` or `release` yet.
-A backend must check these conditions in this order, before those of the
-operation itself:
+backends implement these contracts. A backend must check these conditions in this
+order, before those of the operation itself:
 
 | Condition | Reason |
 | --- | --- |
@@ -268,6 +267,11 @@ When a connection has ended and its writes have finished, the adapter sends
 `release` once. It has no arguments and returns no data. The backend ends the
 leases that this label still holds, except where a write is running. A client
 cannot send it. If it is lost, the leases end by themselves.
+
+Run `go test -race ./internal/sandbox -run TestOwnership` to exercise two
+principals, several connections and a changed clock. The
+[test backend](../internal/sandbox/ownership.go) keeps its records in memory. It
+does not check yet that the caller of a write is the holder.
 
 ### Preparation
 

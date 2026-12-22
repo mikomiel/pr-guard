@@ -26,7 +26,8 @@ type Publisher struct {
 func NewPublisher(ctx context.Context, s *Sandbox, handle string) (*Publisher, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	w, ok := s.lanes[handle]
+	lanes, _ := s.records.load()
+	lane, ok := lanes[handle]
 	if !ok {
 		return nil, fmt.Errorf("unknown workspace %q", handle)
 	}
@@ -34,7 +35,7 @@ func NewPublisher(ctx context.Context, s *Sandbox, handle string) (*Publisher, e
 	if out, err := Git(ctx, s.root, "clone", "--bare", "--no-local", "sample.git", p.Remote).CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("clone: %w: %s", err, out)
 	}
-	if out, err := Git(ctx, p.Remote, "update-ref", p.Ref, w.base).CombinedOutput(); err != nil {
+	if out, err := Git(ctx, p.Remote, "update-ref", p.Ref, lane.Base).CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("create branch: %w: %s", err, out)
 	}
 	return p, nil
@@ -71,11 +72,11 @@ func revision(ctx context.Context, dir, ref string) string {
 }
 
 // Publish commits the staged change and pushes it once.
-func (p *Publisher) Publish(ctx context.Context, id Owner, req contract.PublishRequest) contract.Response {
+func (p *Publisher) Publish(ctx context.Context, by Caller, req contract.PublishRequest) contract.Response {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	refused := contract.Response{Version: req.Version, Outcome: contract.Refused}
-	observed := p.previewLocked(ctx, id, contract.PreviewRequest{Version: req.Version, Handle: req.Handle})
+	observed := p.previewLocked(ctx, by, contract.PreviewRequest{Version: req.Version, Handle: req.Handle})
 	r, ok := observed.Data.(contract.Report)
 	if !ok || observed.Outcome != contract.OK || r.Base != req.Base || r.Snapshot != req.Snapshot ||
 		p.Checked != r.Snapshot || !matchesScope(r.Changes, req.Paths) {
