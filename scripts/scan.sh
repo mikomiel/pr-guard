@@ -18,9 +18,15 @@ scan() {
   gitleaks "$@" --config "$config" --redact=100 --no-banner --exit-code 23 \
     --ignore-gitleaks-allow --gitleaks-ignore-path "$tools/empty"
 }
+# Always scan stdin as text: start it with more text than the scanner buffers.
+scan_text() {
+  local config="$1"
+  shift
+  { printf 'text%.0s\n' {1..25000}; cat; } | scan "$config" stdin "$@"
+}
 scan default.toml git --log-opts='--all --diff-merges=first-parent' .
 scan default.toml dir .
-git log --all --format='%an %ae %cn %ce%n%B' | scan default.toml stdin
+git log --all --format='%an %ae %cn %ce%n%B' | scan_text default.toml
 # Include every reachable blob, including deletions and merge resolutions.
 blobs() {
   git rev-list --objects --all --no-object-names |
@@ -30,7 +36,7 @@ blobs() {
 # Exercise the exact exception and require the scanner's findings exit code,
 # not a configuration or input error, for each negative control.
 scan_blobs() {
-  scan blobs.toml stdin "$@"
+  scan_text blobs.toml "$@"
 }
 checksum='golang.org/x/oauth2 v0.35.0 h1:'
 checksum+='Mv2mzuHuZuY2+bkyWXIHMfhNdJAdwW3FuWeCPYN5GVQ='
@@ -52,9 +58,13 @@ done
 sample_scans() (
   cd "$tools/sample"
   expect "$1" scan default.toml dir --log-level error .
-  expect "$1" scan default.toml stdin --log-level error < sample.txt
+  expect "$1" scan_text default.toml --log-level error < sample.txt
   expect "$1" scan_blobs --log-level error < sample.txt
 )
+# The start of a stream must not decide whether the rest is scanned.
+{ printf '  '; printf 'ustar%.0s' {1..60}; printf '\n%s\n' "$key"; } > "$tools/lead.txt"
+expect 23 scan_text default.toml --log-level error < "$tools/lead.txt"
+expect 23 scan_blobs --log-level error < "$tools/lead.txt"
 printf '%s # gitleaks:%s\n' "$key" allow > "$tools/sample/sample.txt"
 sample_scans 23
 printf '[allowlist]\npaths = [".*"]\nregexes = [".*"]\n' > "$tools/sample/.gitleaks.toml"
