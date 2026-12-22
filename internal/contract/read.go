@@ -3,6 +3,7 @@ package contract
 import (
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -31,11 +32,16 @@ const (
 	EventCompleted = "ci_completed"
 	// EventTimeout reports that the full wait passed without a later event.
 	EventTimeout = "timeout"
+
+	HolderSelf  = "self"
+	HolderOther = "other"
+	HolderNone  = "none"
 )
 
 var (
 	states      = []string{StateOpen, StateClosed, StateMerged}
 	conclusions = []string{ConclusionPending, ConclusionSuccess, ConclusionFailure, ConclusionCanceled, ConclusionSkipped}
+	holders     = []string{HolderSelf, HolderOther, HolderNone}
 )
 
 // CheckSummary has one conclusion for all checks together.
@@ -50,6 +56,10 @@ type CheckSummary struct {
 type Lane struct {
 	Handle      string `json:"handle"`
 	Repository  string `json:"repository"`
+	Base        string `json:"base" jsonschema:"Commit that the workspace started from."`
+	CreatedAt   string `json:"created_at" jsonschema:"UTC, for example 2026-01-01T00:00:00Z."`
+	Holder      string `json:"holder" jsonschema:"self: this connection holds the workspace and may write to it. other: another connection has a current lease. none: neither. A later version can add values. Only self means that you hold it."`
+	Unresolved  bool   `json:"unresolved" jsonschema:"An earlier write has no confirmed end."`
 	PullRequest int64  `json:"pull_request,omitempty" jsonschema:"Absent if the workspace has no pull request."`
 	Head        string `json:"head,omitempty" jsonschema:"Absent if the workspace has no pull request."`
 }
@@ -123,6 +133,12 @@ func isName(name string) bool {
 	return name != "" && !strings.ContainsRune(name, utf8.RuneError)
 }
 
+// isTime accepts only one spelling, so that a client can compare and sort times.
+func isTime(s string) bool {
+	t, err := time.Parse(time.RFC3339, s)
+	return err == nil && t.UTC().Format(time.RFC3339) == s
+}
+
 // matches reports whether data is the public type for this read, describes what
 // the caller asked for and holds only values that the contract defines.
 func (r Request) matches(data Payload) bool {
@@ -161,6 +177,7 @@ func (r Request) matches(data Payload) bool {
 func (l Lane) valid(repositories []string) bool {
 	none := l.PullRequest == 0 && l.Head == ""
 	return alias.MatchString(l.Handle) && slices.Contains(repositories, l.Repository) &&
+		fullID.MatchString(l.Base) && isTime(l.CreatedAt) && slices.Contains(holders, l.Holder) &&
 		(none || (l.PullRequest >= 1 && l.PullRequest <= maxInteger && fullID.MatchString(l.Head)))
 }
 

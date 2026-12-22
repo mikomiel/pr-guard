@@ -12,7 +12,7 @@ report observations, not permission to publish or merge.
 
 | Operation | Arguments | Other result fields |
 | --- | --- | --- |
-| `lanes` | `{}` | `repositories`: `["example"]`, and `lanes`: one workspace with `handle` (`example`), `repository`, `pull_request` and `head` |
+| `lanes` | `{}` | `repositories`: `["example"]`, and `lanes`: one [workspace](#results) with `handle` `example` |
 | `status` | `{"pull_request":1}` | `conclusion`: one result for all checks together (`success`) |
 | `publish_requirements` | `{"pull_request":1}` | `required_checks`: `[{"name":"test"}]` |
 | `workflow_status` | `{"pull_request":1}` | `state` (`open`) and `draft` (`false`) |
@@ -55,7 +55,7 @@ represent exactly. Every number in a result has the same limit.
 ### Results
 
 Clients ignore result fields that they do not know, because a later version can
-add fields. Three fields have a set of values that can also grow:
+add fields. Four fields have a set of values that can also grow:
 
 | Field | Values |
 | --- | --- |
@@ -63,12 +63,19 @@ add fields. Three fields have a set of values that can also grow:
 | `conclusion` | `pending`, `success`, `failure`, `canceled`, `skipped`. Only `success` means passed. |
 | `event` | `ci_completed`: one run attempt ended, with any conclusion. Other checks can still be pending. Read `ci_status` for results. |
 | | `timeout`: no later event. |
+| `holder` | `self`: your connection [holds](#holder-and-lease) the workspace. |
+| | `other`: another connection has a current lease. |
+| | `none`: neither. |
 
-Never treat an unknown value as a success.
+Never treat an unknown value as a success, or an unknown `holder` as your own
+connection.
 
 - **`lanes`:** a `handle` identifies one workspace and appears only once in a
-  result, also across repositories. `pull_request` and `head` are both absent
-  if the workspace has no pull request.
+  result, also across repositories. Each entry also has `repository`, `base` (the
+  commit that the workspace started from), `created_at` (UTC, in the form
+  `2026-01-01T00:00:00Z`), `holder` and `unresolved` (an earlier write has no
+  confirmed end). `pull_request` and `head` are both absent if the workspace has
+  no pull request. A backend without workspaces returns an empty list.
 - **`status`:** the backend decides how it combines all checks into one
   `conclusion`.
 - **`publish_requirements`:** different required checks can have the same `name`.
@@ -162,6 +169,13 @@ For `refused`:
 | `backend_unavailable` | No compatible backend is available. | | Try again later or report the problem. |
 | `not_found` | The target does not exist, or the caller may not know that it does. | yes | Check the argument. Do not conclude that the target does not exist. |
 | `stale_revision` | A commit ID or snapshot in the request is no longer current. Reads do not use it. | yes | Read the current state and decide again. Do not only replace the value. |
+| `unknown_workspace` | No workspace has this handle, or the caller may not know that one does. | | Look for the workspace with `lanes`. Do not conclude that it does not exist. |
+| `not_holder` | Your connection does not [hold](#holder-and-lease) the workspace. | | Claim it, then look at its current state. |
+| `held` | Another connection holds the workspace and its lease has not ended. | | Leave the files alone. Claim again later. |
+| `busy` | A write to the workspace is running. | | Try again later. |
+| `unresolved` | An earlier write to the workspace has no confirmed end. | | Find out what that write did. Do not repeat it. |
+
+The last five are only for [workspace operations](#workspace-operations-contract-only).
 
 A response can omit the reason or the field. More reasons can be added, so
 treat an unknown or missing reason as the plain outcome. Do not repeat an
@@ -206,7 +220,54 @@ and simulate a mutation. No write operation is exposed.
 ## Workspace operations (contract only)
 
 Neither the CLI nor the MCP server exposes workspace operations. Only test
-backends implement these contracts.
+backends implement these contracts, and none implements `claim` or `release` yet.
+A backend must check these conditions in this order, before those of the
+operation itself:
+
+| Condition | Reason |
+| --- | --- |
+| The backend uses principals but finds none for the call, or it cannot read its records. | `backend_unavailable` |
+| `claim` and writes: the call has no connection label. `claim`: the backend has no principals. | `backend_unavailable` |
+| The handle is unknown or belongs to another principal. The reply must be the same for both. | `unknown_workspace` |
+| `claim` and writes: a write to the workspace is running. | `busy` |
+| `claim`: another connection has a current lease. | `held` |
+| Writes: the caller is not the holder. | `not_holder` |
+| Writes: an earlier write is unresolved. | `unresolved` |
+
+A call without a label, such as one from the command line, can still read. `lanes`
+then never reports `self`, and `preview` works but does not renew a lease.
+
+### Holder and lease
+
+A workspace belongs to a *principal*, which the backend takes from its own
+configuration. The *holder* is the one connection of that principal that may
+write to the workspace now. The backend knows it by the
+[connection label](#backend-compatibility). No request has an argument for a
+principal or a label, and a handle proves nothing.
+
+`prepare` makes its connection the holder. The holder has a lease, 30 minutes by
+default. Each of its accepted requests that names the handle renews the lease.
+When the lease has ended, the holder can still write, but another connection can
+claim.
+
+[Claim](../internal/contract/claim.go) version 1 takes only `{"handle":"work-1"}`
+and makes the calling connection the holder. It changes no files, commits or
+forge state and does not continue unfinished work. It returns `repository`,
+`base` and `handle` with:
+
+| Field | Meaning |
+| --- | --- |
+| `lease_seconds` | The rest of the lease, at least 1. |
+| `unresolved` | An earlier write has no confirmed end. This does not prevent a claim. |
+| `taken_over` | Another connection held the workspace before. The files can contain its unfinished edits. |
+
+After a lost or uncertain reply, the same connection can repeat the claim. It
+gets the same `taken_over`.
+
+When a connection has ended and its writes have finished, the adapter sends
+`release` once. It has no arguments and returns no data. The backend ends the
+leases that this label still holds, except where a write is running. A client
+cannot send it. If it is lost, the leases end by themselves.
 
 ### Preparation
 
@@ -222,8 +283,8 @@ Use a repository alias, not a path, and the full lowercase commit ID
 that ID with the current authorized tip before reserving a new workspace.
 On success it returns `repository`, `base` and a backend-assigned `handle`.
 A handle has the same form as a [repository alias](#repositories). It is not
-proof of ownership. After a lost or uncertain reply, reconcile
-with the backend rather than repeating the request.
+proof of ownership. After a lost or uncertain reply, look for the workspace in
+`lanes` by its `base` and `created_at` rather than repeating the request.
 
 Run `go test -race ./internal/... -run TestPrepare` to exercise two sessions
 and real linked Git worktrees. Only the [test backend](../internal/adapter/prepare_test.go)

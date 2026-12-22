@@ -49,7 +49,7 @@ const wait = `{"pull_request":1,"after":0,"timeout_ms":100}`
 
 var cases = map[string]struct{ args, want string }{
 	"status":               {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","conclusion":"success"}`},
-	"lanes":                {"{}", `{"synthetic":true,"repositories":["example"],"lanes":[{"handle":"example","repository":"example","pull_request":1,"head":"` + head + `"}]}`},
+	"lanes":                {"{}", `{"synthetic":true,"repositories":["example"],"lanes":[{"handle":"example","repository":"example","base":"89abcdef0123456789abcdef0123456789abcdef","created_at":"2026-01-01T00:00:00Z","holder":"none","unresolved":false,"pull_request":1,"head":"` + head + `"}]}`},
 	"publish_requirements": {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","required_checks":[{"name":"test"}]}`},
 	"workflow_status":      {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","state":"open","draft":false}`},
 	"ci_status":            {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","checks":[{"name":"test","run":1,"attempt":1,"conclusion":"success"}]}`},

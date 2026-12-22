@@ -51,7 +51,8 @@ func otherBackend(repositories ...string) contract.Backend {
 			for _, name := range repositories {
 				if r.Repository == "" || r.Repository == name {
 					list.Repositories = append(list.Repositories, name)
-					list.Lanes = append(list.Lanes, contract.Lane{Handle: "work-" + name, Repository: name})
+					list.Lanes = append(list.Lanes, contract.Lane{Handle: "work-" + name, Repository: name, Base: otherHead,
+						CreatedAt: "2026-01-02T03:04:05Z", Holder: "other", Unresolved: true})
 				}
 			}
 			res.Data = list
@@ -95,8 +96,8 @@ func TestRepositoriesAndLimits(t *testing.T) {
 		{two, "status", `{"pull_request":1}`, "invalid_request: missing_field (repository)"},
 		{two, "status", `{"pull_request":1,"repository":"beta"}`, `"repository":"beta"`},
 		{two, "status", `{"pull_request":1,"repository":"gamma"}`, "refused: not_found (repository)"},
-		{two, "lanes", `{"repository":"beta"}`, `{"lanes":[{"handle":"work-beta","repository":"beta"}],"repositories":["beta"],"synthetic":false}`},
-		{two, "lanes", `{}`, `"repository":"alpha"},{"handle":"work-beta","repository":"beta"}],"repositories":["alpha","beta"]`},
+		{two, "lanes", `{"repository":"beta"}`, `{"lanes":[{"base":"` + otherHead + `","created_at":"2026-01-02T03:04:05Z","handle":"work-beta","holder":"other","repository":"beta","unresolved":true}],"repositories":["beta"],"synthetic":false}`},
+		{two, "lanes", `{}`, `"repository":"alpha","unresolved":true},{"base":"` + otherHead + `","created_at":"2026-01-02T03:04:05Z","handle":"work-beta","holder":"other","repository":"beta","unresolved":true}],"repositories":["alpha","beta"]`},
 		{one, "ci_status", `{"pull_request":1}`, `{"checks":[{"attempt":2,"conclusion":"failure","name":"lint","run":7},{"conclusion":"pending","name":"legacy"}],`},
 		{one, "wait_event", `{"pull_request":1,"after":9007199254740990,"timeout_ms":600000}`, `"cursor":9007199254740991,`},
 	} {
