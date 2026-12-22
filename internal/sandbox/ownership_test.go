@@ -332,6 +332,14 @@ func TestOwnershipWrite(t *testing.T) {
 	p.refused(p.claim(alice, "work-1"), "held") // The lease starts when the write ends.
 	p.now = p.now.Add(30 * time.Minute)
 	p.claimed(p.claim(alice, "work-1"), false, true)
+
+	// A refused write does not renew the lease.
+	p.now = p.now.Add(20 * time.Minute)
+	if got := p.publish(alice); got.Outcome != contract.Refused || p.Commits != 1 {
+		t.Fatalf("got %+v", got)
+	}
+	p.now = p.now.Add(10 * time.Minute)
+	p.claimed(p.claim(second, "work-1"), false, true)
 }
 
 func TestOwnershipUnresolvedWrite(t *testing.T) {
