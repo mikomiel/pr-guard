@@ -58,7 +58,7 @@ printf '%s\n' '{"pull_request":1}' | ./pr-guard read status
 ```
 
 ```json
-{"version":1,"outcome":"ok","data":{"synthetic":true,"pull_request":1,"head":"0123456789abcdef0123456789abcdef01234567","check":"success"}}
+{"version":1,"outcome":"ok","data":{"synthetic":true,"repository":"example","pull_request":1,"head":"0123456789abcdef0123456789abcdef01234567","conclusion":"success"}}
 ```
 
 ## Connect an MCP client

@@ -13,13 +13,13 @@ func Example(ctx context.Context, r contract.Request) contract.Response {
 	if r.Version != contract.Version {
 		return res
 	}
-	in := pullInput{PullRequest: r.PullRequest}
+	in := pullInput{Repository: r.Repository, PullRequest: r.PullRequest}
 	var err error
 	switch r.Operation {
 	case contract.Status:
 		res.Data, err = status(ctx, in)
 	case contract.Lanes:
-		res.Data, err = lanes(ctx, struct{}{})
+		res.Data, err = lanes(ctx, lanesInput{Repository: r.Repository})
 	case contract.PublishRequirements:
 		res.Data, err = requirements(ctx, in)
 	case contract.WorkflowStatus:
@@ -39,6 +39,10 @@ func Example(ctx context.Context, r contract.Request) contract.Response {
 	res.Outcome = contract.Refused
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		res.Outcome = contract.Canceled
+	} else if field, ok := errors.AsType[notFound](err); ok {
+		res.Reason, res.Field = contract.NotFound, string(field)
+	} else if field, ok := errors.AsType[outsideLimit](err); ok {
+		res.Outcome, res.Reason, res.Field = contract.Invalid, contract.InvalidValue, string(field)
 	}
 	return res
 }

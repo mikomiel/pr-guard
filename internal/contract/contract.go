@@ -6,10 +6,17 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"reflect"
+	"maps"
+	"slices"
 )
 
 const Version = 1
+
+// Fixed bounds. A backend with smaller limits must reject a value, not change it.
+const (
+	maxInteger   = 1<<53 - 1 // Exact in every JSON client.
+	maxTimeoutMS = 10 * 60 * 1000
+)
 
 type Operation string
 
@@ -25,14 +32,20 @@ const (
 	OpPrepare Operation = "prepare"
 	OpPreview Operation = "preview"
 	OpPublish Operation = "publish"
+	OpClaim   Operation = "claim"
+	OpRelease Operation = "release"
 )
 
-// Request contains only validated arguments for the selected operation.
+// Request contains only validated arguments for the selected operation. An empty
+// repository means that the caller named none. Lanes then covers every visible
+// repository. Another read needs a name unless exactly one is visible: the
+// backend must report the field as missing, never choose.
 type Request struct {
 	Version     int
 	Operation   Operation
-	PullRequest int
-	After       int
+	Repository  string
+	PullRequest int64
+	After       int64
 	TimeoutMS   int
 }
 
@@ -51,9 +64,13 @@ type Payload interface {
 	Operation() Operation
 }
 
+// Response has a Reason only if invalid or refused, and a Field only if the
+// reason is about one known argument.
 type Response struct {
 	Version int     `json:"version"`
 	Outcome Outcome `json:"outcome"`
+	Reason  Reason  `json:"reason,omitempty"`
+	Field   string  `json:"field,omitempty"`
 	Data    Payload `json:"data,omitempty"`
 }
 
@@ -62,9 +79,9 @@ type Backend func(context.Context, Request) Response
 // Read validates the caller's version and arguments before invoking a backend once.
 func Read(ctx context.Context, backend Backend, version int, op Operation, args json.RawMessage) Response {
 	req := Request{Version: version, Operation: op}
-	parsed := req.parse(args)
-	return dispatch(ctx, backend, version, req, parsed, func(outcome Outcome, data Payload) bool {
-		return outcome == OK && reflect.ValueOf(data).Kind() == reflect.Struct && data.Operation() == op
+	bad := req.parse(args)
+	return dispatch(ctx, backend, version, req, bad, func(outcome Outcome, data Payload) bool {
+		return outcome == OK && req.matches(data)
 	})
 }
 
@@ -72,26 +89,29 @@ func Read(ctx context.Context, backend Backend, version int, op Operation, args 
 // infers failure from a lost or mismatched reply, even if the caller has since
 // canceled. Only an ok or uncertain reply can carry data, and only if accept
 // ties that data to this request.
-func dispatch[T any](ctx context.Context, backend func(context.Context, T) Response, version int, req T, parsed bool, accept func(Outcome, Payload) bool) Response {
-	if version != Version || !parsed {
-		return Response{Version: version, Outcome: Invalid}
+func dispatch[T any](ctx context.Context, backend func(context.Context, T) Response, version int, req T, bad problem, accept func(Outcome, Payload) bool) Response {
+	if version != Version {
+		bad = problem{reason: UnsupportedVersion}
+	}
+	if bad != (problem{}) {
+		return rejection(version, Invalid, bad)
 	}
 	if ctx.Err() != nil {
 		return Response{Version: version, Outcome: Canceled}
 	}
 	if backend == nil {
-		return Response{Version: version, Outcome: Refused}
+		return rejection(version, Refused, problem{reason: BackendUnavailable})
 	}
 	res := backend(ctx, req)
 	if res.Version == version {
 		switch res.Outcome {
 		case OK, Uncertain:
 			if accept(res.Outcome, res.Data) {
-				return res
+				return Response{Version: version, Outcome: res.Outcome, Data: res.Data}
 			}
 		case Invalid, Refused, Canceled:
 			if res.Data == nil {
-				return res
+				return rejection(version, res.Outcome, problem{res.Reason, res.Field})
 			}
 		}
 	}
@@ -99,8 +119,8 @@ func dispatch[T any](ctx context.Context, backend func(context.Context, T) Respo
 	return Response{Version: version, Outcome: Uncertain}
 }
 
-func (r *Request) parse(args json.RawMessage) bool {
-	fields := map[string]*int{}
+func (r *Request) parse(args json.RawMessage) problem {
+	fields := map[string]any{"repository": &r.Repository}
 	switch r.Operation {
 	case Lanes:
 	case Status, PublishRequirements, WorkflowStatus, CIStatus, WaitEvent:
@@ -110,41 +130,67 @@ func (r *Request) parse(args json.RawMessage) bool {
 			fields["timeout_ms"] = &r.TimeoutMS
 		}
 	default:
-		return false
+		return problem{reason: UnknownOperation}
 	}
 
-	if !decodeFields(args, fields) {
-		return false
+	if bad := decodeFields(args, fields, "repository"); bad != (problem{}) {
+		return bad
 	}
-	if r.Operation == WaitEvent && (r.After < 0 || r.After > 1 || r.TimeoutMS < 1 || r.TimeoutMS > 30000) {
-		return false
+	switch {
+	case r.Repository != "" && !alias.MatchString(r.Repository):
+		return problem{InvalidValue, "repository"}
+	case r.Operation != Lanes && (r.PullRequest < 1 || r.PullRequest > maxInteger):
+		return problem{InvalidValue, "pull_request"}
+	case r.Operation == WaitEvent && (r.After < 0 || r.After > maxInteger):
+		return problem{InvalidValue, "after"}
+	case r.Operation == WaitEvent && (r.TimeoutMS < 1 || r.TimeoutMS > maxTimeoutMS):
+		return problem{InvalidValue, "timeout_ms"}
 	}
-	return r.Operation == Lanes || r.PullRequest > 0
+	return problem{}
 }
 
-// Consume each required field exactly once, with its exact spelling.
-func decodeFields[T int | string | json.RawMessage](args json.RawMessage, fields map[string]*T) bool {
+// Consume each field exactly once, with its exact spelling. Report the first
+// problem in the input, then the first missing required field in sorted order.
+func decodeFields(args json.RawMessage, fields map[string]any, optional ...string) problem {
+	malformed := problem{reason: MalformedArguments}
 	d := json.NewDecoder(bytes.NewReader(args))
 	if start, err := d.Token(); err != nil || start != json.Delim('{') {
-		return false
+		return malformed
 	}
+	seen := make(map[string]bool)
 	for d.More() {
 		key, err := d.Token()
 		if err != nil {
-			return false
+			return malformed
 		}
-		name, ok := key.(string)
-		dst := fields[name]
-		var value *T
-		if !ok || dst == nil || d.Decode(&value) != nil || value == nil {
-			return false
+		name, _ := key.(string)
+		dst, ok := fields[name]
+		if !ok {
+			return problem{reason: UnknownField}
 		}
-		*dst = *value
-		delete(fields, name)
+		if seen[name] {
+			return problem{DuplicateField, name}
+		}
+		seen[name] = true
+		var value json.RawMessage
+		if d.Decode(&value) != nil {
+			return malformed
+		}
+		// No field accepts an empty string, and an optional one must not hide it.
+		if string(value) == "null" || string(value) == `""` || json.Unmarshal(value, dst) != nil {
+			return problem{InvalidValue, name}
+		}
 	}
-	if end, err := d.Token(); err != nil || end != json.Delim('}') || len(fields) != 0 {
-		return false
+	if end, err := d.Token(); err != nil || end != json.Delim('}') {
+		return malformed
 	}
-	_, err := d.Token()
-	return err == io.EOF
+	if _, err := d.Token(); err != io.EOF {
+		return malformed
+	}
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		if !seen[name] && !slices.Contains(optional, name) {
+			return problem{MissingField, name}
+		}
+	}
+	return problem{}
 }

@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: mikomiel/merge-guard
-          ref: 647f49640a6d444b0b7481799df89ae376371f37 # v0.4.0
+          ref: e7967c07fa04edab09f7a5028cefaedccccf91a3 # v0.6.0
           path: .policy-engine
           persist-credentials: false
       - name: Check approval and protected paths
@@ -55,7 +55,7 @@ jobs:
   shared-scan:
     permissions:
       contents: read
-    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@4426a3c2432c921b988627558fd52873ac927329
+    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@e7967c07fa04edab09f7a5028cefaedccccf91a3
     with:
       identifier-script: scripts/check_public.py
       blob-config: scripts/blob-scan.toml

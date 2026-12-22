@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,22 +34,164 @@ func connect(t *testing.T, server *mcp.Server) (context.Context, *mcp.ClientSess
 	return ctx, cs
 }
 
-// otherBackend answers every read with public contract types only.
-func otherBackend(_ context.Context, r contract.Request) contract.Response {
-	run := contract.Run{Revision: contract.Revision{PullRequest: r.PullRequest, Head: "abc"}, RunID: 7, Attempt: 2}
-	data := map[contract.Operation]contract.Payload{
-		contract.Status:              contract.CheckSummary{Revision: run.Revision, Check: "failure"},
-		contract.Lanes:               contract.LaneList{Lanes: []contract.Lane{{Lane: "other", PullRequest: 3, Head: "abc"}}},
-		contract.PublishRequirements: contract.RequiredChecks{Revision: run.Revision, Checks: []string{"lint"}},
-		contract.WorkflowStatus:      contract.PullState{Revision: run.Revision, State: "closed", Draft: true},
-		contract.CIStatus:            contract.CheckResult{Run: run, Check: "lint", Conclusion: "failure"},
-		contract.WaitEvent:           contract.Event{Run: run, Cursor: 1, Event: "timeout"},
+// otherHead is a full commit ID with the other object format.
+var otherHead = strings.Repeat("ab", 32)
+
+// otherBackend serves the named repositories with public contract types only. It
+// accepts every cursor and wait that the contract allows.
+func otherBackend(repositories ...string) contract.Backend {
+	return func(_ context.Context, r contract.Request) contract.Response {
+		res := contract.Response{Version: r.Version, Outcome: contract.OK}
+		if r.Repository != "" && !slices.Contains(repositories, r.Repository) {
+			res.Outcome, res.Reason, res.Field = contract.Refused, contract.NotFound, "repository"
+			return res
+		}
+		if r.Operation == contract.Lanes {
+			list := contract.LaneList{Repositories: []string{}, Lanes: []contract.Lane{}}
+			for _, name := range repositories {
+				if r.Repository == "" || r.Repository == name {
+					list.Repositories = append(list.Repositories, name)
+					list.Lanes = append(list.Lanes, contract.Lane{Handle: "work-" + name, Repository: name, Base: otherHead,
+						CreatedAt: "2026-01-02T03:04:05Z", Holder: "other", Unresolved: true})
+				}
+			}
+			res.Data = list
+			return res
+		}
+		if r.Repository == "" {
+			if len(repositories) != 1 {
+				res.Outcome, res.Reason, res.Field = contract.Invalid, contract.MissingField, "repository"
+				return res
+			}
+			r.Repository = repositories[0]
+		}
+		rev := contract.Revision{Repository: r.Repository, PullRequest: r.PullRequest, Head: otherHead}
+		res.Data = map[contract.Operation]contract.Payload{
+			contract.Status:              contract.CheckSummary{Revision: rev, Conclusion: "failure"},
+			contract.PublishRequirements: contract.RequiredChecks{Revision: rev, Checks: []contract.RequiredCheck{{Name: "lint"}}},
+			contract.WorkflowStatus:      contract.PullState{Revision: rev, State: "closed", Draft: true},
+			contract.CIStatus:            contract.CheckList{Revision: rev, Checks: []contract.Check{{Name: "lint", RunID: 7, Attempt: 2, Conclusion: "failure"}, {Name: "legacy", Conclusion: "pending"}}},
+			contract.WaitEvent:           contract.Event{Revision: rev, RunID: 7, Attempt: 2, Cursor: r.After + 1, Event: "ci_completed"},
+		}[r.Operation]
+		return res
 	}
-	return contract.Response{Version: r.Version, Outcome: contract.OK, Data: data[r.Operation]}
+}
+
+// A read can omit the repository only if there is no choice, and a backend can
+// accept more than the example does.
+func TestRepositoriesAndLimits(t *testing.T) {
+	one, two := otherBackend("alpha"), otherBackend("alpha", "beta")
+	for _, tc := range []struct {
+		backend          contract.Backend
+		name, args, want string
+	}{
+		{Example, "status", `{"pull_request":1}`, `"repository":"example"`},
+		{Example, "status", `{"pull_request":1,"repository":"example"}`, `"repository":"example"`},
+		{Example, "status", `{"pull_request":1,"repository":"alpha"}`, "refused: not_found (repository)"},
+		{Example, "status", `{"pull_request":2,"repository":"example"}`, "refused: not_found (pull_request)"},
+		{Example, "lanes", `{"repository":"alpha"}`, "refused: not_found (repository)"},
+		{Example, "wait_event", `{"pull_request":1,"after":2,"timeout_ms":1}`, "invalid_request: invalid_value (after)"},
+		{Example, "wait_event", `{"pull_request":1,"after":0,"timeout_ms":30001}`, "invalid_request: invalid_value (timeout_ms)"},
+		{one, "status", `{"pull_request":1}`, `"repository":"alpha"`},
+		{two, "status", `{"pull_request":1}`, "invalid_request: missing_field (repository)"},
+		{two, "status", `{"pull_request":1,"repository":"beta"}`, `"repository":"beta"`},
+		{two, "status", `{"pull_request":1,"repository":"gamma"}`, "refused: not_found (repository)"},
+		{two, "lanes", `{"repository":"beta"}`, `{"lanes":[{"base":"` + otherHead + `","created_at":"2026-01-02T03:04:05Z","handle":"work-beta","holder":"other","repository":"beta","unresolved":true}],"repositories":["beta"],"synthetic":false}`},
+		{two, "lanes", `{}`, `"repository":"alpha","unresolved":true},{"base":"` + otherHead + `","created_at":"2026-01-02T03:04:05Z","handle":"work-beta","holder":"other","repository":"beta","unresolved":true}],"repositories":["alpha","beta"]`},
+		{one, "ci_status", `{"pull_request":1}`, `{"checks":[{"attempt":2,"conclusion":"failure","name":"lint","run":7},{"conclusion":"pending","name":"legacy"}],`},
+		{one, "wait_event", `{"pull_request":1,"after":9007199254740990,"timeout_ms":600000}`, `"cursor":9007199254740991,`},
+	} {
+		ctx, cs := connect(t, newServer(tc.backend))
+		r, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: json.RawMessage(tc.args)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := r.Content[0].(*mcp.TextContent).Text
+		if !r.IsError {
+			raw, err := json.Marshal(r.StructuredContent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = string(raw)
+		}
+		if !strings.Contains(got, tc.want) || r.IsError != !strings.Contains(tc.want, `"`) {
+			t.Errorf("%s %s: got %s, want %s", tc.name, tc.args, got, tc.want)
+		}
+	}
+}
+
+// describe states what a client may expect from a Go type. A change in the types
+// or in the SDK must not silently change the published output schemas.
+func describe(t reflect.Type) map[string]any {
+	switch t.Kind() {
+	case reflect.Struct:
+		properties, required := map[string]any{}, []any{}
+		for _, f := range reflect.VisibleFields(t) {
+			if f.Anonymous {
+				continue
+			}
+			name, option, _ := strings.Cut(f.Tag.Get("json"), ",")
+			properties[name] = describe(f.Type)
+			if text := f.Tag.Get("jsonschema"); text != "" {
+				properties[name].(map[string]any)["description"] = text
+			}
+			if option == "" {
+				required = append(required, name)
+			}
+		}
+		return map[string]any{"type": "object", "properties": properties, "required": required}
+	case reflect.Slice:
+		return map[string]any{"type": "array", "items": describe(t.Elem())}
+	case reflect.Int, reflect.Int64:
+		return map[string]any{"type": "integer"}
+	case reflect.Bool:
+		return map[string]any{"type": "boolean"}
+	default:
+		return map[string]any{"type": t.Kind().String()}
+	}
+}
+
+func TestOutputSchemas(t *testing.T) {
+	ctx, cs := connect(t, NewServer())
+	list, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]any{}
+	for _, tool := range list.Tools {
+		got[tool.Name] = tool.OutputSchema
+	}
+	want := map[string]any{}
+	for _, data := range []contract.Payload{contract.LaneList{}, contract.CheckSummary{}, contract.RequiredChecks{},
+		contract.PullState{}, contract.CheckList{}, contract.Event{}} {
+		want[string(data.Operation())] = describe(reflect.TypeOf(data))
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("published output schemas\n%v\nwant\n%v", got, want)
+	}
+}
+
+// The SDK would turn a null list into a protocol error, which has no outcome.
+func TestNullListIsUncertain(t *testing.T) {
+	rev := contract.Revision{Repository: "alpha", PullRequest: 1, Head: otherHead}
+	for _, data := range []contract.Payload{contract.LaneList{Repositories: []string{"alpha"}},
+		contract.RequiredChecks{Revision: rev}, contract.CheckList{Revision: rev}} {
+		args := `{"pull_request":1}`
+		if data.Operation() == contract.Lanes {
+			args = `{}`
+		}
+		ctx, cs := connect(t, newServer(func(_ context.Context, r contract.Request) contract.Response {
+			return contract.Response{Version: r.Version, Outcome: contract.OK, Data: data}
+		}))
+		r, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: string(data.Operation()), Arguments: json.RawMessage(args)})
+		if err != nil || !r.IsError || r.Meta[outcomeKey] != string(contract.Uncertain) {
+			t.Errorf("%s: got %+v, %v", data.Operation(), r, err)
+		}
+	}
 }
 
 func TestReadParity(t *testing.T) {
-	for _, backend := range []contract.Backend{Example, otherBackend, nil} {
+	for _, backend := range []contract.Backend{Example, otherBackend("alpha"), nil} {
 		ctx, cs := connect(t, newServer(backend))
 		for _, op := range []contract.Operation{contract.Lanes, contract.Status, contract.PublishRequirements,
 			contract.WorkflowStatus, contract.CIStatus, contract.WaitEvent} {
@@ -95,18 +239,19 @@ func TestMalformedMCP(t *testing.T) {
 	for _, tc := range []struct {
 		version any
 		args    string
+		reason  string
 	}{
-		{"2", `{"pull_request":1}`},
-		{nil, `{"pull_request":1}`},
-		{"1", `{"pull_request":1,"pull_request":1}`},
-		{"1", `{"pull_request":1,"extra":true}`},
+		{"2", `{"pull_request":1}`, "unsupported_version"},
+		{nil, `{"pull_request":1}`, "unsupported_version"},
+		{"1", `{"pull_request":1,"pull_request":1}`, "duplicate_field (pull_request)"},
+		{"1", `{"pull_request":1,"extra":true}`, "unknown_field"},
 	} {
 		r, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "status", Arguments: json.RawMessage(tc.args), Meta: mcp.Meta{versionKey: tc.version}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !r.IsError || r.StructuredContent != nil || r.Meta[outcomeKey] != string(contract.Invalid) ||
-			len(r.Content) != 1 || r.Content[0].(*mcp.TextContent).Text != string(contract.Invalid) ||
+			len(r.Content) != 1 || r.Content[0].(*mcp.TextContent).Text != string(contract.Invalid)+": "+tc.reason ||
 			calls.Load() != 0 {
 			t.Fatalf("invalid input %+v: %+v, calls=%d", tc, r, calls.Load())
 		}

@@ -3,6 +3,7 @@ package adapter
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,7 +17,9 @@ func TestUpgradeDuringWait(t *testing.T) {
 	t.Cleanup(cancel)
 	started, release := make(chan struct{}), make(chan struct{})
 	var waits, reads, lists atomic.Int32
-	target := func(label string) *Target {
+	// The commit in a result shows which backend answered.
+	headA, headB := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	target := func(head string) *Target {
 		return &Target{Version: 1, Backend: func(ctx context.Context, r contract.Request) contract.Response {
 			reads.Add(1)
 			if r.Operation == contract.WaitEvent {
@@ -28,19 +31,20 @@ func TestUpgradeDuringWait(t *testing.T) {
 				case <-ctx.Done():
 					return contract.Response{Version: 1, Outcome: contract.Canceled}
 				case <-release:
-					run, _ := (pullInput{PullRequest: r.PullRequest}).run(ctx)
-					return contract.Response{Version: 1, Outcome: contract.OK, Data: contract.Event{Run: run, Cursor: 2, Event: label}}
+					rev, _ := (pullInput{PullRequest: r.PullRequest}).resolve(ctx)
+					rev.Head = head
+					return contract.Response{Version: 1, Outcome: contract.OK, Data: contract.Event{Revision: rev, RunID: 2, Attempt: 1, Cursor: 2, Event: contract.EventCompleted}}
 				}
 			}
 			res := Example(ctx, r)
 			if out, ok := res.Data.(contract.CheckSummary); ok {
-				out.Check = label
+				out.Head = head
 				res.Data = out
 			}
 			return res
 		}}
 	}
-	a, b := target("A"), target("B")
+	a, b := target(headA), target(headB)
 	var current atomic.Pointer[Target]
 	current.Store(a)
 	selected := make(chan Identity, 16)
@@ -97,7 +101,7 @@ func TestUpgradeDuringWait(t *testing.T) {
 		}
 		r, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "status", Arguments: map[string]int{"pull_request": 1}, Meta: meta})
 		if err != nil || r.IsError || r.Meta[outcomeKey] != "ok" ||
-			r.StructuredContent.(map[string]any)["check"] != want {
+			r.StructuredContent.(map[string]any)["head"] != want {
 			t.Fatalf("want %s, got %+v, %v", want, r, err)
 		}
 		for key := range r.Meta {
@@ -107,7 +111,7 @@ func TestUpgradeDuringWait(t *testing.T) {
 		}
 		return identity()
 	}
-	first, second := check(old, "A"), check(modern, "A")
+	first, second := check(old, headA), check(modern, headA)
 	if first == second || first == (Identity{}) || second == (Identity{}) {
 		t.Fatal("missing or shared connection identity")
 	}
@@ -139,11 +143,11 @@ func TestUpgradeDuringWait(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("missing catalog change")
 	}
-	if check(old, "B") != first || check(modern, "B") != second {
+	if check(old, headB) != first || check(modern, headB) != second {
 		t.Fatal("identity changed on upgrade")
 	}
 	current.Store(a)
-	if check(old, "A") != first || check(modern, "A") != second {
+	if check(old, headA) != first || check(modern, headA) != second {
 		t.Fatal("identity changed on rollback")
 	}
 	select {
@@ -158,7 +162,7 @@ func TestUpgradeDuringWait(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("original wait did not return")
 	}
-	if got.err != nil || got.result.IsError || got.result.StructuredContent.(map[string]any)["event"] != "A" {
+	if got.err != nil || got.result.IsError || got.result.StructuredContent.(map[string]any)["head"] != headA {
 		t.Fatalf("wait moved to another backend: %+v, %v", got.result, got.err)
 	}
 	if waits.Load() != 1 || reads.Load() != 7 || len(selected) != 0 || lists.Load() != 2 {

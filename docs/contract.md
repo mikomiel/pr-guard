@@ -7,26 +7,121 @@ MCP tools and the [command line](cli.md) share one
 
 All six operations are read-only and use the same fixed example. Every
 successful result has `synthetic: true`. Except for `lanes`, results include
-`pull_request` and the full commit ID in `head`. The operations report
-observations, not permission to publish or merge.
+`repository`, `pull_request` and the full commit ID in `head`. The operations
+report observations, not permission to publish or merge.
 
 | Operation | Arguments | Other result fields |
 | --- | --- | --- |
-| `lanes` | `{}` | `lanes`: one workspace with `lane` (`example`), `pull_request` and `head` |
-| `status` | `{"pull_request":1}` | `check`: summary result (`success`) |
-| `publish_requirements` | `{"pull_request":1}` | `required_checks`: `["test"]` |
+| `lanes` | `{}` | `repositories`: `["example"]`, and `lanes`: one [workspace](#results) with `handle` `example` |
+| `status` | `{"pull_request":1}` | `conclusion`: one result for all checks together (`success`) |
+| `publish_requirements` | `{"pull_request":1}` | `required_checks`: `[{"name":"test"}]` |
 | `workflow_status` | `{"pull_request":1}` | `state` (`open`) and `draft` (`false`) |
-| `ci_status` | `{"pull_request":1}` | `run` and `attempt` (both 1), `check` (name: `test`) and `conclusion` (`success`) |
-| `wait_event` | `{"pull_request":1,"after":0,"timeout_ms":100}` | `run`, `attempt`, `cursor` (all 1) and `event` |
+| `ci_status` | `{"pull_request":1}` | `checks`: one entry with `name` (`test`), `run` and `attempt` (both 1) and `conclusion` (`success`) |
+| `wait_event` | `{"pull_request":1,"after":0,"timeout_ms":100}` | `cursor` and `event`. Except for a timeout, also `run` and `attempt`. |
 
-Start with `after: 0` to read the one available event, `ci_completed`. Pass
-its cursor as `after: 1` to wait for another event. There is none, so the
-wait returns `timeout` after `timeout_ms` milliseconds without advancing the
-cursor. Timeout is not a failed check. Reads do not consume events.
+Every operation also accepts an optional [`repository`](#repositories). Missing
+required fields, mistyped fields and extra fields are invalid. Do not send
+secrets or execution settings.
 
-Use integer arguments. Missing, mistyped or extra fields, a PR below 1, a
-cursor other than 0 or 1, or a timeout outside 1–30000 are invalid. The
-example backend refuses any PR above 1. Do not send secrets or execution settings.
+### Repositories
+
+`repository` is an alias, not a path or URL. It starts with a lowercase ASCII
+letter or digit and has only those characters, underscores and hyphens, up to
+64 characters. To omit it, leave the field out: an empty string or `null` is
+invalid.
+
+- `lanes` without `repository` covers every repository that the caller can see.
+  With it, the result covers only that repository. `repositories` lists the
+  covered repositories, including those that have no workspace.
+- The other operations can omit `repository` only if exactly one is visible.
+  Otherwise the result is `invalid_request` with `missing_field`. The backend
+  never chooses one.
+
+Results always name their repository. The example has one, `example`.
+
+### Limits
+
+Integers outside these bounds are invalid. A backend can allow less. It then
+rejects the value with `invalid_value` and never changes it.
+
+| Argument | Contract | Example backend |
+| --- | --- | --- |
+| `pull_request` | 1 to 9007199254740991 | Only 1. Others are `not_found`. |
+| `after` | 0 to 9007199254740991 | 0 or 1 |
+| `timeout_ms` | 1 to 600000 (10 minutes) | 1 to 30000 |
+
+9007199254740991 is 2^53 - 1, the largest integer that every JSON client can
+represent exactly. Every number in a result has the same limit.
+
+### Results
+
+Clients ignore result fields that they do not know, because a later version can
+add fields. Four fields have a set of values that can also grow:
+
+| Field | Values |
+| --- | --- |
+| `state` | `open`, `closed`, `merged` |
+| `conclusion` | `pending`, `success`, `failure`, `canceled`, `skipped`. Only `success` means passed. |
+| `event` | `ci_completed`: one run attempt ended, with any conclusion. Other checks can still be pending. Read `ci_status` for results. |
+| | `timeout`: no later event. |
+| `holder` | `self`: your connection [holds](#holder-and-lease) the workspace. |
+| | `other`: another connection has a current lease. |
+| | `none`: neither. |
+
+Never treat an unknown value as a success, or an unknown `holder` as your own
+connection.
+
+- **`lanes`:** it lists all workspaces of the caller's
+  [principal](#holder-and-lease), including unfinished preparations, and no
+  others. A `handle` identifies one workspace and appears only once in a
+  result, also across repositories. Each entry also has `repository`, `base` (the
+  commit that the workspace started from), `created_at` (UTC, in the form
+  `2026-01-01T00:00:00Z`), `holder` and `unresolved` (an earlier write has no
+  confirmed end). `pull_request` and `head` are both absent if the workspace has
+  no pull request. A backend without workspaces returns an empty list.
+- **`status`:** the backend decides how it combines all checks into one
+  `conclusion`.
+- **`publish_requirements`:** different required checks can have the same `name`.
+- **`ci_status`:** `checks` has only the current result of each check. Superseded
+  attempts and statuses are left out. Entries with the same `name` are different
+  checks. `run` and `attempt` are both absent if the check has no run.
+
+A backend must also follow these rules:
+
+- Lists are complete. A backend that cannot return all entries must not answer
+  `ok`.
+- It maps every other conclusion of its forge, such as neutral, timed out, stale
+  or waiting for approval, to one of the values above. It must never map an
+  unclear one to `success`.
+- `head` is a full lowercase commit ID (40 or 64 hex digits). A name is not empty,
+  is valid text and does not contain the replacement character U+FFFD.
+- `run` and `attempt` start at 1 and come together. A 0 counts as missing. An
+  event other than `timeout` needs both.
+
+The adapter checks the format, the allowed values and that the result matches the
+request. If one of these checks fails, the outcome is `uncertain`, never `ok`. It
+cannot detect an incomplete list or a wrong mapping.
+
+### Waiting for events
+
+`wait_event` returns an event after the cursor in `after`. Start with 0,
+then pass the `cursor` of the last result. Reads do not consume events.
+
+- A cursor belongs to one repository, pull request and commit. The head can
+  change while you wait, and the backend then refuses the old cursor. Read the
+  current state, for example with `status`, and start again with `after: 0`.
+- Cursors are ordered, but can have gaps. Do not calculate the next one.
+- An event has a higher cursor than `after`, and the `run` and `attempt` that
+  it is about. Its `head` is the commit of that run.
+- If no event arrives within `timeout_ms`, `event` is `timeout`. The result then
+  has the cursor from `after`, no `run` or `attempt`, and the `head` at the end
+  of the wait. A timeout is not a failed check.
+
+If your client has a shorter timeout of its own, use a smaller `timeout_ms`.
+After a lost reply, repeat the wait with the same cursor.
+
+The example has one event, `ci_completed`, with cursor, run and attempt 1. A wait
+with `after: 1` always ends in a timeout.
 
 ## Outcomes
 
@@ -38,18 +133,66 @@ example backend refuses any PR above 1. Do not send secrets or execution setting
 | `canceled` | The read stopped. |
 | `uncertain` | No reliable outcome was established. |
 
-The adapter never retries. MCP tool results carry the outcome in `_meta` under
-`io.github.mikomiel/pr-guard-outcome`. Every outcome except `ok` is a tool
-error (`isError: true`, no structured result). Transport errors and unknown
-tools can produce protocol errors instead of tool results.
+The adapter never retries. Every outcome except `ok` is a tool error
+(`isError: true`, no structured result). Transport errors and unknown tools
+can produce protocol errors instead of tool results.
+
+MCP tool results carry these keys in `_meta`:
+
+| Key | Value |
+| --- | --- |
+| `io.github.mikomiel/pr-guard-outcome` | The outcome. Always present. |
+| `io.github.mikomiel/pr-guard-reason` | A [reason](#reasons), if one is known |
+| `io.github.mikomiel/pr-guard-field` | The argument that the reason is about, if one is known |
+
+The text of a failed call repeats these values for people and models. It can
+change, so a program must read them from `_meta`. The command line returns
+them as `outcome`, `reason` and `field` in its JSON output.
+
+## Reasons
+
+A reason explains why a request was `invalid_request` or `refused`. The other
+outcomes have none. "Field" marks the reasons that can name an argument.
+
+For `invalid_request`:
+
+| Reason | Meaning | Field | What the client does next |
+| --- | --- | --- | --- |
+| `unsupported_version` | The contract version is not supported. | | Send version 1 or omit the version. |
+| `unknown_operation` | No read operation has this name. | | Use a name from [Read operations](#read-operations). |
+| `malformed_arguments` | The arguments are not exactly one valid JSON object. | | Correct the JSON. |
+| `arguments_too_large` | The input is larger than 64 KiB. Command line only. | | Send a smaller input. |
+| `unknown_field` | An argument is not defined for this operation. | | Remove it. The response does not repeat its name, which could be a misplaced secret. |
+| `duplicate_field` | An argument appears more than once. | yes | Send it once. |
+| `missing_field` | A required argument is absent. | yes | Add it. |
+| `invalid_value` | An argument has the wrong type or a value that is not allowed. | yes | Correct the value. |
+
+For `refused`:
+
+| Reason | Meaning | Field | What the client does next |
+| --- | --- | --- | --- |
+| `backend_unavailable` | No compatible backend is available. | | Try again later or report the problem. |
+| `not_found` | The target does not exist, or the caller may not know that it does. | yes | Check the argument. Do not conclude that the target does not exist. |
+| `stale_revision` | A commit ID or snapshot in the request is no longer current. Reads do not use it. | yes | Read the current state and decide again. Do not only replace the value. |
+| `unknown_workspace` | No workspace has this handle, or the caller may not know that one does. | | Look for the workspace with `lanes`. Do not conclude that it does not exist. |
+| `not_holder` | Your connection does not [hold](#holder-and-lease) the workspace. | | Claim it, then look at its current state. |
+| `held` | Another connection holds the workspace and its lease has not ended. | | Leave the files alone. Claim again later. |
+| `busy` | A write to the workspace is running. | | Try again later. |
+| `unresolved` | An earlier write to the workspace has no confirmed end. | | Find out what that write did. Do not repeat it. |
+
+The last five are only for [workspace operations](#workspace-operations-contract-only).
+
+A response can omit the reason or the field. More reasons can be added, so
+treat an unknown or missing reason as the plain outcome. Do not repeat an
+`invalid_request` unchanged.
 
 ## Contract version
 
 The read contract accepts version 1. This version is independent of the MCP
 protocol date. Existing clients can omit the tool call `_meta` key
 `io.github.mikomiel/pr-guard-version`. To specify a version, send the decimal
-string `"1"`. An unsupported version, unknown operation or invalid argument
-never reaches the backend.
+string `"1"`. An unsupported version, an unknown operation or an argument that
+the contract does not allow never reaches the backend.
 
 ## Protocol revisions
 
@@ -82,7 +225,70 @@ and simulate a mutation. No write operation is exposed.
 ## Workspace operations (contract only)
 
 Neither the CLI nor the MCP server exposes workspace operations. Only test
-backends implement these contracts.
+backends implement these contracts, and none implements `claim` or `release` yet.
+The [ownership design](design/ownership-recovery.md) explains why the rules below
+exist. A backend must check these conditions in this order, before those of the
+operation itself:
+
+| Condition | Reason |
+| --- | --- |
+| The backend uses principals but finds none for the call, or it cannot read its records. | `backend_unavailable` |
+| `claim` and writes: the call has no connection label. `claim`: the backend has no principals. | `backend_unavailable` |
+| The handle is unknown or belongs to another principal. The reply must be the same for both. | `unknown_workspace` |
+| `claim` and writes: a write to the workspace is running. | `busy` |
+| `claim`: another connection has a current lease. | `held` |
+| Writes: the caller is not the holder. | `not_holder` |
+| Writes: an earlier write is unresolved. | `unresolved` |
+
+A call without a label, such as one from the command line, can still read. `lanes`
+then never reports `self`, and `preview` works but does not renew a lease.
+
+### Holder and lease
+
+A workspace belongs to a *principal*, which the backend takes from its own
+configuration. The *holder* is the one connection of that principal that may
+write to the workspace now. The backend knows it by the
+[connection label](#backend-compatibility). No request has an argument for a
+principal or a label, and a handle proves nothing.
+
+`prepare` makes its connection the holder. The holder has a lease, 30 minutes by
+default. When the lease has ended, the holder can still write, but another
+connection can claim.
+
+Each accepted request of the holder that names the handle renews the lease, also
+after it has ended. The new end is the time when the request completes plus the
+length of the lease. A request is accepted if it passed all checks, also when its
+outcome is `uncertain`. A refused request does not renew. A backend cuts a
+remaining time above the length of the lease to that length, so a clock change
+cannot extend a lease.
+
+[Claim](../internal/contract/claim.go) version 1 takes only `{"handle":"work-1"}`
+and makes the calling connection the holder. It changes no files, commits or
+forge state and does not continue unfinished work. It returns `repository`,
+`base` and `handle` with:
+
+| Field | Meaning |
+| --- | --- |
+| `lease_seconds` | The rest of the lease, at least 1. |
+| `unresolved` | An earlier write has no confirmed end. This does not prevent a claim. |
+| `taken_over` | Another connection held the workspace before. The files can contain its unfinished edits. |
+
+After a lost or uncertain reply, the same connection can repeat the claim. It
+gets the same `taken_over`.
+
+When a connection has ended and its writes have finished, the adapter sends
+`release` once. It has no arguments and returns no data. The backend removes this
+label as the holder of every workspace, except where a write is running. `holder`
+is then `none`, and later writes with this label get `not_holder`. A later claim
+by another connection still reports `taken_over`. A client cannot send `release`.
+If it is lost, the leases end by themselves.
+
+The backend's records of principals, holders, leases and writes outlive its
+process. It holds one lock per workspace for a whole write, until the processes
+that the write started have also ended. `prepare` and `publish` record the
+intended write before its first effect, and its end only when every effect is
+confirmed. Without that end, and with no write running, the workspace is
+`unresolved`.
 
 ### Preparation
 
@@ -97,10 +303,10 @@ Use a repository alias, not a path, and the full lowercase commit ID
 (40 or 64 hex digits). The backend checks the session's access and compares
 that ID with the current authorized tip before reserving a new workspace.
 On success it returns `repository`, `base` and a backend-assigned `handle`.
-Aliases and handles start with a lowercase ASCII letter or digit and use
-only those characters, underscores and hyphens, up to 64 characters.
-A handle is not proof of ownership. After a lost or uncertain reply, reconcile
-with the backend rather than repeating the request.
+A handle has the same form as a [repository alias](#repositories). It is not
+proof of ownership and must not reveal other workspaces. After a lost or
+uncertain reply, look for the workspace in `lanes` by its `base` and
+`created_at` rather than repeating the request.
 
 Run `go test -race ./internal/... -run TestPrepare` to exercise two sessions
 and real linked Git worktrees. Only the [test backend](../internal/sandbox/sandbox.go)
@@ -141,6 +347,8 @@ change from a detached HEAD onto a branch already at the prepared base. It
 rechecks ownership, revisions, scope, snapshot and simulated checks before writing.
 
 Only `ok` confirms publication: `remote_tip` equals the new local `commit`. An
-`uncertain` result can include the observed commit and, if verified, the remote
-tip. An absent tip does not prove a push failed. Reconcile before taking another
-action. The contract never retries automatically.
+`uncertain` result can include `commit`, `remote_tip` or both. Its `remote_tip`
+is the commit that the backend observed on the remote branch. That can be
+another commit, so always compare it with `commit`. An absent or different tip
+does not prove that the push failed. Reconcile before taking another action.
+The contract never retries automatically.

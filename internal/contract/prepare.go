@@ -30,9 +30,15 @@ var (
 // Prepare is separate from Read because it changes state.
 func Prepare(ctx context.Context, backend func(context.Context, PrepareRequest) Response, version int, args json.RawMessage) Response {
 	req := PrepareRequest{Version: version}
-	parsed := decodeFields(args, map[string]*string{"repository": &req.Repository, "base": &req.Base}) &&
-		alias.MatchString(req.Repository) && fullID.MatchString(req.Base)
-	return dispatch(ctx, backend, version, req, parsed, func(outcome Outcome, data Payload) bool {
+	bad := decodeFields(args, map[string]any{"repository": &req.Repository, "base": &req.Base})
+	if bad == (problem{}) {
+		if !alias.MatchString(req.Repository) {
+			bad = problem{InvalidValue, "repository"}
+		} else if !fullID.MatchString(req.Base) {
+			bad = problem{InvalidValue, "base"}
+		}
+	}
+	return dispatch(ctx, backend, version, req, bad, func(outcome Outcome, data Payload) bool {
 		w, ok := data.(Workspace)
 		return outcome == OK && ok && w.Repository == req.Repository && w.Base == req.Base && alias.MatchString(w.Handle)
 	})

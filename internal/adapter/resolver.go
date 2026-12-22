@@ -25,7 +25,7 @@ type Target struct {
 type Resolver func(Identity) Target
 
 func (resolve Resolver) dispatch(ctx context.Context, id Identity, req contract.Request) contract.Response {
-	refused := contract.Response{Version: req.Version, Outcome: contract.Refused}
+	refused := contract.Response{Version: req.Version, Outcome: contract.Refused, Reason: contract.BackendUnavailable}
 	if resolve == nil || req.Version != contract.Version {
 		return refused
 	}

@@ -1,12 +1,14 @@
 # Command line
 
-[Install](../README.md#install) or [build](../README.md#build) the executable
-first. `version`, `doctor` and `read` write JSON to stdout and diagnostics to stderr.
+[Install](../README.md#install) or [build](../README.md#build) the executable first.
+`version`, `doctor`, `tools` and `read` write JSON to stdout and diagnostics to stderr.
 
 | Command | Result |
 | --- | --- |
+| `pr-guard help` | Prints usage as text. `--help` and `-h` do the same, also after `read` or `doctor`. |
 | `pr-guard version` | Reports the program and read contract versions. |
-| `pr-guard doctor` | Checks the local synthetic backend by reading `status` for PR 1. Starts no listener. |
+| `pr-guard doctor` | [Checks the MCP server and the backend](#doctor). Starts no listener. |
+| `pr-guard tools` | Lists the available reads with their schemas, as the MCP server publishes them. |
 | `pr-guard read [--version N] NAME` | Runs one [read operation](contract.md#read-operations). |
 | `pr-guard mcp` | Serves one [MCP client](../README.md#connect-an-mcp-client) over stdio. |
 
@@ -19,6 +21,32 @@ first. `version`, `doctor` and `read` write JSON to stdout and diagnostics to st
 A build from a checkout reports the version that Go derives from Git, or `dev`
 without one.
 
+## Doctor
+
+`doctor` lists the tools of the MCP server over an in-memory connection and
+reads `status` for PR 1 from the backend. The output is one line of JSON,
+wrapped here:
+
+```json
+{
+  "version": 1,
+  "outcome": "ok",
+  "data": {"synthetic": true, "repository": "example", "pull_request": 1, "head": "0123456789abcdef0123456789abcdef01234567", "conclusion": "success"},
+  "build_version": "0.1.0",
+  "go_version": "go1.27.5",
+  "contract_version": 1,
+  "mcp_protocol_versions": ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"],
+  "backend": "synthetic",
+  "note": "The backend is synthetic. Results are example data, not a real repository or forge.",
+  "checks": {"backend_read": "ok", "mcp_server": "ok"}
+}
+```
+
+If a check fails, `checks` shows its outcome, `data` is omitted and the exit
+code is not 0. A refused backend read also has a
+[`reason`](contract.md#reasons). `backend` is `none` without a backend and
+`unknown` if the read does not identify it.
+
 ## Read input and output
 
 Write one JSON argument object to stdin and close the stream. The limit is
@@ -29,14 +57,26 @@ printf '%s\n' '{}' | ./pr-guard read --version 1 lanes
 ```
 
 ```json
-{"version":1,"outcome":"ok","data":{"synthetic":true,"lanes":[{"lane":"example","pull_request":1,"head":"0123456789abcdef0123456789abcdef01234567"}]}}
+{"version":1,"outcome":"ok","data":{"synthetic":true,"repositories":["example"],"lanes":[{"handle":"example","repository":"example","base":"89abcdef0123456789abcdef0123456789abcdef","created_at":"2026-01-01T00:00:00Z","holder":"none","unresolved":false,"pull_request":1,"head":"0123456789abcdef0123456789abcdef01234567"}]}}
 ```
 
 Omitting `--version` selects contract version 1. Explicit versions are
 checked as supplied. A malformed command has no parsed version to report.
 
 `outcome` is one of the [contract outcomes](contract.md#outcomes). The `data`
-field matches the MCP structured result. A failed read omits `data`.
+field matches the MCP structured result. A failed read omits `data`. If it was
+invalid or refused, it can have a [`reason` and a `field`](contract.md#reasons):
+
+```sh
+printf '%s\n' '{"pull_request":2}' | ./pr-guard read status
+```
+
+```json
+{"version":1,"outcome":"refused","reason":"not_found","field":"pull_request"}
+```
+
+The diagnostic on stderr names the outcome. For a missing or unknown command
+or an unknown operation, it points to `pr-guard help` instead.
 
 ## Exit codes
 
