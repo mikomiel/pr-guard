@@ -72,65 +72,105 @@ func TestBackendOption(t *testing.T) {
 	}
 }
 
-// The program is outside the adapter's process group. It must still end when
-// the adapter is told to stop or loses its client.
-func TestStopWithProgram(t *testing.T) {
+// startAdapter runs one wait_event and returns when its program runs. The
+// program is outside the adapter's process group.
+func startAdapter(t *testing.T, command, body string) (cmd *exec.Cmd, in io.WriteCloser, out io.Closer, program int) {
+	t.Helper()
 	const args = `{"pull_request":1,"after":0,"timeout_ms":60000}`
+	path, pid := script(t, body)
+	cmd = exec.Command(os.Args[0], command, "--backend", path)
+	input := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"example","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"wait_event","arguments":` + args + "}}\n"
+	if command == "read" {
+		cmd.Args, input = append(cmd.Args, "wait_event"), args
+	}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err = cmd.StdoutPipe(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill() })
+	io.WriteString(in, input)
+	if command == "read" {
+		in.Close()
+	}
+	var raw []byte
+	for end := time.Now().Add(10 * time.Second); len(raw) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		raw, _ = os.ReadFile(pid)
+	}
+	if program, err = strconv.Atoi(strings.TrimSpace(string(raw))); err != nil {
+		t.Fatalf("%s: program did not start: %v", command, err)
+	}
+	t.Cleanup(func() { syscall.Kill(-program, syscall.SIGKILL) })
+	return cmd, in, out, program
+}
+
+// waitAdapter calls again until the adapter has ended.
+func waitAdapter(t *testing.T, cmd *exec.Cmd, again func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { cmd.Wait(); close(done) }()
+	for end := time.After(10 * time.Second); ; {
+		select {
+		case <-done:
+			return
+		case <-end:
+			t.Fatalf("%v: adapter still runs", cmd.Args[1:])
+		case <-time.After(20 * time.Millisecond):
+			again()
+		}
+	}
+}
+
+func TestStopWithProgram(t *testing.T) {
 	for name, tc := range map[string]struct {
 		command string
 		signal  os.Signal
 		code    int
 	}{
-		"mcp SIGTERM":    {"mcp", syscall.SIGTERM, 0},
-		"mcp SIGINT":     {"mcp", syscall.SIGINT, 0},
-		"mcp disconnect": {"mcp", nil, 0},
-		"read SIGTERM":   {"read", syscall.SIGTERM, 130},
-		"read SIGINT":    {"read", syscall.SIGINT, 130},
+		"mcp SIGTERM":       {"mcp", syscall.SIGTERM, 0},
+		"mcp SIGINT":        {"mcp", syscall.SIGINT, 0},
+		"mcp SIGHUP":        {"mcp", syscall.SIGHUP, 0},
+		"mcp disconnect":    {"mcp", nil, 0},
+		"mcp closed stdout": {"mcp", syscall.SIGPIPE, 1},
+		"read SIGTERM":      {"read", syscall.SIGTERM, 130},
+		"read SIGINT":       {"read", syscall.SIGINT, 130},
+		"read SIGHUP":       {"read", syscall.SIGHUP, 130},
 	} {
-		path, pid := script(t, "exec sleep 60")
-		cmd := exec.Command(os.Args[0], tc.command, "--backend", path)
-		input := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"example","version":"1"}}}
-{"jsonrpc":"2.0","method":"notifications/initialized"}
-{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"wait_event","arguments":` + args + "}}\n"
-		if tc.command == "read" {
-			cmd.Args, input = append(cmd.Args, "wait_event"), args
-		}
-		in, err := cmd.StdinPipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		done := make(chan error, 1)
-		go func() { done <- cmd.Wait() }()
-		io.WriteString(in, input)
-		if tc.command == "read" {
+		cmd, in, out, program := startAdapter(t, tc.command, "exec sleep 60")
+		switch tc.signal {
+		case nil:
 			in.Close()
+		case syscall.SIGPIPE: // The adapter causes it with its next answer.
+			out.Close()
+			io.WriteString(in, `{"jsonrpc":"2.0","id":3,"method":"ping"}`+"\n")
+		default:
+			if err := cmd.Process.Signal(tc.signal); err != nil {
+				t.Fatal(err)
+			}
 		}
-		var raw []byte
-		for end := time.Now().Add(10 * time.Second); len(raw) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-			raw, _ = os.ReadFile(pid)
+		waitAdapter(t, cmd, func() {})
+		if err := syscall.Kill(program, 0); cmd.ProcessState.ExitCode() != tc.code || err != syscall.ESRCH {
+			t.Errorf("%s: %v, program: %v", name, cmd.ProcessState, err)
 		}
-		program, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-		if err != nil {
-			cmd.Process.Kill()
-			t.Fatalf("%s: program did not start: %v", name, err)
-		}
-		if tc.signal == nil {
-			in.Close()
-		} else if err := cmd.Process.Signal(tc.signal); err != nil {
-			t.Fatal(err)
-		}
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			cmd.Process.Kill()
-			syscall.Kill(-program, syscall.SIGKILL)
-			t.Fatalf("%s: adapter still runs", name)
-		}
-		if code := cmd.ProcessState.ExitCode(); code != tc.code || syscall.Kill(program, 0) != syscall.ESRCH {
-			t.Errorf("%s: exit %d, program error %v", name, code, syscall.Kill(program, 0))
+	}
+}
+
+// The first signal waits for a program that ignores it. The second does not.
+func TestSecondSignal(t *testing.T) {
+	for _, command := range []string{"mcp", "read"} {
+		cmd, _, _, program := startAdapter(t, command, "trap '' TERM; while :; do sleep 0.05; done")
+		start := time.Now()
+		waitAdapter(t, cmd, func() { cmd.Process.Signal(syscall.SIGTERM) })
+		status := cmd.ProcessState.Sys().(syscall.WaitStatus)
+		if took := time.Since(start); status.Signal() != syscall.SIGTERM || took > 1500*time.Millisecond || syscall.Kill(program, 0) != nil {
+			t.Errorf("%s: %v after %v, program: %v", command, cmd.ProcessState, took, syscall.Kill(program, 0))
 		}
 	}
 }

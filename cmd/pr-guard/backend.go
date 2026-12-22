@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
+	"os/signal"
 	"slices"
+	"syscall"
 
 	"github.com/mikomiel/pr-guard/internal/adapter"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -26,7 +29,19 @@ func backendOption(ctx context.Context, args []string) ([]string, *adapter.Progr
 // serveProgram ends when the client disconnects or ctx is canceled, after the
 // running programs have ended.
 func serveProgram(ctx context.Context, program *adapter.Program) error {
-	err := adapter.NewProgramServer(program).Run(ctx, &mcp.StdioTransport{})
+	// A client that closes only our stdout must cause a write error here. By
+	// default the signal ends the adapter and leaves the programs running.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	// The session must not end before the reads that ctx cancels.
+	session, err := adapter.NewProgramServer(program).Connect(context.WithoutCancel(ctx), &mcp.StdioTransport{}, nil)
+	if err != nil {
+		return err
+	}
+	context.AfterFunc(ctx, func() {
+		program.Drain()
+		session.Close()
+	})
+	err = session.Wait()
 	if ctx.Err() != nil {
 		return nil // Asked to stop.
 	}

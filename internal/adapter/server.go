@@ -131,7 +131,7 @@ func outputSchema[Out any]() *jsonschema.Schema {
 func addRead[In any, Out contract.Payload](s *mcp.Server, backend func(*mcp.ServerSession) contract.Backend, op contract.Operation, description string) string {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: string(op), Description: description, OutputSchema: outputSchema[Out](),
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)},
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(true)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, _ In) (*mcp.CallToolResult, Out, error) {
 		var zero Out
 		r := read(ctx, backend(req.Session), req)

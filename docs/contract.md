@@ -267,8 +267,9 @@ process that left the group or runs as another user, and it stops nothing if the
 adapter itself is killed. Choose shorter time limits of your own. A helper that
 must outlive the program must leave the group and not keep its stdout.
 
-If the client disconnects, or the adapter gets SIGINT or SIGTERM, the adapter
-stops running reads in this way and then exits. A second signal ends it at once.
+If the client disconnects, or the adapter gets SIGINT, SIGTERM or SIGHUP, the
+adapter stops running reads in this way and then exits. Their results can be
+lost. A second signal ends the adapter at once and can leave programs running.
 
 ## Workspace operations (contract only)
 

@@ -105,4 +105,4 @@ Check the process exit code before using the output.
 | 2 | Invalid command, arguments or version |
 | 3 | Refused by the backend or no backend available |
 | 4 | Uncertain outcome or I/O failure |
-| 130 | Canceled read, including Ctrl+C or SIGTERM during a wait |
+| 130 | Canceled read, including Ctrl+C, SIGTERM or SIGHUP during a wait |
