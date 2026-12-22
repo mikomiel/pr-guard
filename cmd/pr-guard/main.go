@@ -33,7 +33,7 @@ func main() {
 }
 
 func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer, backend contract.Backend) int {
-	if len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
+	if wantsHelp(args) {
 		if _, err := io.WriteString(out, usage); err != nil {
 			fmt.Fprintln(stderr, "pr-guard: output failed")
 			return 4
@@ -71,11 +71,17 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 		} else if len(args) != 2 {
 			break
 		}
-		res = readCLI(ctx, in, backend, version, contract.Operation(args[len(args)-1]))
+		op := contract.Operation(args[len(args)-1])
+		if !knownRead(op) {
+			problem = "unknown operation" + helpHint
+		}
+		res = readCLI(ctx, in, backend, version, op)
 		result = res
-	case len(args) > 0 && !slices.Contains([]string{"help", "--help", "-h", "version", "doctor", "tools", "read", "mcp"}, args[0]):
+	case len(args) == 0:
+		problem = "missing command" + helpHint
+	case !slices.Contains([]string{"help", "--help", "-h", "version", "doctor", "tools", "read", "mcp"}, args[0]):
 		// Do not echo the argument. It can hold a mistyped secret.
-		problem = `unknown command. Run "pr-guard help" for usage.`
+		problem = "unknown command" + helpHint
 	}
 	if result == nil {
 		// A malformed command has no parsed request version to report.
@@ -106,7 +112,7 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 
 func readCLI(ctx context.Context, in io.Reader, backend contract.Backend, version int, op contract.Operation) contract.Response {
 	res := contract.Response{Version: version, Outcome: contract.Invalid}
-	if version != contract.Version {
+	if version != contract.Version || !knownRead(op) {
 		return res
 	}
 	// The one-shot command must also respond to Ctrl+C while stdin is open.

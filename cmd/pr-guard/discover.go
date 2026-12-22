@@ -28,6 +28,25 @@ Exit codes: 0 success, 1 MCP session failed (mcp only), 2 invalid request,
 3 refused, 4 uncertain or I/O failure, 130 canceled.
 `
 
+const helpHint = `. Run "pr-guard help" for usage.`
+
+func wantsHelp(args []string) bool {
+	if len(args) == 2 && (args[0] == "read" || args[0] == "doctor") {
+		return args[1] == "--help" || args[1] == "-h"
+	}
+	return len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h")
+}
+
+// knownRead lets the command line reject a name before it waits for stdin.
+func knownRead(op contract.Operation) bool {
+	switch op {
+	case contract.Status, contract.Lanes, contract.PublishRequirements,
+		contract.WorkflowStatus, contract.CIStatus, contract.WaitEvent:
+		return true
+	}
+	return false
+}
+
 // catalog is what an MCP client learns from the server.
 type catalog struct {
 	build     string

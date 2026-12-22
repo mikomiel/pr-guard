@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mikomiel/pr-guard/internal/adapter"
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -16,9 +17,9 @@ import (
 )
 
 func TestHelp(t *testing.T) {
-	for _, arg := range []string{"help", "--help", "-h"} {
+	for _, arg := range []string{"help", "--help", "-h", "read --help", "read -h", "doctor --help", "doctor -h"} {
 		var out, diag bytes.Buffer
-		if code := runCLI(t.Context(), []string{arg}, nil, &out, &diag, nil); code != 0 || out.String() != usage || diag.Len() != 0 {
+		if code := runCLI(t.Context(), strings.Fields(arg), nil, &out, &diag, nil); code != 0 || out.String() != usage || diag.Len() != 0 {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q", arg, code, out.String(), diag.String())
 		}
 	}
@@ -43,6 +44,18 @@ func TestUnknownCommand(t *testing.T) {
 	// A known command with extra arguments is a different problem.
 	if code := runCLI(t.Context(), []string{"mcp", "extra"}, nil, io.Discard, &diag, nil); code != 2 || diag.String() != "pr-guard: invalid_request\n" {
 		t.Errorf("exit %d, stderr %q", code, diag.String())
+	}
+}
+
+func TestUnknownOperationSkipsInput(t *testing.T) {
+	// A terminal keeps stdin open. Reading it would block.
+	r, w := io.Pipe()
+	defer r.Close()
+	defer w.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if code := runCLI(ctx, []string{"read", "other"}, r, io.Discard, io.Discard, adapter.Example); code != 2 {
+		t.Errorf("exit %d", code)
 	}
 }
 

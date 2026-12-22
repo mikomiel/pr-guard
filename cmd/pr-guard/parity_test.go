@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/adapter"
+	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -56,6 +57,11 @@ func TestToolListing(t *testing.T) {
 	list, err := cs.ListTools(ctx, nil)
 	if err != nil || len(list.Tools) != len(cases) {
 		t.Fatalf("MCP: %+v, %v", list, err)
+	}
+	for _, tool := range list.Tools {
+		if !knownRead(contract.Operation(tool.Name)) {
+			t.Errorf("read rejects %s", tool.Name)
+		}
 	}
 	raw, err := json.Marshal(map[string]any{"contract_version": 1, "tools": list.Tools})
 	if err != nil {
