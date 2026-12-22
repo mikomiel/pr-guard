@@ -60,6 +60,7 @@ func TestReadOnce(t *testing.T) {
 		{Response{Version: 1, Outcome: OK, Data: fixture{Lanes}}, Uncertain},
 		{Response{Version: 1, Outcome: OK, Data: (*fixture)(nil)}, Uncertain},
 		{Response{Version: 1, Outcome: Refused, Data: fixture{WaitEvent}}, Uncertain},
+		{Response{Version: 1, Outcome: Uncertain, Data: fixture{WaitEvent}}, Uncertain},
 	} {
 		calls := 0
 		backend := func(_ context.Context, req Request) Response {

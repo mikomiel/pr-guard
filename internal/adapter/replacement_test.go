@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -16,16 +17,16 @@ func TestBackendReplacementAfterLostReply(t *testing.T) {
 	s := NewServer()
 	var effects, replacements atomic.Int32
 	started, release := make(chan struct{}), make(chan struct{})
-	mcp.AddTool(s, &mcp.Tool{Name: "status"}, func(ctx context.Context, _ *mcp.CallToolRequest, _ pullInput) (*mcp.CallToolResult, observation, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "status"}, func(ctx context.Context, _ *mcp.CallToolRequest, _ pullInput) (*mcp.CallToolResult, contract.CheckSummary, error) {
 		// The counted effect precedes loss of the backend's reply.
 		if effects.Add(1) == 1 {
 			close(started)
 		}
 		select {
 		case <-release:
-			return nil, observation{}, errors.New("backend reply lost")
+			return nil, contract.CheckSummary{}, errors.New("backend reply lost")
 		case <-ctx.Done():
-			return nil, observation{}, ctx.Err()
+			return nil, contract.CheckSummary{}, ctx.Err()
 		}
 	})
 
@@ -55,7 +56,7 @@ func TestBackendReplacementAfterLostReply(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	mcp.AddTool(s, &mcp.Tool{Name: "status"}, func(ctx context.Context, _ *mcp.CallToolRequest, in pullInput) (*mcp.CallToolResult, observation, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "status"}, func(ctx context.Context, _ *mcp.CallToolRequest, in pullInput) (*mcp.CallToolResult, contract.CheckSummary, error) {
 		replacements.Add(1)
 		out, err := status(ctx, in)
 		return nil, out, err
