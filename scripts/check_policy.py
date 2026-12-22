@@ -15,15 +15,15 @@ assert rules.gate_context == "review" and not rules.dependency_update_exemption
 assert rules.required_checks == ("checks", "public-content", "dependency-review")
 assert set(rules.ordinary_paths) == {
     "README.md", "CHANGELOG.md", "docs/usage.md", "docs/usage/read-*.md", "docs/benchmarks.md",
-    "internal/adapter/example.go", "cmd/pr-guard-bench/main.go", "cmd/pr-guard-bench/latency_*_bench.go",
+    "cmd/pr-guard-bench/main.go", "cmd/pr-guard-bench/latency_*_bench.go",
 }
 for path in ("docs/usage/read-status.md", "docs/benchmarks.md", "cmd/pr-guard-bench/main.go",
-             "cmd/pr-guard-bench/latency_status_bench.go", "internal/adapter/example.go"):
+             "cmd/pr-guard-bench/latency_status_bench.go"):
     assert policy.ordinary(path, rules), path
 for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/review.py",
              "scripts/check_policy.py", "go.mod", "go.sum", "AGENTS.md", "LICENSE", "SECURITY.md",
              "docs/security.md", "docs/usage/private/read-status.md", "internal/adapter/resolver.go",
-             "internal/adapter/server.go", "cmd/pr-guard/main.go",
+             "internal/adapter/server.go", "internal/adapter/example.go", "cmd/pr-guard/main.go",
              "docs/usage/AGENTS.md", "docs/usage/SECURITY.md", "docs/usage/CLAUDE.md", "docs/usage/LICENSE.md",
              "cmd/pr-guard-bench/security_bench.go", "cmd/pr-guard-bench/permissions_bench.go",
              "cmd/pr-guard-bench/latency_status_test.go",

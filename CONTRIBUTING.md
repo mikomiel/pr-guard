@@ -66,9 +66,10 @@ relay or CI run completes and on a schedule. A historical green status alone
 cannot authorize a merge.
 
 Only paths explicitly listed in [.github/merge-guard.toml](.github/merge-guard.toml)
-are eligible for automatic merge. The list includes the synthetic example,
-benchmark program and usage guides. The two single-directory patterns cover
-`latency_*_bench.go` in `cmd/pr-guard-bench` and `read-*.md` in `docs/usage`.
+are eligible for automatic merge. The list includes the benchmark program and
+usage guides, but no source file of the released program. The two single-directory
+patterns cover `latency_*_bench.go` in `cmd/pr-guard-bench` and `read-*.md` in
+`docs/usage`.
 Keep security changes, identity and permission checks outside these paths.
 The owner can merge manually after the same checks. Changes to tests,
 dependencies, workflows, scripts, instructions, permissions, security,
@@ -89,7 +90,10 @@ with `SHA256SUMS`. A published release cannot change.
 To continue a failed release, run the failed jobs again or run
 `gh workflow run release.yml --ref vX.Y.Z`. If the code is wrong, release the
 next version. The [release actions](https://github.com/mikomiel/merge-guard/blob/main/docs/release-actions.md)
-describe the checks and their refusals.
+describe the checks and their refusals. A failed `release-please` job is different:
+if a draft release exists already, do not run that job again. Follow
+[its section](https://github.com/mikomiel/merge-guard/blob/main/docs/release-actions.md#the-release-please-job-failed)
+of that document.
 
 ## License
 

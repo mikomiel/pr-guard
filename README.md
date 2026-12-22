@@ -28,7 +28,8 @@ or `darwin_arm64` (macOS). For example, on Linux with an x86-64 processor:
 
 ```sh
 gh release download --repo mikomiel/pr-guard --pattern '*_linux_amd64.tar.gz'
-gh attestation verify pr-guard_*_linux_amd64.tar.gz --repo mikomiel/pr-guard
+gh attestation verify pr-guard_*_linux_amd64.tar.gz --repo mikomiel/pr-guard \
+  --signer-workflow mikomiel/pr-guard/.github/workflows/release.yml
 tar -xzf pr-guard_*_linux_amd64.tar.gz
 ./pr-guard_*_linux_amd64/pr-guard version
 ```
@@ -71,8 +72,8 @@ absolute path of your executable.
 
 | Client | Example | Destination |
 | --- | --- | --- |
-| Claude Code | [claude-code.mcp.json](examples/claude-code.mcp.json) | `.mcp.json` in your project root. Approve the server when asked. |
-| Codex | [codex.config.toml](examples/codex.config.toml) | `~/.codex/config.toml`, or `.codex/config.toml` in a trusted project |
+| Claude Code | [claude-code.mcp.json](https://github.com/mikomiel/pr-guard/blob/main/examples/claude-code.mcp.json) | `.mcp.json` in your project root. Approve the server when asked. |
+| Codex | [codex.config.toml](https://github.com/mikomiel/pr-guard/blob/main/examples/codex.config.toml) | `~/.codex/config.toml`, or `.codex/config.toml` in a trusted project |
 
 If the destination file exists, add the `pr-guard` entry and keep the rest.
 For another stdio client, launch the executable with the single argument `mcp`.
@@ -83,13 +84,13 @@ Restart the client and ask it to call the pr-guard `status` tool with
 
 ## Learn more
 
-- [Contract](docs/contract.md): operations, arguments, outcomes, protocol
-  revisions and workspace contracts.
-- [Command line](docs/cli.md): commands, input and exit codes.
-- [Synthetic benchmark](docs/benchmarks.md): measure startup, memory and warm
-  calls on Linux, with no repository or hosted service.
-- [Contributing](CONTRIBUTING.md): local checks and review.
-- [Security](SECURITY.md): private reporting.
+- [Contract](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md):
+  operations, arguments, outcomes, protocol revisions and workspace contracts.
+- [Command line](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md): commands, input and exit codes.
+- [Synthetic benchmark](https://github.com/mikomiel/pr-guard/blob/main/docs/benchmarks.md):
+  measure startup, memory and warm calls on Linux, with no repository or hosted service.
+- [Contributing](https://github.com/mikomiel/pr-guard/blob/main/CONTRIBUTING.md): local checks and review.
+- [Security](https://github.com/mikomiel/pr-guard/blob/main/SECURITY.md): private reporting.
 
 [merge-guard](https://github.com/mikomiel/merge-guard) checks reviews
 for this repository but is not a runtime dependency.

@@ -41,20 +41,26 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Build the archives and run the program
+      - name: Build the archives
         env:
           VERSION: ${{ needs.verify.outputs.version }}
-          ARCHIVES: ${{ runner.temp }}/archives
-        run: |
-          bash scripts/build_release.sh "$VERSION" "$ARCHIVES"
-          tar --extract --gzip --file "$ARCHIVES/pr-guard_${VERSION}_linux_amd64.tar.gz" --directory "$RUNNER_TEMP"
-          "$RUNNER_TEMP/pr-guard_${VERSION}_linux_amd64/pr-guard" version | tee /dev/stderr |
-            jq --exit-status --arg version "$VERSION" '.version == $version'
+        run: bash scripts/build_release.sh "$VERSION" "$RUNNER_TEMP/archives"
+      # Upload before the program runs, so its code cannot change the archives.
+      # `finalize` needs this job, so a failed run of the program publishes nothing.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-binaries
           path: ${{ runner.temp }}/archives/
           if-no-files-found: error
+          overwrite: true
+      - name: Run the program from its archive
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          ARCHIVES: ${{ runner.temp }}/archives
+        run: |
+          tar --extract --gzip --file "$ARCHIVES/pr-guard_${VERSION}_linux_amd64.tar.gz" --directory "$RUNNER_TEMP"
+          "$RUNNER_TEMP/pr-guard_${VERSION}_linux_amd64/pr-guard" version | tee /dev/stderr |
+            jq --exit-status --arg version "$VERSION" '.version == $version'
 
   finalize:
     needs: [verify, binaries]

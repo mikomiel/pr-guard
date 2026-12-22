@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the release archives: bash scripts/build_release.sh VERSION OUTPUT_DIRECTORY
-# The same commit, tag and Go version always give the same bytes.
+# The same clean checkout, tag and Go version always give the same bytes.
 set -euo pipefail
 version=$1
 mkdir -p "$2"
@@ -30,5 +30,7 @@ for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
     done
   tar --create --sort=name --format=ustar --mtime="@$commit_time" --mode='u=rwX,go=rX' \
     --owner=0 --group=0 --numeric-owner --directory "$stage" "$name" |
-    gzip --no-name --best > "$out/$name.tar.gz"
+    gzip --no-name --best > "$stage/$name.tar.gz"
 done
+# An archive inside the checkout would mark the next program as modified.
+mv "$stage"/*.tar.gz "$out/"
