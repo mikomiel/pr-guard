@@ -29,7 +29,7 @@ func TestUpgradeDuringWait(t *testing.T) {
 					return contract.Response{Version: 1, Outcome: contract.Canceled}
 				case <-release:
 					run, _ := (pullInput{PullRequest: r.PullRequest}).run(ctx)
-					return contract.Response{Version: 1, Outcome: contract.OK, Data: contract.Event{Run: run, Cursor: 2, Event: label}}
+					return contract.Response{Version: 1, Outcome: contract.OK, Data: contract.Event{Revision: run.Revision, RunID: run.RunID, Attempt: run.Attempt, Cursor: 2, Event: label}}
 				}
 			}
 			res := Example(ctx, r)

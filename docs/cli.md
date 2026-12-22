@@ -28,7 +28,7 @@ wrapped here:
 {
   "version": 1,
   "outcome": "ok",
-  "data": {"synthetic": true, "pull_request": 1, "head": "0123456789abcdef0123456789abcdef01234567", "check": "success"},
+  "data": {"synthetic": true, "repository": "example", "pull_request": 1, "head": "0123456789abcdef0123456789abcdef01234567", "check": "success"},
   "build_version": "dev",
   "go_version": "go1.27.5",
   "contract_version": 1,
@@ -54,7 +54,7 @@ printf '%s\n' '{}' | ./pr-guard read --version 1 lanes
 ```
 
 ```json
-{"version":1,"outcome":"ok","data":{"synthetic":true,"lanes":[{"lane":"example","pull_request":1,"head":"0123456789abcdef0123456789abcdef01234567"}]}}
+{"version":1,"outcome":"ok","data":{"synthetic":true,"repositories":["example"],"lanes":[{"lane":"example","repository":"example","pull_request":1,"head":"0123456789abcdef0123456789abcdef01234567"}]}}
 ```
 
 Omitting `--version` selects contract version 1. Explicit versions are
