@@ -1,0 +1,3 @@
+[mcp_servers.pr-guard]
+command = "/usr/local/bin/pr-guard"
+args = ["mcp"]
