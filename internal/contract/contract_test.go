@@ -110,7 +110,7 @@ func TestReadMatchesRequest(t *testing.T) {
 	lanes := func(repositories []string, lanes ...string) LaneList {
 		list := LaneList{Repositories: repositories, Lanes: []Lane{}}
 		for _, name := range lanes {
-			list.Lanes = append(list.Lanes, Lane{Handle: "work-1", Repository: name})
+			list.Lanes = append(list.Lanes, Lane{Handle: "work-1", Repository: name, Base: rev.Head, CreatedAt: "2026-01-01T00:00:00Z", Holder: HolderNone})
 		}
 		return list
 	}
@@ -183,7 +183,10 @@ func TestReadValues(t *testing.T) {
 		return CheckList{rev, []Check{{"unit", 1, 1, ConclusionSuccess}, {"lint", run, attempt, conclusion}}}
 	}
 	lane := func(handle string, number int64, head string) LaneList {
-		return LaneList{Repositories: []string{"sample"}, Lanes: []Lane{{"work-1", "sample", 0, ""}, {handle, "sample", number, head}}}
+		first := Lane{Handle: "work-1", Repository: "sample", Base: id, CreatedAt: "2026-01-01T00:00:00Z", Holder: HolderNone}
+		second := first
+		second.Handle, second.PullRequest, second.Head = handle, number, head
+		return LaneList{Repositories: []string{"sample"}, Lanes: []Lane{first, second}}
 	}
 	required := func(names ...string) RequiredChecks {
 		list := RequiredChecks{Revision: rev}

@@ -53,7 +53,7 @@ printf '%s\n' '{}' | ./pr-guard read --version 1 lanes
 ```
 
 ```json
-{"version":1,"outcome":"ok","data":{"synthetic":true,"repositories":["example"],"lanes":[{"handle":"example","repository":"example","pull_request":1,"head":"0123456789abcdef0123456789abcdef01234567"}]}}
+{"version":1,"outcome":"ok","data":{"synthetic":true,"repositories":["example"],"lanes":[{"handle":"example","repository":"example","base":"89abcdef0123456789abcdef0123456789abcdef","created_at":"2026-01-01T00:00:00Z","holder":"none","unresolved":false,"pull_request":1,"head":"0123456789abcdef0123456789abcdef01234567"}]}}
 ```
 
 Omitting `--version` selects contract version 1. Explicit versions are

@@ -22,6 +22,16 @@ const (
 	// StaleRevision reveals that the target exists, so a backend may use it only
 	// after it has authorized the caller.
 	StaleRevision Reason = "stale_revision"
+
+	// UnknownWorkspace means that no workspace has this handle or that it belongs
+	// to another principal. A backend must not tell the two apart in its reply.
+	UnknownWorkspace Reason = "unknown_workspace"
+	// The other four reveal that the workspace exists, so a backend may use them
+	// only for a caller of the principal that owns it.
+	NotHolder  Reason = "not_holder"
+	Held       Reason = "held"
+	Busy       Reason = "busy"
+	Unresolved Reason = "unresolved"
 )
 
 // Each reason explains exactly one outcome. Some also name the argument that
@@ -41,6 +51,11 @@ var reasons = map[Reason]struct {
 	BackendUnavailable: {Refused, false},
 	NotFound:           {Refused, true},
 	StaleRevision:      {Refused, true},
+	UnknownWorkspace:   {Refused, false},
+	NotHolder:          {Refused, false},
+	Held:               {Refused, false},
+	Busy:               {Refused, false},
+	Unresolved:         {Refused, false},
 }
 
 // Every argument name that a response may repeat.
