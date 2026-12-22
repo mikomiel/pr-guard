@@ -1,0 +1,74 @@
+# Findings here are visible on a pull request. The required checks are in ci.yml.
+name: Extended checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.27.5'
+          cache: false
+      # The benchmark command builds only on Linux, so ./... leaves it out here.
+      - name: Build and test
+        run: |
+          go build ./...
+          go vet ./...
+          go test -race ./...
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Fuzz the request decoders
+        run: |
+          go test -run '^$' -fuzz '^FuzzRead$' -fuzztime 30s ./internal/contract
+          go test -run '^$' -fuzz '^FuzzWorkspace$' -fuzztime 30s ./internal/contract
+      - name: Print the failing input
+        if: failure()
+        run: tail -n +1 internal/contract/testdata/fuzz/*/*
+
+  vulnerabilities:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.27.5'
+          cache: false
+      # One download of the whole database avoids the request limit of the server.
+      - name: Check called code for known vulnerabilities
+        run: |
+          curl --fail --location --silent --show-error --max-time 60 \
+            https://vuln.go.dev/vulndb.zip --output "$RUNNER_TEMP/vulndb.zip"
+          unzip -q "$RUNNER_TEMP/vulndb.zip" -d "$RUNNER_TEMP/vulndb"
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -db "file://$RUNNER_TEMP/vulndb" ./...
