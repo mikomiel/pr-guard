@@ -48,12 +48,12 @@ const pr = `{"pull_request":1}`
 const wait = `{"pull_request":1,"after":0,"timeout_ms":100}`
 
 var cases = map[string]struct{ args, want string }{
-	"status":               {pr, `{"synthetic":true,"pull_request":1,"head":"` + head + `","check":"success"}`},
-	"lanes":                {"{}", `{"synthetic":true,"lanes":[{"lane":"example","pull_request":1,"head":"` + head + `"}]}`},
-	"publish_requirements": {pr, `{"synthetic":true,"pull_request":1,"head":"` + head + `","required_checks":["test"]}`},
-	"workflow_status":      {pr, `{"synthetic":true,"pull_request":1,"head":"` + head + `","state":"open","draft":false}`},
-	"ci_status":            {pr, `{"synthetic":true,"pull_request":1,"head":"` + head + `","run":1,"attempt":1,"check":"test","conclusion":"success"}`},
-	"wait_event":           {wait, `{"synthetic":true,"pull_request":1,"head":"` + head + `","run":1,"attempt":1,"cursor":1,"event":"ci_completed"}`},
+	"status":               {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","check":"success"}`},
+	"lanes":                {"{}", `{"synthetic":true,"repositories":["example"],"lanes":[{"lane":"example","repository":"example","pull_request":1,"head":"` + head + `"}]}`},
+	"publish_requirements": {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","required_checks":["test"]}`},
+	"workflow_status":      {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","state":"open","draft":false}`},
+	"ci_status":            {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","run":1,"attempt":1,"check":"test","conclusion":"success"}`},
+	"wait_event":           {wait, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","run":1,"attempt":1,"cursor":1,"event":"ci_completed"}`},
 }
 
 func TestStdio(t *testing.T) {
@@ -109,13 +109,14 @@ func TestStdio(t *testing.T) {
 			}
 		}
 		testCall(name, tc.args, tc.want)
+		testCall(name, strings.Replace(`{"repository":"example",`+tc.args[1:], ",}", "}", 1), tc.want)
 	}
 	for _, args := range []string{pr, `{"pull_request":1,"timeout_ms":1}`, `{"pull_request":1,"after":0}`,
 		`{"pull_request":1,"after":-1,"timeout_ms":1}`, `{"pull_request":1,"after":2,"timeout_ms":1}`,
 		`{"pull_request":1,"after":1,"timeout_ms":0}`, `{"pull_request":1,"after":0,"timeout_ms":30001}`} {
 		testCall("wait_event", args, "")
 	}
-	testCall("wait_event", `{"pull_request":1,"after":1,"timeout_ms":5}`, `{"synthetic":true,"pull_request":1,"head":"`+head+`","run":1,"attempt":1,"cursor":1,"event":"timeout"}`)
+	testCall("wait_event", `{"pull_request":1,"after":1,"timeout_ms":5}`, `{"synthetic":true,"repository":"example","pull_request":1,"head":"`+head+`","cursor":1,"event":"timeout"}`)
 	// A read never consumes the event, even after a timeout.
 	testCall("wait_event", wait, cases["wait_event"].want)
 }
