@@ -2,15 +2,16 @@
 
 import re
 import sys
+from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from review import AppReview, GitHub, policy, read_policy
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".policy-engine"))
+from merge_guard import policy
+from merge_guard.cli import read_policy
 
 rules = read_policy(".github/merge-guard.toml")
 assert rules.repository == "mikomiel/pr-guard" and rules.base_branch == "main"
-assert rules.require_reviewed_head and not rules.carry_unchanged_diff
+assert rules.require_app_approval and rules.require_reviewed_head and not rules.carry_unchanged_diff
 assert rules.gate_context == "review" and not rules.dependency_update_exemption
 assert rules.required_checks == ("checks", "public-content", "dependency-review")
 assert set(rules.ordinary_paths) == {
@@ -43,7 +44,7 @@ assert relay.rstrip().endswith('- run: echo "Pull request or review event receiv
 assert "pull_request_target" not in gate and "github.event.pull_request" not in gate
 assert 'workflows: ["CI", "review relay"]' in gate and "types: [completed]" in gate
 assert "  schedule:" in gate and "ref: ${{ github.event.repository.default_branch }}" in gate
-assert gate.count("persist-credentials: false") == 2
+assert gate.count("persist-credentials: false") == 1 and "mode: review" in gate
 
 # Every place that states the engine revision must name the checked-out one.
 # The shared scan workflow has its own pin.
@@ -60,14 +61,12 @@ human = {"type": "User", "id": 7, "login": "maintainer"}
 
 
 def reviews(user, sha=head, edited=None):
-    row = {"user": user, "id": 1, "state": "APPROVED", "commit_id": sha,
-           "submitted_at": "2025-01-02T00:00:00Z",
-           "edit_state": {"body": "Reviewed-Head: " + sha, "last_edited_at": edited}}
-    with patch.object(GitHub, "reviews", return_value=[row]):
-        return AppReview(rules).reviews(1)
+    return [{"user": user, "id": 1, "state": "APPROVED", "commit_id": sha,
+             "submitted_at": "2025-01-02T00:00:00Z",
+             "edit_state": {"body": "Reviewed-Head: " + sha, "last_edited_at": edited}}]
 
 
-def approved(user, sha=head, edited=None):
+def approved(user, sha=head, edited=None, rules=rules):
     rows = reviews(user, sha, edited)
     state, _ = policy.review_verdict(rows, head, "author", {7}, rules, "2025-01-01T00:00:00Z")
     return state == "success"
@@ -75,7 +74,9 @@ def approved(user, sha=head, edited=None):
 
 assert approved(bot) and not approved(human)
 assert not approved(bot, "2" * 40) and not approved(bot, edited="2025-01-03T00:00:00Z")
-assert not approved(dict(bot, id=8))
+assert not approved(dict(bot, id=8)) and not approved(bot, rules=replace(rules, reviewer_id=8))
+# Without the key a maintainer could approve, so the key must stay on.
+assert approved(human, rules=replace(rules, require_app_approval=False))
 # Exercise the installed engine against fresh snapshots. All negative cases
 # retain a previously green status to demonstrate that it cannot override them.
 base = "2" * 40

@@ -1,11 +1,13 @@
 [repository]
 name = "mikomiel/pr-guard"
 base_branch = "main"
+forge = "github"
 
 [review]
 reviewer_id = 351676210
 reviewer_login = "ecomwizards-gandalf[bot]"
 reviewer_type = "Bot"
+require_app_approval = true
 required_checks = ["checks", "public-content", "dependency-review"]
 gate_context = "review"
 review_workflow = "merge-guard-review.yml"
