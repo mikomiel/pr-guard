@@ -60,7 +60,10 @@ func FuzzRead(f *testing.F) {
 	f.Add("ci_status", []byte(`{"pull_request":1} {}`))
 	f.Add("status", []byte(`{"repository":"sample","pull_request":9007199254740991}`))
 	f.Add("lanes", []byte(`{"repository":""}`))
-	f.Add("wait_event", []byte(`{"pull_request":1,"after":9007199254740992,"timeout_ms":600001}`))
+	f.Add("status", []byte(`{"pull_request":9007199254740992}`))
+	f.Add("wait_event", []byte(`{"pull_request":1,"after":9007199254740992,"timeout_ms":600000}`))
+	f.Add("wait_event", []byte(`{"pull_request":1,"after":2,"timeout_ms":600001}`))
+	f.Add("lanes", []byte(`{"repository":"Sample"}`))
 	f.Fuzz(func(t *testing.T, op string, args []byte) {
 		calls := 0
 		var req Request
