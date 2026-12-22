@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"runtime"
 
@@ -123,10 +122,7 @@ func doctor(ctx context.Context, server *mcp.Server, backend contract.Backend) d
 	if backend == nil {
 		d.Backend = "none"
 	}
-	var data struct {
-		Synthetic bool `json:"synthetic"`
-	}
-	if raw, err := json.Marshal(d.Data); err == nil && json.Unmarshal(raw, &data) == nil && data.Synthetic {
+	if status, ok := d.Data.(contract.CheckSummary); ok && status.Synthetic {
 		d.Backend = "synthetic"
 		d.Note = "The backend is synthetic. Results are example data, not a real repository or forge."
 	}
