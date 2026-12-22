@@ -7,27 +7,70 @@ MCP tools and the [command line](cli.md) share one
 
 All six operations are read-only and use the same fixed example. Every
 successful result has `synthetic: true`. Except for `lanes`, results include
-`pull_request` and the full commit ID in `head`. The operations report
-observations, not permission to publish or merge.
+`repository`, `pull_request` and the full commit ID in `head`. The operations
+report observations, not permission to publish or merge.
 
 | Operation | Arguments | Other result fields |
 | --- | --- | --- |
-| `lanes` | `{}` | `lanes`: one workspace with `lane` (`example`), `pull_request` and `head` |
+| `lanes` | `{}` | `repositories`: `["example"]`, and `lanes`: one workspace with `lane` (`example`), `repository`, `pull_request` and `head` |
 | `status` | `{"pull_request":1}` | `check`: summary result (`success`) |
 | `publish_requirements` | `{"pull_request":1}` | `required_checks`: `["test"]` |
 | `workflow_status` | `{"pull_request":1}` | `state` (`open`) and `draft` (`false`) |
 | `ci_status` | `{"pull_request":1}` | `run` and `attempt` (both 1), `check` (name: `test`) and `conclusion` (`success`) |
-| `wait_event` | `{"pull_request":1,"after":0,"timeout_ms":100}` | `run`, `attempt`, `cursor` (all 1) and `event` |
+| `wait_event` | `{"pull_request":1,"after":0,"timeout_ms":100}` | `cursor` and `event`. Except for a timeout, also `run` and `attempt`. |
 
-Start with `after: 0` to read the one available event, `ci_completed`. Pass
-its cursor as `after: 1` to wait for another event. There is none, so the
-wait returns `timeout` after `timeout_ms` milliseconds without advancing the
-cursor. Timeout is not a failed check. Reads do not consume events.
+Every operation also accepts an optional [`repository`](#repositories). Missing,
+mistyped or extra fields are invalid. Do not send secrets or execution settings.
 
-Use integer arguments. Missing, mistyped or extra fields, a PR below 1, a
-cursor other than 0 or 1, or a timeout outside 1–30000 are invalid. The
-example backend refuses any PR above 1 as `not_found`. Do not send secrets or
-execution settings.
+### Repositories
+
+`repository` is an alias, not a path or URL. It starts with a lowercase ASCII
+letter or digit and has only those characters, underscores and hyphens, up to
+64 characters. To omit it, leave the field out: an empty string or `null` is
+invalid.
+
+- `lanes` without `repository` covers every repository that the caller can see.
+  With it, the result covers only that repository. `repositories` lists the
+  covered repositories, including those that have no workspace.
+- The other operations can omit `repository` only if exactly one is visible.
+  Otherwise the result is `invalid_request` with `missing_field`. The backend
+  never chooses one.
+
+Results always name their repository. The example has one, `example`.
+
+### Limits
+
+Integers outside these bounds are invalid. A backend can allow less. It then
+rejects the value with `invalid_value` and never changes it.
+
+| Argument | Contract | Example backend |
+| --- | --- | --- |
+| `pull_request` | 1 to 9007199254740991 | Only 1. Others are `not_found`. |
+| `after` | 0 to 9007199254740991 | 0 or 1 |
+| `timeout_ms` | 1 to 600000 (10 minutes) | 1 to 30000 |
+
+9007199254740991 is 2^53 - 1, the largest integer that every JSON client can
+represent exactly. Cursors in results have the same limit.
+
+### Waiting for events
+
+`wait_event` returns an event after the cursor in `after`. Start with 0,
+then pass the `cursor` of the last result. Reads do not consume events.
+
+- A cursor belongs to one repository, pull request and commit. Start again with
+  0 when any of them changes.
+- Cursors are ordered, but can have gaps. Do not calculate the next one.
+- An event has a higher cursor than `after`, and the `run` and `attempt` that
+  it is about. Its `head` is the commit of that run.
+- If no event arrives within `timeout_ms`, `event` is `timeout`. The result then
+  has the cursor from `after`, no `run` or `attempt`, and the `head` at the end
+  of the wait. A timeout is not a failed check.
+
+If your client has a shorter timeout of its own, use a smaller `timeout_ms`.
+After a lost reply, repeat the wait with the same cursor.
+
+The example has one event, `ci_completed`, with cursor, run and attempt 1. A wait
+with `after: 1` always ends in a timeout.
 
 ## Outcomes
 
@@ -90,8 +133,8 @@ treat an unknown or missing reason as the plain outcome. Do not repeat an
 The read contract accepts version 1. This version is independent of the MCP
 protocol date. Existing clients can omit the tool call `_meta` key
 `io.github.mikomiel/pr-guard-version`. To specify a version, send the decimal
-string `"1"`. An unsupported version, unknown operation or invalid argument
-never reaches the backend.
+string `"1"`. An unsupported version, an unknown operation or an argument that
+the contract does not allow never reaches the backend.
 
 ## Protocol revisions
 
@@ -139,9 +182,8 @@ Use a repository alias, not a path, and the full lowercase commit ID
 (40 or 64 hex digits). The backend checks the session's access and compares
 that ID with the current authorized tip before reserving a new workspace.
 On success it returns `repository`, `base` and a backend-assigned `handle`.
-Aliases and handles start with a lowercase ASCII letter or digit and use
-only those characters, underscores and hyphens, up to 64 characters.
-A handle is not proof of ownership. After a lost or uncertain reply, reconcile
+A handle has the same form as a [repository alias](#repositories). It is not
+proof of ownership. After a lost or uncertain reply, reconcile
 with the backend rather than repeating the request.
 
 Run `go test -race ./internal/... -run TestPrepare` to exercise two sessions
