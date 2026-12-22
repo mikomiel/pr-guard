@@ -33,7 +33,7 @@ type Report struct {
 	Requirements []Requirement `json:"requirements"`
 }
 
-func (Report) Operation() Operation { return "preview" }
+func (Report) Operation() Operation { return OpPreview }
 
 // Ordinary staged/unstaged pairs, conflicts and individual untracked files.
 var shortStatus = regexp.MustCompile(`^( [MTADRC]|[MTARC][ MTD]|D |DD|AU|UD|UA|DU|AA|UU|\?\?)$`)
@@ -73,11 +73,9 @@ func (r Report) valid() bool {
 // Preview asks a session-bound backend for current changes and evidence.
 func Preview(ctx context.Context, backend func(context.Context, PreviewRequest) Response, version int, args json.RawMessage) Response {
 	req := PreviewRequest{Version: version}
-	if version != Version || !decodeFields(args, map[string]*string{"handle": &req.Handle}) || !alias.MatchString(req.Handle) {
-		return Response{Version: version, Outcome: Invalid}
-	}
-	return workspaceCall(ctx, version, backend, req, func(data Payload) bool {
+	parsed := decodeFields(args, map[string]*string{"handle": &req.Handle}) && alias.MatchString(req.Handle)
+	return dispatch(ctx, backend, version, req, parsed, func(outcome Outcome, data Payload) bool {
 		r, ok := data.(Report)
-		return ok && r.Handle == req.Handle && r.valid()
+		return outcome == OK && ok && r.Handle == req.Handle && r.valid()
 	})
 }
