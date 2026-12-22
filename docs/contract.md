@@ -271,6 +271,25 @@ If the client disconnects, or the adapter gets SIGINT, SIGTERM or SIGHUP, the
 adapter stops running reads in this way and then exits. Their results can be
 lost. A second signal ends the adapter at once and can leave programs running.
 
+### Write and check a program
+
+Start from the [example program](../examples/backend/main.go), which answers from
+fixed data. Go closes files in child processes: if a child must keep a lock, pass
+the locked file in `cmd.ExtraFiles`.
+
+To check your program, run this in a source checkout of the same version as your
+adapter. Name a repository and a pull request that the program can read:
+
+```sh
+go test ./internal/adapter -run TestConformance -v -args \
+  -backend=/usr/local/bin/my-backend -repository=sample -pull-request=7
+```
+
+The test sends only reads. It skips those that the program does not support.
+It checks the format and the refusals, but cannot tell whether an answer is true
+or a list is complete. On a failure it prints the program's reply and stderr,
+which can contain private data.
+
 ## Workspace operations (contract only)
 
 Neither the CLI nor the MCP server exposes workspace operations. Only test

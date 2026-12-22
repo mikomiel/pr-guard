@@ -17,7 +17,8 @@ results. It sends typed arguments and gets structured results.
   request. pr-guard itself does not read your repository, contact a forge or
   decide whether to merge.
 - **Your own backend:** pr-guard can get its answers from
-  [a program that you write](docs/contract.md#backend-programs). None is included.
+  [a program that you write](docs/contract.md#backend-programs). Only an example
+  is included.
 - **Contract only:** workspace operations are defined and tested, but not
   available to clients.
 
