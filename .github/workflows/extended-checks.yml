@@ -1,10 +1,23 @@
-# Findings here are visible on a pull request. The required checks are in ci.yml.
+# These checks are not required, but any failure here stops an automatic merge.
+# The path filters keep that away from changes that cannot affect the result.
 name: Extended checks
 
 on:
   pull_request:
+    paths:
+      - "**.go"
+      - go.mod
+      - go.sum
+      - internal/contract/testdata/**
+      - .github/workflows/extended-checks.yml
   push:
     branches: [main]
+    paths:
+      - "**.go"
+      - go.mod
+      - go.sum
+      - internal/contract/testdata/**
+      - .github/workflows/extended-checks.yml
 
 permissions:
   contents: read
@@ -15,7 +28,8 @@ env:
 
 jobs:
   macos:
-    runs-on: macos-15
+    # Hosted arm64 runners can stay queued for a long time.
+    runs-on: macos-15-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -49,6 +63,7 @@ jobs:
         run: |
           go test -run '^$' -fuzz '^FuzzRead$' -fuzztime 30s ./internal/contract
           go test -run '^$' -fuzz '^FuzzWorkspace$' -fuzztime 30s ./internal/contract
+          go test -run '^$' -fuzz '^FuzzPublish$' -fuzztime 30s ./internal/contract
       - name: Print the failing input
         if: failure()
         run: tail -n +1 internal/contract/testdata/fuzz/*/*

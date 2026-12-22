@@ -21,12 +21,15 @@ Use Go 1.27.5 and a C compiler for the race detector. Run `go mod tidy -diff`,
 `go test -race ./...` and `go build ./...`. Include a test that would have
 caught the bug. Update documentation for changes in behavior.
 
-CI also builds and tests on macOS, checks for known vulnerabilities and fuzzes
-the request decoders for a short fixed time. To repeat a fuzz run:
+When Go files change, CI also builds and tests on macOS, checks for known
+vulnerabilities and fuzzes the request decoders for a short fixed time. These
+checks are not required, but a failure stops an automatic merge. To repeat a
+fuzz run:
 
 ```sh
 go test -run '^$' -fuzz '^FuzzRead$' -fuzztime 30s ./internal/contract
 go test -run '^$' -fuzz '^FuzzWorkspace$' -fuzztime 30s ./internal/contract
+go test -run '^$' -fuzz '^FuzzPublish$' -fuzztime 30s ./internal/contract
 ```
 
 Go writes a failing input to `internal/contract/testdata/fuzz/`. Commit that

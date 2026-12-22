@@ -1,11 +1,29 @@
 package contract
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"maps"
+	"reflect"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
+
+// tokens counts JSON tokens, because a map keeps only the last repeated field.
+func tokens(t *testing.T, args []byte) int {
+	t.Helper()
+	d := json.NewDecoder(bytes.NewReader(args))
+	for n := 0; ; n++ {
+		if _, err := d.Token(); err == io.EOF {
+			return n
+		} else if err != nil {
+			t.Fatalf("accepted %q: %v", args, err)
+		}
+	}
+}
 
 // accepted requires the arguments to be one JSON object with exactly these fields.
 func accepted[T int | string](t *testing.T, args []byte, want map[string]T) {
@@ -14,6 +32,9 @@ func accepted[T int | string](t *testing.T, args []byte, want map[string]T) {
 	same := func(a *T, b T) bool { return a != nil && *a == b }
 	if err := json.Unmarshal(args, &got); err != nil || !maps.EqualFunc(got, want, same) {
 		t.Fatalf("accepted %q as %v: %v", args, want, err)
+	}
+	if n := tokens(t, args); n != 2*len(want)+2 {
+		t.Fatalf("accepted %q with %d tokens", args, n)
 	}
 }
 
@@ -99,6 +120,56 @@ func FuzzWorkspace(f *testing.F) {
 				t.Fatalf("unchecked value: %+v", preview)
 			}
 			accepted(t, args, map[string]string{"handle": preview.Handle})
+		}
+	})
+}
+
+func FuzzPublish(f *testing.F) {
+	id := strings.Repeat("a", 40)
+	seed := func(paths string) {
+		f.Add([]byte(`{"handle":"work-1","base":"` + id + `","expected_tip":"` + id +
+			`","snapshot":"` + strings.Repeat("c", 64) + `","paths":` + paths + `}`))
+	}
+	seed(`["note","docs/note"]`)
+	seed(`["note","note"]`)
+	seed(`["\ud800"]`)
+	seed(`["../note"]`)
+	seed(`["note"],"paths":["other"]`)
+	seed(`[]`)
+	f.Fuzz(func(t *testing.T, args []byte) {
+		calls := 0
+		var req PublishRequest
+		res := Publish(t.Context(), func(_ context.Context, r PublishRequest) Response {
+			calls++
+			req = r
+			return Response{Version: Version, Outcome: Refused}
+		}, Version, args)
+		if !dispatched(t, calls, res) {
+			return
+		}
+		paths := []any{}
+		seen := map[string]bool{}
+		for _, path := range req.Paths {
+			if !validPath(path) || strings.ContainsRune(path, utf8.RuneError) || seen[path] {
+				t.Fatalf("unchecked path: %+v", req)
+			}
+			seen[path] = true
+			paths = append(paths, path)
+		}
+		if len(paths) == 0 || !utf8.Valid(args) || !alias.MatchString(req.Handle) || !fullID.MatchString(req.Base) ||
+			!fullID.MatchString(req.ExpectedTip) || len(req.Base) != len(req.ExpectedTip) ||
+			!fullID.MatchString(req.Snapshot) || len(req.Snapshot) != 64 {
+			t.Fatalf("unchecked value: %+v", req)
+		}
+		var got map[string]any
+		want := map[string]any{"handle": req.Handle, "base": req.Base, "expected_tip": req.ExpectedTip,
+			"snapshot": req.Snapshot, "paths": paths}
+		if err := json.Unmarshal(args, &got); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("accepted %q as %v: %v", args, want, err)
+		}
+		// Five names, four strings, two pairs of brackets and the paths.
+		if n := tokens(t, args); n != 13+len(paths) {
+			t.Fatalf("accepted %q with %d tokens", args, n)
 		}
 	})
 }
