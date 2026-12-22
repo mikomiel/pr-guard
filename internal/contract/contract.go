@@ -5,14 +5,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"maps"
-	"reflect"
 	"slices"
 )
 
 const Version = 1
+
+// Fixed bounds. A backend with smaller limits must reject a value, not change it.
+const (
+	maxInteger   = 1<<53 - 1 // Exact in every JSON client.
+	maxTimeoutMS = 10 * 60 * 1000
+)
 
 type Operation string
 
@@ -30,12 +34,16 @@ const (
 	OpPublish Operation = "publish"
 )
 
-// Request contains only validated arguments for the selected operation.
+// Request contains only validated arguments for the selected operation. An empty
+// repository means that the caller named none. Lanes then covers every visible
+// repository. Another read needs a name unless exactly one is visible: the
+// backend must report the field as missing, never choose.
 type Request struct {
 	Version     int
 	Operation   Operation
-	PullRequest int
-	After       int
+	Repository  string
+	PullRequest int64
+	After       int64
 	TimeoutMS   int
 }
 
@@ -71,7 +79,7 @@ func Read(ctx context.Context, backend Backend, version int, op Operation, args 
 	req := Request{Version: version, Operation: op}
 	bad := req.parse(args)
 	return dispatch(ctx, backend, version, req, bad, func(outcome Outcome, data Payload) bool {
-		return outcome == OK && reflect.ValueOf(data).Kind() == reflect.Struct && data.Operation() == op
+		return outcome == OK && req.matches(data)
 	})
 }
 
@@ -110,7 +118,7 @@ func dispatch[T any](ctx context.Context, backend func(context.Context, T) Respo
 }
 
 func (r *Request) parse(args json.RawMessage) problem {
-	fields := map[string]*int{}
+	fields := map[string]any{"repository": &r.Repository}
 	switch r.Operation {
 	case Lanes:
 	case Status, PublishRequirements, WorkflowStatus, CIStatus, WaitEvent:
@@ -123,23 +131,25 @@ func (r *Request) parse(args json.RawMessage) problem {
 		return problem{reason: UnknownOperation}
 	}
 
-	if bad := decodeFields(args, fields); bad != (problem{}) {
+	if bad := decodeFields(args, fields, "repository"); bad != (problem{}) {
 		return bad
 	}
 	switch {
-	case r.Operation != Lanes && r.PullRequest < 1:
+	case r.Repository != "" && !alias.MatchString(r.Repository):
+		return problem{InvalidValue, "repository"}
+	case r.Operation != Lanes && (r.PullRequest < 1 || r.PullRequest > maxInteger):
 		return problem{InvalidValue, "pull_request"}
-	case r.Operation == WaitEvent && (r.After < 0 || r.After > 1):
+	case r.Operation == WaitEvent && (r.After < 0 || r.After > maxInteger):
 		return problem{InvalidValue, "after"}
-	case r.Operation == WaitEvent && (r.TimeoutMS < 1 || r.TimeoutMS > 30000):
+	case r.Operation == WaitEvent && (r.TimeoutMS < 1 || r.TimeoutMS > maxTimeoutMS):
 		return problem{InvalidValue, "timeout_ms"}
 	}
 	return problem{}
 }
 
-// Consume each required field exactly once, with its exact spelling. Report the
-// first problem in the input, then the first missing field in sorted order.
-func decodeFields[T int | string | json.RawMessage](args json.RawMessage, fields map[string]*T) problem {
+// Consume each field exactly once, with its exact spelling. Report the first
+// problem in the input, then the first missing required field in sorted order.
+func decodeFields(args json.RawMessage, fields map[string]any, optional ...string) problem {
 	malformed := problem{reason: MalformedArguments}
 	d := json.NewDecoder(bytes.NewReader(args))
 	if start, err := d.Token(); err != nil || start != json.Delim('{') {
@@ -152,23 +162,22 @@ func decodeFields[T int | string | json.RawMessage](args json.RawMessage, fields
 			return malformed
 		}
 		name, _ := key.(string)
-		dst := fields[name]
-		if dst == nil {
+		dst, ok := fields[name]
+		if !ok {
 			return problem{reason: UnknownField}
 		}
 		if seen[name] {
 			return problem{DuplicateField, name}
 		}
 		seen[name] = true
-		var value *T
-		var mistyped *json.UnmarshalTypeError
-		if err := d.Decode(&value); err != nil && !errors.As(err, &mistyped) {
+		var value json.RawMessage
+		if d.Decode(&value) != nil {
 			return malformed
 		}
-		if value == nil || mistyped != nil {
+		// No field accepts an empty string, and an optional one must not hide it.
+		if string(value) == "null" || string(value) == `""` || json.Unmarshal(value, dst) != nil {
 			return problem{InvalidValue, name}
 		}
-		*dst = *value
 	}
 	if end, err := d.Token(); err != nil || end != json.Delim('}') {
 		return malformed
@@ -177,7 +186,7 @@ func decodeFields[T int | string | json.RawMessage](args json.RawMessage, fields
 		return malformed
 	}
 	for _, name := range slices.Sorted(maps.Keys(fields)) {
-		if !seen[name] {
+		if !seen[name] && !slices.Contains(optional, name) {
 			return problem{MissingField, name}
 		}
 	}

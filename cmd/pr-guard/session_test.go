@@ -228,6 +228,13 @@ func TestSessionIsolation(t *testing.T) {
 					t.Fatal(err)
 				}
 				s := pair[j]
+				if j == 0 { // Every read accepts an optional repository.
+					if slices.Contains(s.Required, "repository") {
+						t.Fatalf("%s: repository is required", tool.Name)
+					}
+					fields["repository"] = nil
+					s.Required = append(slices.Clone(s.Required), "repository")
+				}
 				if s.Type != "object" || len(s.Properties) != len(fields) {
 					t.Fatalf("%s: unexpected schema %+v", tool.Name, s)
 				}

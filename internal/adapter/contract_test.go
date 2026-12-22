@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,22 +34,88 @@ func connect(t *testing.T, server *mcp.Server) (context.Context, *mcp.ClientSess
 	return ctx, cs
 }
 
-// otherBackend answers every read with public contract types only.
-func otherBackend(_ context.Context, r contract.Request) contract.Response {
-	run := contract.Run{Revision: contract.Revision{PullRequest: r.PullRequest, Head: "abc"}, RunID: 7, Attempt: 2}
-	data := map[contract.Operation]contract.Payload{
-		contract.Status:              contract.CheckSummary{Revision: run.Revision, Check: "failure"},
-		contract.Lanes:               contract.LaneList{Lanes: []contract.Lane{{Lane: "other", PullRequest: 3, Head: "abc"}}},
-		contract.PublishRequirements: contract.RequiredChecks{Revision: run.Revision, Checks: []string{"lint"}},
-		contract.WorkflowStatus:      contract.PullState{Revision: run.Revision, State: "closed", Draft: true},
-		contract.CIStatus:            contract.CheckResult{Run: run, Check: "lint", Conclusion: "failure"},
-		contract.WaitEvent:           contract.Event{Run: run, Cursor: 1, Event: "timeout"},
+// otherBackend serves the named repositories with public contract types only. It
+// accepts every cursor and wait that the contract allows.
+func otherBackend(repositories ...string) contract.Backend {
+	return func(_ context.Context, r contract.Request) contract.Response {
+		res := contract.Response{Version: r.Version, Outcome: contract.OK}
+		if r.Repository != "" && !slices.Contains(repositories, r.Repository) {
+			res.Outcome, res.Reason = contract.Refused, contract.NotFound
+			return res
+		}
+		if r.Operation == contract.Lanes {
+			var list contract.LaneList
+			for _, name := range repositories {
+				if r.Repository == "" || r.Repository == name {
+					list.Lanes = append(list.Lanes, contract.Lane{Lane: "other", Repository: name, PullRequest: 3, Head: "abc"})
+				}
+			}
+			res.Data = list
+			return res
+		}
+		if r.Repository == "" {
+			if len(repositories) != 1 {
+				res.Outcome, res.Reason, res.Field = contract.Invalid, contract.MissingField, "repository"
+				return res
+			}
+			r.Repository = repositories[0]
+		}
+		rev := contract.Revision{Repository: r.Repository, PullRequest: r.PullRequest, Head: "abc"}
+		run := contract.Run{Revision: rev, RunID: 7, Attempt: 2}
+		res.Data = map[contract.Operation]contract.Payload{
+			contract.Status:              contract.CheckSummary{Revision: rev, Check: "failure"},
+			contract.PublishRequirements: contract.RequiredChecks{Revision: rev, Checks: []string{"lint"}},
+			contract.WorkflowStatus:      contract.PullState{Revision: rev, State: "closed", Draft: true},
+			contract.CIStatus:            contract.CheckResult{Run: run, Check: "lint", Conclusion: "failure"},
+			contract.WaitEvent:           contract.Event{Run: run, Cursor: r.After + 1, Event: "ci_completed"},
+		}[r.Operation]
+		return res
 	}
-	return contract.Response{Version: r.Version, Outcome: contract.OK, Data: data[r.Operation]}
+}
+
+// A read can omit the repository only if there is no choice, and a backend can
+// accept more than the example does.
+func TestRepositoriesAndLimits(t *testing.T) {
+	one, two := otherBackend("alpha"), otherBackend("alpha", "beta")
+	for _, tc := range []struct {
+		backend          contract.Backend
+		name, args, want string
+	}{
+		{Example, "status", `{"pull_request":1}`, `"repository":"example"`},
+		{Example, "status", `{"pull_request":1,"repository":"example"}`, `"repository":"example"`},
+		{Example, "status", `{"pull_request":1,"repository":"alpha"}`, "refused: not_found"},
+		{Example, "lanes", `{"repository":"alpha"}`, "refused: not_found"},
+		{Example, "wait_event", `{"pull_request":1,"after":2,"timeout_ms":1}`, "invalid_request: invalid_value (after)"},
+		{Example, "wait_event", `{"pull_request":1,"after":0,"timeout_ms":30001}`, "invalid_request: invalid_value (timeout_ms)"},
+		{one, "status", `{"pull_request":1}`, `"repository":"alpha"`},
+		{two, "status", `{"pull_request":1}`, "invalid_request: missing_field (repository)"},
+		{two, "status", `{"pull_request":1,"repository":"beta"}`, `"repository":"beta"`},
+		{two, "status", `{"pull_request":1,"repository":"gamma"}`, "refused: not_found"},
+		{two, "lanes", `{"repository":"beta"}`, `{"lanes":[{"head":"abc","lane":"other","pull_request":3,"repository":"beta"}],"synthetic":false}`},
+		{two, "lanes", `{}`, `"repository":"alpha"},{"head":"abc","lane":"other","pull_request":3,"repository":"beta"}`},
+		{one, "wait_event", `{"pull_request":1,"after":9007199254740990,"timeout_ms":600000}`, `"cursor":9007199254740991,`},
+	} {
+		ctx, cs := connect(t, newServer(tc.backend))
+		r, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: json.RawMessage(tc.args)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := r.Content[0].(*mcp.TextContent).Text
+		if !r.IsError {
+			raw, err := json.Marshal(r.StructuredContent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = string(raw)
+		}
+		if !strings.Contains(got, tc.want) || r.IsError != !strings.Contains(tc.want, `"`) {
+			t.Errorf("%s %s: got %s, want %s", tc.name, tc.args, got, tc.want)
+		}
+	}
 }
 
 func TestReadParity(t *testing.T) {
-	for _, backend := range []contract.Backend{Example, otherBackend, nil} {
+	for _, backend := range []contract.Backend{Example, otherBackend("alpha"), nil} {
 		ctx, cs := connect(t, newServer(backend))
 		for _, op := range []contract.Operation{contract.Lanes, contract.Status, contract.PublishRequirements,
 			contract.WorkflowStatus, contract.CIStatus, contract.WaitEvent} {

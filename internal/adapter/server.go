@@ -33,7 +33,7 @@ func resolvedServer(resolve Resolver) *mcp.Server {
 		Capabilities: &mcp.ServerCapabilities{},
 	})
 	addRead[pullInput, contract.CheckSummary](s, backend, contract.Status, "Read a synthetic PR check at a fixed commit. Not merge authorization.")
-	addRead[struct{}, contract.LaneList](s, backend, contract.Lanes, "List synthetic workspaces and their PR heads.")
+	addRead[lanesInput, contract.LaneList](s, backend, contract.Lanes, "List synthetic workspaces and their PR heads.")
 	addRead[pullInput, contract.RequiredChecks](s, backend, contract.PublishRequirements, "List checks required for the synthetic change. Does not publish.")
 	addRead[pullInput, contract.PullState](s, backend, contract.WorkflowStatus, "Read the synthetic PR state and draft flag.")
 	addRead[pullInput, contract.CheckResult](s, backend, contract.CIStatus, "Read the synthetic check result, run and attempt.")

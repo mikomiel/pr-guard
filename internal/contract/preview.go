@@ -73,7 +73,7 @@ func (r Report) valid() bool {
 // Preview asks a session-bound backend for current changes and evidence.
 func Preview(ctx context.Context, backend func(context.Context, PreviewRequest) Response, version int, args json.RawMessage) Response {
 	req := PreviewRequest{Version: version}
-	bad := decodeFields(args, map[string]*string{"handle": &req.Handle})
+	bad := decodeFields(args, map[string]any{"handle": &req.Handle})
 	if bad == (problem{}) && !alias.MatchString(req.Handle) {
 		bad = problem{InvalidValue, "handle"}
 	}

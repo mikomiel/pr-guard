@@ -35,7 +35,7 @@ func (r *PublishRequest) parse(args json.RawMessage) problem {
 		return problem{reason: MalformedArguments}
 	}
 	var handle, base, tip, snapshot, paths json.RawMessage
-	if bad := decodeFields(args, map[string]*json.RawMessage{
+	if bad := decodeFields(args, map[string]any{
 		"handle": &handle, "base": &base, "expected_tip": &tip, "snapshot": &snapshot, "paths": &paths,
 	}); bad != (problem{}) {
 		return bad
