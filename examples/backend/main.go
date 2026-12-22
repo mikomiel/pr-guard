@@ -16,6 +16,7 @@ const (
 	pullRequest = 7
 	head        = "89abcdef0123456789abcdef0123456789abcdef"
 	base        = "76543210fedcba9876543210fedcba9876543210" // The current tip.
+	reviewed    = "sample-1"                                 // Its pull request has all changes.
 	workspace   = "sample-2"
 	snapshot    = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 	lastCursor  = 3
@@ -82,7 +83,7 @@ func answer(r request) reply {
 	switch r.Operation {
 	case "lanes":
 		data = object{"synthetic": true, "repositories": []string{repository}, "lanes": []object{
-			{"handle": "sample-1", "repository": repository, "base": base, "created_at": "2026-01-01T00:00:00Z",
+			{"handle": reviewed, "repository": repository, "base": base, "created_at": "2026-01-01T00:00:00Z",
 				"holder": "none", "unresolved": false, "pull_request": pullRequest, "head": head},
 			{"handle": workspace, "repository": repository, "base": base, "created_at": "2026-01-02T00:00:00Z",
 				"holder": "none", "unresolved": false},
@@ -137,15 +138,17 @@ func prepare(session string, args arguments) reply {
 }
 
 func preview(args arguments) reply {
-	if args.Handle != workspace {
+	changes := []object{}
+	switch args.Handle {
+	case reviewed:
+	case workspace:
+		changes = append(changes, object{"status": " M", "path": "main.go"},
+			object{"status": "R ", "path": "docs/new.md", "from": "docs/old.md"})
+	default:
 		return reply{Outcome: "refused", Reason: "unknown_workspace"}
 	}
 	return reply{Outcome: "ok", Data: object{
-		"repository": repository, "base": base, "handle": workspace, "snapshot": snapshot,
-		"changes": []object{
-			{"status": " M", "path": "main.go"},
-			{"status": "R ", "path": "docs/new.md", "from": "docs/old.md"},
-		},
+		"repository": repository, "base": base, "handle": args.Handle, "snapshot": snapshot, "changes": changes,
 		"requirements": []object{{"name": "test", "evidence": "missing"}},
 	}}
 }

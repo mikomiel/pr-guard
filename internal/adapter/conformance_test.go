@@ -1,7 +1,6 @@
 package adapter
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -11,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -150,8 +150,26 @@ func checkWorkspace(t *testing.T, path, repo, base string) {
 	prepare := func(session, repo, base string) contract.Response {
 		return askSession(t, path, session, "prepare", fmt.Sprintf(`{"repository":%q,"base":%q}`, repo, base))
 	}
+	// lanes is nil if the program does not support it.
+	lanes := func() []contract.Lane {
+		list, _ := askRead(t, path, "lanes", "{}").Data.(contract.LaneList)
+		return list.Lanes
+	}
+	before := lanes()
+	unchanged := func() {
+		var added []string
+		for _, l := range lanes() {
+			if !slices.ContainsFunc(before, func(old contract.Lane) bool { return old.Handle == l.Handle }) {
+				added = append(added, l.Handle)
+			}
+		}
+		if before != nil && added != nil {
+			t.Fatalf("after refused requests, lanes shows new workspaces: %q. Another session could also have created them", added)
+		}
+	}
 	res := prepare(testSession, repo, strings.Repeat("0", len(base)))
 	if res.Reason == contract.BackendUnavailable {
+		unchanged()
 		t.Skip("the program does not support prepare")
 	}
 	if res.Outcome != contract.Refused {
@@ -163,6 +181,7 @@ func checkWorkspace(t *testing.T, path, repo, base string) {
 	if res := prepare("", repo, base); res.Outcome != contract.Refused {
 		t.Fatalf("without a session: got %+v, want refused", res)
 	}
+	unchanged()
 
 	res = prepare(testSession, repo, base)
 	if res.Outcome != contract.OK {
@@ -170,15 +189,13 @@ func checkWorkspace(t *testing.T, path, repo, base string) {
 	}
 	created := res.Data.(contract.Workspace)
 	t.Logf("created the workspace %s", created.Handle)
-	lanes := askRead(t, path, "lanes", "{}")
-	list, _ := lanes.Data.(contract.LaneList)
-	if !slices.ContainsFunc(list.Lanes, func(l contract.Lane) bool {
+	if after := lanes(); before != nil && !slices.ContainsFunc(after, func(l contract.Lane) bool {
 		return l.Handle == created.Handle && l.Repository == repo && l.Base == base
 	}) {
-		t.Errorf("lanes does not show the workspace: %+v", lanes)
+		t.Errorf("lanes does not show the workspace: %+v", after)
 	}
 	res = askSession(t, path, testSession, "preview", fmt.Sprintf(`{"handle":%q}`, created.Handle))
-	if report, _ := res.Data.(contract.Report); report.Workspace != created {
+	if report, _ := res.Data.(contract.Report); res.Reason != contract.BackendUnavailable && report.Workspace != created {
 		t.Errorf("preview: got %+v, want a report for %+v", res, created)
 	}
 }
@@ -188,9 +205,9 @@ func askRead(t *testing.T, path, op, args string) contract.Response {
 	return askSession(t, path, testSession, op, args)
 }
 
-// askSession checks the reply to one valid request with the rules of the adapter. It
-// also rejects fields that the contract does not define, because the adapter
-// drops them silently.
+// askSession checks the reply to one valid request with the rules of the
+// adapter. It also rejects fields that the contract does not define, because the
+// adapter drops them silently.
 func askSession(t *testing.T, path, session, op, args string) (res contract.Response) {
 	t.Helper()
 	ctx, version, raw := t.Context(), contract.Version, ask(t, path, contract.Version, session, op, args)
@@ -222,8 +239,11 @@ func askSession(t *testing.T, path, session, op, args string) (res contract.Resp
 func ask(t *testing.T, path string, version int, session, op, args string) []byte {
 	t.Helper()
 	limit := readLimit
-	if op == string(contract.OpPrepare) {
+	switch contract.Operation(op) {
+	case contract.OpPrepare:
 		limit = writeLimit
+	case contract.OpRelease:
+		limit = endLimit
 	}
 	if session != "" {
 		session = fmt.Sprintf(`"session":%q,`, session)
@@ -232,15 +252,31 @@ func ask(t *testing.T, path string, version int, session, op, args string) []byt
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path)
 	cmd.Env, cmd.Dir, cmd.WaitDelay = []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, "/", stopGrace
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 	// A later version of the adapter can add a field.
 	cmd.Stdin = strings.NewReader(fmt.Sprintf(`{"version":%d,%s"operation":%q,"arguments":%s,"added_later":{}}`, version, session, op, args))
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	start := time.Now()
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("%s %s: %v after %v\nstdout: %s\nstderr: %s", op, args, err, time.Since(start), &stdout, &stderr)
+	stdout, err := newStream(maxMessage)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return stdout.Bytes()
+	stderr, err := newStream(maxStderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stdout, cmd.Stderr = stdout.w, stderr.w
+	start := time.Now()
+	if err = cmd.Start(); err == nil {
+		err = cmd.Wait()
+		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // A child of the program can still run.
+	}
+	took := time.Since(start)
+	reply, whole := stdout.finish()
+	text, _ := stderr.finish()
+	if err != nil || !whole {
+		t.Fatalf("%s %s: %v after %v, whole reply: %t\nstdout: %s\nstderr: %s", op, args, err, took, whole, reply, text)
+	}
+	return reply
 }
 
 func jsonValue(t *testing.T, raw []byte) (v any) {
