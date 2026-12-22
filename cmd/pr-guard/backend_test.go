@@ -108,8 +108,10 @@ func TestBackendCommand(t *testing.T) {
 	}
 }
 
-// startAdapter runs one wait_event, or prepare if that is the command, and returns when its program runs. The
-// program is outside the adapter's process group. The shell runs setup first.
+// startAdapter runs one wait_event, or prepare if that is the command, and
+// returns when its program runs. The program is outside the adapter's process
+// group. The shell runs setup first. For each release the
+// program appends a list of its files to "released".
 func startAdapter(t *testing.T, setup, command, body string) (cmd *exec.Cmd, in io.WriteCloser, out io.ReadCloser, program int) {
 	t.Helper()
 	const args = `{"pull_request":1,"after":0,"timeout_ms":60000}`
@@ -117,7 +119,9 @@ func startAdapter(t *testing.T, setup, command, body string) (cmd *exec.Cmd, in 
 	if command == "prepare" {
 		command, call = "mcp", `"prepare","arguments":{"repository":"sample","base":"`+head+`"}`
 	}
-	path, pid := script(t, body)
+	path, pid := script(t, `case "$(cat)" in *'"operation":"release","arguments":{}'*)
+		ls "${0%/*}" >> "${0%/*}/released"; echo '{"version":1,"outcome":"ok"}'; exit;; esac
+`+body)
 	cmd = exec.Command("/bin/sh", "-c", setup+`exec "$0" "$@"`, os.Args[0], command, "--backend", path)
 	input := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"example","version":"1"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
@@ -278,6 +282,14 @@ func TestStopDuringWrite(t *testing.T) {
 		}
 		if _, err := os.Stat(record); err != nil {
 			t.Errorf("%s: the write did not end: %v", name, err)
+		}
+		releases := 1 // It comes after the write, so its list has the record.
+		if name == "two signals" {
+			releases = 0
+		}
+		released, _ := os.ReadFile(filepath.Join(filepath.Dir(record), "released"))
+		if strings.Count(string(released), "record\n") != releases || strings.Count(string(released), "pid\n") != releases {
+			t.Errorf("%s: released: %q", name, released)
 		}
 		if name == "signal" && !strings.Contains(reply, `"handle":"work-1"`) {
 			t.Errorf("no reply in %q", reply)

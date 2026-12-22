@@ -40,7 +40,8 @@ func TestWorkspaceTools(t *testing.T) {
 		*'"prepare"'*) echo '`+prepareReply+`';;
 		*'"preview"'*) echo '{"version":1,"outcome":"ok","data":`+report+`}';;
 		*) echo '`+statusReply+`';; esac`)
-	ctx, cs := connect(t, NewProgramServer(p))
+	server := NewProgramServer(p)
+	ctx, cs := connect(t, server)
 	list, err := cs.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -97,6 +98,17 @@ func TestWorkspaceTools(t *testing.T) {
 	}
 	if exists(filepath.Join(dir, "request")) {
 		t.Error("the program got an invalid request")
+	}
+
+	for ss := range server.Sessions() {
+		p.End(ss)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "request"))
+	if want := `{"version":1,"session":"` + sessions[0] + `","operation":"release","arguments":{}}`; string(raw) != want {
+		t.Errorf("got request %s, want %s", raw, want)
+	}
+	if text, _ := callTool(t, ctx, cs, "prepare", prepareArgs); text != "refused: backend_unavailable" {
+		t.Errorf("prepare after the release: %q", text)
 	}
 }
 

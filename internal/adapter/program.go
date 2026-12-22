@@ -28,6 +28,7 @@ const (
 	waitMargin  = 10 * time.Second // Beyond the timeout of a wait_event.
 	stopGrace   = 2 * time.Second  // Between SIGTERM and SIGKILL.
 	replyGrace  = time.Second      // For a client that reads its last replies slowly.
+	endLimit    = 5 * time.Second  // For release, which delays the exit.
 	maxPrograms = 16
 	maxWaits    = 8 // Less than maxPrograms, so that waits never block a read.
 )
@@ -42,6 +43,7 @@ type Program struct {
 	stop         context.Context
 	slots, waits chan struct{}
 	replies      atomic.Int64 // Tool calls whose result is not written yet.
+	label        func(*mcp.ServerSession) Identity
 }
 
 // NewProgram takes the absolute path of a regular file. Canceling stop ends
@@ -51,7 +53,8 @@ func NewProgram(stop context.Context, path string) (*Program, error) {
 	if err != nil || !filepath.IsAbs(path) || !info.Mode().IsRegular() {
 		return nil, errors.New("not the absolute path of a regular file")
 	}
-	return &Program{path: path, stop: stop, slots: make(chan struct{}, maxPrograms), waits: make(chan struct{}, maxWaits)}, nil
+	return &Program{path: path, stop: stop, label: sessionLabels(),
+		slots: make(chan struct{}, maxPrograms), waits: make(chan struct{}, maxWaits)}, nil
 }
 
 // NewProgramServer serves the reads of NewServer and the workspace operations
@@ -94,9 +97,24 @@ func (p *Program) Drain() {
 	for range cap(p.slots) {
 		p.slots <- struct{}{}
 	}
+	if p.stop.Err() == nil {
+		return // The client has gone.
+	}
 	for end := time.Now().Add(replyGrace); p.replies.Load() > 0 && time.Now().Before(end); {
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+// End calls Drain and then tells the program once that the connection has ended.
+// The leases end by themselves, so a failure changes nothing.
+func (p *Program) End(ss *mcp.ServerSession) {
+	p.Drain()
+	ctx, cancel := context.WithTimeout(context.Background(), endLimit)
+	defer cancel()
+	id := p.label(ss)
+	contract.ReleaseLeases(ctx, func(ctx context.Context, r contract.ReleaseLeasesRequest) contract.Response {
+		return p.run(ctx, programRequest{r.Version, hex.EncodeToString(id[:]), contract.OpRelease, struct{}{}})
+	}, contract.Version)
 }
 
 // Transport is the SDK's stdio transport, but it notes which results are

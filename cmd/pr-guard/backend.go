@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"sync"
 	"syscall"
 	"time"
 
@@ -37,13 +38,15 @@ func serveProgram(ctx context.Context, program *adapter.Program) error {
 	if err != nil {
 		return err
 	}
+	end := sync.OnceFunc(func() { program.End(session) })
 	context.AfterFunc(ctx, func() {
-		program.Drain()
+		end()
 		// Close waits for the last replies, also if the client reads nothing.
 		time.AfterFunc(time.Second, func() { os.Exit(0) })
 		session.Close()
 	})
 	err = session.Wait()
+	end()
 	if ctx.Err() != nil {
 		return nil // Asked to stop.
 	}

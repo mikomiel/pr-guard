@@ -235,7 +235,8 @@ The program reads one JSON object from stdin, up to the end of the stream:
 ```
 
 - `arguments` has only the validated [arguments](#read-operations) of the
-  operation. [`prepare` and `preview`](#workspace-operations) have their own.
+  operation. [`prepare`, `preview` and `release`](#workspace-operations) have their
+  own.
 - `session` labels the connection with 64 hex digits. Only a read from the
   command line has none. It identifies no user and grants nothing: the program authorizes
   every request from its own configuration.
@@ -274,6 +275,7 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
 | --- | --- |
 | Run time of a read or `preview` | 60 seconds |
 | Run time of `prepare` | 5 minutes |
+| Run time of `release` | 5 seconds |
 | Run time of `wait_event` | `timeout_ms` plus 10 seconds |
 | Request and reply | 1 MiB each |
 | Programs at the same time | 16 for each adapter, at most 8 of them `wait_event` |
@@ -291,8 +293,8 @@ must outlive the program must leave the group and not keep its stdout.
 
 If the client disconnects, or the adapter gets SIGINT, SIGTERM or SIGHUP, the
 adapter refuses new requests and stops running reads in this way. Their results
-can be lost. It then waits for a running [write](#a-program-that-writes) and
-exits. A second signal ends the adapter at once and can leave programs running.
+can be lost. It then waits for a running [write](#a-program-that-writes), sends
+[`release`](#holder-and-lease) and exits. A second signal ends the adapter at once and can leave programs running.
 
 ### A program that writes
 

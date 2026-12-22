@@ -37,6 +37,9 @@ func resolvedServer(resolve Resolver) *mcp.Server {
 // serve offers the workspace operations only if there is a program for them.
 func serve(resolve Resolver, p *Program) *mcp.Server {
 	label := sessionLabels()
+	if p != nil {
+		label = p.label
+	}
 	backend := func(ss *mcp.ServerSession) contract.Backend { return labeled(label, ss, resolve.dispatch) }
 	s := mcp.NewServer(&mcp.Implementation{Name: "pr-guard", Version: "dev"}, &mcp.ServerOptions{
 		Capabilities: &mcp.ServerCapabilities{},
