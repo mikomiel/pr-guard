@@ -33,6 +33,9 @@ tar -xzf pr-guard_*_linux_amd64.tar.gz
 ./pr-guard_*_linux_amd64/pr-guard version
 ```
 
+The macOS programs are not notarized by Apple, so macOS can block a copy that you
+download with a browser. Use `gh` as above.
+
 With Go 1.27.5 or later, one command is enough on every platform:
 
 ```sh
