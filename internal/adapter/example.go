@@ -16,6 +16,8 @@ const (
 	conclusion  = "success"
 )
 
+var errNotFound = errors.New("pull request not found in example")
+
 type pullInput struct {
 	PullRequest int `json:"pull_request" jsonschema:"Positive pull request number. The example contains only PR 1."`
 }
@@ -28,7 +30,7 @@ func (in pullInput) resolve(ctx context.Context) (contract.Revision, error) {
 		return contract.Revision{}, errors.New("pull_request must be positive")
 	}
 	if in.PullRequest != examplePR {
-		return contract.Revision{}, errors.New("pull request not found in example")
+		return contract.Revision{}, errNotFound
 	}
 	return contract.Revision{Synthetic: true, PullRequest: examplePR, Head: exampleHead}, nil
 }

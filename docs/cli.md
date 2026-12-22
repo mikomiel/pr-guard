@@ -40,8 +40,9 @@ wrapped here:
 ```
 
 If a check fails, `checks` shows its outcome, `data` is omitted and the exit
-code is not 0. `backend` is `none` without a backend and `unknown` if the
-read does not identify it.
+code is not 0. A refused backend read also has a
+[`reason`](contract.md#reasons). `backend` is `none` without a backend and
+`unknown` if the read does not identify it.
 
 ## Read input and output
 
@@ -60,7 +61,19 @@ Omitting `--version` selects contract version 1. Explicit versions are
 checked as supplied. A malformed command has no parsed version to report.
 
 `outcome` is one of the [contract outcomes](contract.md#outcomes). The `data`
-field matches the MCP structured result. A failed read omits `data`.
+field matches the MCP structured result. A failed read omits `data`. If it was
+invalid or refused, it can have a [`reason` and a `field`](contract.md#reasons):
+
+```sh
+printf '%s\n' '{"pull_request":2}' | ./pr-guard read status
+```
+
+```json
+{"version":1,"outcome":"refused","reason":"not_found","field":"pull_request"}
+```
+
+The diagnostic on stderr names the outcome. For a missing or unknown command
+or an unknown operation, it points to `pr-guard help` instead.
 
 ## Exit codes
 

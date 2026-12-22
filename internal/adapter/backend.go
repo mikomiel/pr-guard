@@ -39,6 +39,8 @@ func Example(ctx context.Context, r contract.Request) contract.Response {
 	res.Outcome = contract.Refused
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		res.Outcome = contract.Canceled
+	} else if errors.Is(err, errNotFound) {
+		res.Reason, res.Field = contract.NotFound, "pull_request"
 	}
 	return res
 }

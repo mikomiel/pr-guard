@@ -65,6 +65,7 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 			}
 			n, err := strconv.Atoi(args[2])
 			if err != nil || strconv.Itoa(n) != args[2] {
+				result = map[string]any{"outcome": contract.Invalid, "reason": contract.UnsupportedVersion}
 				break
 			}
 			version = n
@@ -111,10 +112,15 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 }
 
 func readCLI(ctx context.Context, in io.Reader, backend contract.Backend, version int, op contract.Operation) contract.Response {
-	res := contract.Response{Version: version, Outcome: contract.Invalid}
-	if version != contract.Version || !knownRead(op) {
+	res := contract.Response{Version: version, Outcome: contract.Invalid, Reason: contract.UnsupportedVersion}
+	if version != contract.Version {
 		return res
 	}
+	if !knownRead(op) {
+		res.Reason = contract.UnknownOperation
+		return res
+	}
+	res.Reason = contract.ArgumentsTooLarge
 	// The one-shot command must also respond to Ctrl+C while stdin is open.
 	var raw []byte
 	var err error
@@ -125,10 +131,10 @@ func readCLI(ctx context.Context, in io.Reader, backend contract.Backend, versio
 	}()
 	select {
 	case <-ctx.Done():
-		res.Outcome = contract.Canceled
+		res.Outcome, res.Reason = contract.Canceled, ""
 	case <-ready:
 		if err != nil {
-			res.Outcome = contract.Uncertain
+			res.Outcome, res.Reason = contract.Uncertain, ""
 		} else if len(raw) <= maxInput {
 			return contract.Read(ctx, backend, version, op, raw)
 		}

@@ -65,7 +65,8 @@ func TestPreview(t *testing.T) {
 	stamp := time.Unix(1000000000, 0)
 	must(t, os.Chtimes(filepath.Join(path, "new name"), stamp, stamp))
 	before := capture(t, s.root)
-	if res := s.preview(t.Context(), other, w.Handle); res.Outcome != contract.Refused || res.Data != nil {
+	// The whole reply must not reveal that another owner's handle exists.
+	if res := s.preview(t.Context(), other, w.Handle); res.Outcome != contract.Refused || res.Data != nil || res != s.preview(t.Context(), other, "unknown") {
 		t.Fatal("other owner received preview")
 	}
 	r := read()
