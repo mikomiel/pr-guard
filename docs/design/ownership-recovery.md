@@ -98,8 +98,10 @@ connection, its process and its lock are gone.
 
 - A disconnect or cancel does not cancel a write that has started. The adapter
   waits for it, up to the time limit for a backend process, and then stops that
-  process. A client that is still connected gets the result or `uncertain`, never
-  `canceled`.
+  process. A client that waits for the reply gets the result or `uncertain`, never
+  `canceled`. A client that cancels the request or closes the connection may get
+  no reply. The write still runs to its end, and the client treats this like any
+  other lost reply.
 - `prepare` and `publish` have several steps, so the backend keeps a record of
   them. It records the intended write before its first effect, and each step
   before it starts. It records the end only when every intended effect is
