@@ -12,7 +12,7 @@ fetch the public policy engine once, then run its consumer checks offline:
 
 ```sh
 git clone https://github.com/mikomiel/merge-guard.git .policy-engine
-git -C .policy-engine checkout --detach 647f49640a6d444b0b7481799df89ae376371f37
+git -C .policy-engine checkout --detach e7967c07fa04edab09f7a5028cefaedccccf91a3
 python3 -I scripts/check_policy.py
 ```
 
