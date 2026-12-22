@@ -21,10 +21,26 @@ Use Go 1.27.5 and a C compiler for the race detector. Run `go mod tidy -diff`,
 `go test -race ./...` and `go build ./...`. Include a test that would have
 caught the bug. Update documentation for changes in behavior.
 
+When Go files change, CI also builds and tests on macOS, checks for known
+vulnerabilities and fuzzes the request decoders for a short fixed time. These
+checks are not required, but a failure stops an automatic merge. To repeat a
+fuzz run:
+
+```sh
+go test -run '^$' -fuzz '^FuzzRead$' -fuzztime 30s ./internal/contract
+go test -run '^$' -fuzz '^FuzzWorkspace$' -fuzztime 30s ./internal/contract
+go test -run '^$' -fuzz '^FuzzPublish$' -fuzztime 30s ./internal/contract
+```
+
+Go writes a failing input to `internal/contract/testdata/fuzz/`. Commit that
+file with the fix; `go test` then runs it every time.
+
 Commit locally with a public-safe identity. Review the full diff and messages.
 Run `bash scripts/scan.sh` before pushing. Use only synthetic examples; the
-scanner cannot recognize every private name. Never paste real configuration,
-credentials or unsanitized output into an issue, PR or test.
+scanner cannot recognize every private name. The scan uses only its own
+settings and stops if the checkout has a root `.gitleaksignore` file. Never
+paste real configuration, credentials or unsanitized output into an issue, PR
+or test.
 
 The required `public-content` job checks the result of the pinned merge-guard
 scan before running the local scanner. Both scans must pass. The shared scan
