@@ -21,9 +21,10 @@ results. It sends typed arguments and gets structured results.
 
 ## Install
 
-Download the archive for Linux or macOS from the
+Download the archive for your system from the
 [latest release](https://github.com/mikomiel/pr-guard/releases/latest), check it
-and run the program:
+and run the program. The names end in `linux_amd64`, `linux_arm64`, `darwin_amd64`
+or `darwin_arm64` (macOS). For example, on Linux with an x86-64 processor:
 
 ```sh
 gh release download --repo mikomiel/pr-guard --pattern '*_linux_amd64.tar.gz'
