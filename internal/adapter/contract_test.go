@@ -34,6 +34,9 @@ func connect(t *testing.T, server *mcp.Server) (context.Context, *mcp.ClientSess
 	return ctx, cs
 }
 
+// otherHead is a full commit ID with the other object format.
+var otherHead = strings.Repeat("ab", 32)
+
 // otherBackend serves the named repositories with public contract types only. It
 // accepts every cursor and wait that the contract allows.
 func otherBackend(repositories ...string) contract.Backend {
@@ -48,7 +51,7 @@ func otherBackend(repositories ...string) contract.Backend {
 			for _, name := range repositories {
 				if r.Repository == "" || r.Repository == name {
 					list.Repositories = append(list.Repositories, name)
-					list.Lanes = append(list.Lanes, contract.Lane{Lane: "other", Repository: name, PullRequest: 3, Head: "abc"})
+					list.Lanes = append(list.Lanes, contract.Lane{Handle: "work-" + name, Repository: name})
 				}
 			}
 			res.Data = list
@@ -61,13 +64,12 @@ func otherBackend(repositories ...string) contract.Backend {
 			}
 			r.Repository = repositories[0]
 		}
-		rev := contract.Revision{Repository: r.Repository, PullRequest: r.PullRequest, Head: "abc"}
-		run := contract.Run{Revision: rev, RunID: 7, Attempt: 2}
+		rev := contract.Revision{Repository: r.Repository, PullRequest: r.PullRequest, Head: otherHead}
 		res.Data = map[contract.Operation]contract.Payload{
-			contract.Status:              contract.CheckSummary{Revision: rev, Check: "failure"},
-			contract.PublishRequirements: contract.RequiredChecks{Revision: rev, Checks: []string{"lint"}},
+			contract.Status:              contract.CheckSummary{Revision: rev, Conclusion: "failure"},
+			contract.PublishRequirements: contract.RequiredChecks{Revision: rev, Checks: []contract.RequiredCheck{{Name: "lint"}}},
 			contract.WorkflowStatus:      contract.PullState{Revision: rev, State: "closed", Draft: true},
-			contract.CIStatus:            contract.CheckResult{Run: run, Check: "lint", Conclusion: "failure"},
+			contract.CIStatus:            contract.CheckList{Revision: rev, Checks: []contract.Check{{Name: "lint", RunID: 7, Attempt: 2, Conclusion: "failure"}, {Name: "legacy", Conclusion: "pending"}}},
 			contract.WaitEvent:           contract.Event{Revision: rev, RunID: 7, Attempt: 2, Cursor: r.After + 1, Event: "ci_completed"},
 		}[r.Operation]
 		return res
@@ -93,8 +95,9 @@ func TestRepositoriesAndLimits(t *testing.T) {
 		{two, "status", `{"pull_request":1}`, "invalid_request: missing_field (repository)"},
 		{two, "status", `{"pull_request":1,"repository":"beta"}`, `"repository":"beta"`},
 		{two, "status", `{"pull_request":1,"repository":"gamma"}`, "refused: not_found (repository)"},
-		{two, "lanes", `{"repository":"beta"}`, `{"lanes":[{"head":"abc","lane":"other","pull_request":3,"repository":"beta"}],"repositories":["beta"],"synthetic":false}`},
-		{two, "lanes", `{}`, `"repository":"alpha"},{"head":"abc","lane":"other","pull_request":3,"repository":"beta"}],"repositories":["alpha","beta"]`},
+		{two, "lanes", `{"repository":"beta"}`, `{"lanes":[{"handle":"work-beta","repository":"beta"}],"repositories":["beta"],"synthetic":false}`},
+		{two, "lanes", `{}`, `"repository":"alpha"},{"handle":"work-beta","repository":"beta"}],"repositories":["alpha","beta"]`},
+		{one, "ci_status", `{"pull_request":1}`, `{"checks":[{"attempt":2,"conclusion":"failure","name":"lint","run":7},{"conclusion":"pending","name":"legacy"}],`},
 		{one, "wait_event", `{"pull_request":1,"after":9007199254740990,"timeout_ms":600000}`, `"cursor":9007199254740991,`},
 	} {
 		ctx, cs := connect(t, newServer(tc.backend))
@@ -135,7 +138,7 @@ func describe(t reflect.Type) map[string]any {
 				required = append(required, name)
 			}
 		}
-		return map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
+		return map[string]any{"type": "object", "properties": properties, "required": required}
 	case reflect.Slice:
 		return map[string]any{"type": "array", "items": describe(t.Elem())}
 	case reflect.Int, reflect.Int64:
@@ -159,7 +162,7 @@ func TestOutputSchemas(t *testing.T) {
 	}
 	want := map[string]any{}
 	for _, data := range []contract.Payload{contract.LaneList{}, contract.CheckSummary{}, contract.RequiredChecks{},
-		contract.PullState{}, contract.CheckResult{}, contract.Event{}} {
+		contract.PullState{}, contract.CheckList{}, contract.Event{}} {
 		want[string(data.Operation())] = describe(reflect.TypeOf(data))
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -169,10 +172,13 @@ func TestOutputSchemas(t *testing.T) {
 
 // The SDK would turn a null list into a protocol error, which has no outcome.
 func TestNullListIsUncertain(t *testing.T) {
-	for args, data := range map[string]contract.Payload{
-		`{}`:                 contract.LaneList{Repositories: []string{"alpha"}},
-		`{"pull_request":1}`: contract.RequiredChecks{Revision: contract.Revision{Repository: "alpha", PullRequest: 1}},
-	} {
+	rev := contract.Revision{Repository: "alpha", PullRequest: 1, Head: otherHead}
+	for _, data := range []contract.Payload{contract.LaneList{Repositories: []string{"alpha"}},
+		contract.RequiredChecks{Revision: rev}, contract.CheckList{Revision: rev}} {
+		args := `{"pull_request":1}`
+		if data.Operation() == contract.Lanes {
+			args = `{}`
+		}
 		ctx, cs := connect(t, newServer(func(_ context.Context, r contract.Request) contract.Response {
 			return contract.Response{Version: r.Version, Outcome: contract.OK, Data: data}
 		}))

@@ -35,11 +35,11 @@ func resolvedServer(resolve Resolver) *mcp.Server {
 		Capabilities: &mcp.ServerCapabilities{},
 	})
 	reads := []string{
-		addRead[pullInput, contract.CheckSummary](s, backend, contract.Status, "Read a synthetic PR check at a fixed commit. Not merge authorization."),
+		addRead[pullInput, contract.CheckSummary](s, backend, contract.Status, "Read the overall synthetic check conclusion at a fixed commit. Not merge authorization."),
 		addRead[lanesInput, contract.LaneList](s, backend, contract.Lanes, "List the visible repositories and the synthetic workspaces with their PR heads."),
 		addRead[pullInput, contract.RequiredChecks](s, backend, contract.PublishRequirements, "List checks required for the synthetic change. Does not publish."),
 		addRead[pullInput, contract.PullState](s, backend, contract.WorkflowStatus, "Read the synthetic PR state and draft flag."),
-		addRead[pullInput, contract.CheckResult](s, backend, contract.CIStatus, "Read the synthetic check result, run and attempt."),
+		addRead[pullInput, contract.CheckList](s, backend, contract.CIStatus, "Read every synthetic check with its conclusion, run and attempt."),
 		addRead[waitInput, contract.Event](s, backend, contract.WaitEvent, "Wait for the synthetic CI completion after a cursor or return a timeout."),
 	}
 	s.AddReceivingMiddleware(inputErrors(reads))
@@ -109,16 +109,19 @@ func read(ctx context.Context, backend contract.Backend, req *mcp.CallToolReques
 	return contract.Read(ctx, backend, version, contract.Operation(req.Params.Name), args)
 }
 
-// outputSchema describes Out as the SDK does, but with lists that are never null.
-// The contract rejects a null list, so the schema must not promise one.
+// outputSchema describes Out as the SDK does, with two changes. Lists are never
+// null, because the contract rejects a null list. Objects can have more fields,
+// so that a client with an older schema accepts a result from a newer version.
 func outputSchema[Out any]() *jsonschema.Schema {
 	s, err := jsonschema.For[Out](nil)
 	if err != nil {
 		panic(err) // The types are fixed, so this is a programming error.
 	}
+	s.AdditionalProperties = nil
 	for _, p := range s.Properties {
 		if slices.Equal(p.Types, []string{"null", "array"}) {
 			p.Type, p.Types = "array", nil
+			p.Items.AdditionalProperties = nil
 		}
 	}
 	return s

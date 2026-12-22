@@ -12,15 +12,16 @@ report observations, not permission to publish or merge.
 
 | Operation | Arguments | Other result fields |
 | --- | --- | --- |
-| `lanes` | `{}` | `repositories`: `["example"]`, and `lanes`: one workspace with `lane` (`example`), `repository`, `pull_request` and `head` |
-| `status` | `{"pull_request":1}` | `check`: summary result (`success`) |
-| `publish_requirements` | `{"pull_request":1}` | `required_checks`: `["test"]` |
+| `lanes` | `{}` | `repositories`: `["example"]`, and `lanes`: one workspace with `handle` (`example`), `repository`, `pull_request` and `head` |
+| `status` | `{"pull_request":1}` | `conclusion`: one result for all checks together (`success`) |
+| `publish_requirements` | `{"pull_request":1}` | `required_checks`: `[{"name":"test"}]` |
 | `workflow_status` | `{"pull_request":1}` | `state` (`open`) and `draft` (`false`) |
-| `ci_status` | `{"pull_request":1}` | `run` and `attempt` (both 1), `check` (name: `test`) and `conclusion` (`success`) |
+| `ci_status` | `{"pull_request":1}` | `checks`: one entry with `name` (`test`), `run` and `attempt` (both 1) and `conclusion` (`success`) |
 | `wait_event` | `{"pull_request":1,"after":0,"timeout_ms":100}` | `cursor` and `event`. Except for a timeout, also `run` and `attempt`. |
 
-Every operation also accepts an optional [`repository`](#repositories). Missing,
-mistyped or extra fields are invalid. Do not send secrets or execution settings.
+Every operation also accepts an optional [`repository`](#repositories). Missing
+required fields, mistyped fields and extra fields are invalid. Do not send
+secrets or execution settings.
 
 ### Repositories
 
@@ -50,7 +51,47 @@ rejects the value with `invalid_value` and never changes it.
 | `timeout_ms` | 1 to 600000 (10 minutes) | 1 to 30000 |
 
 9007199254740991 is 2^53 - 1, the largest integer that every JSON client can
-represent exactly. Cursors in results have the same limit.
+represent exactly. Every number in a result has the same limit.
+
+### Results
+
+Clients ignore result fields that they do not know, because a later version can
+add fields. Three fields have a set of values that can also grow:
+
+| Field | Values |
+| --- | --- |
+| `state` | `open`, `closed`, `merged` |
+| `conclusion` | `pending`, `success`, `failure`, `canceled`, `skipped`. Only `success` means passed. |
+| `event` | `ci_completed`: one run attempt ended, with any conclusion. Other checks can still be pending. Read `ci_status` for results. |
+| | `timeout`: no later event. |
+
+Never treat an unknown value as a success.
+
+- **`lanes`:** a `handle` identifies one workspace and appears only once in a
+  result, also across repositories. `pull_request` and `head` are both absent
+  if the workspace has no pull request.
+- **`status`:** the backend decides how it combines all checks into one
+  `conclusion`.
+- **`publish_requirements`:** different required checks can have the same `name`.
+- **`ci_status`:** `checks` has only the current result of each check. Superseded
+  attempts and statuses are left out. Entries with the same `name` are different
+  checks. `run` and `attempt` are both absent if the check has no run.
+
+A backend must also follow these rules:
+
+- Lists are complete. A backend that cannot return all entries must not answer
+  `ok`.
+- It maps every other conclusion of its forge, such as neutral, timed out, stale
+  or waiting for approval, to one of the values above. It must never map an
+  unclear one to `success`.
+- `head` is a full lowercase commit ID (40 or 64 hex digits). A name is not empty
+  and is valid text.
+- `run` and `attempt` start at 1 and come together. A 0 counts as missing. An
+  event other than `timeout` needs both.
+
+The adapter checks the format, the allowed values and that the result matches the
+request. If one of these checks fails, the outcome is `uncertain`, never `ok`. It
+cannot detect an incomplete list or a wrong mapping.
 
 ### Waiting for events
 

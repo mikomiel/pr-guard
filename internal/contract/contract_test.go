@@ -3,6 +3,7 @@ package contract
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -64,7 +65,7 @@ func (f fixture) Operation() Operation { return f.op }
 func TestReadOnce(t *testing.T) {
 	args := json.RawMessage(`{"timeout_ms":600000,"pull_request":9007199254740991,"after":9007199254740990,"repository":"sample"}`)
 	want := Request{Version: 1, Operation: WaitEvent, Repository: "sample", PullRequest: 1<<53 - 1, After: 1<<53 - 2, TimeoutMS: 600000}
-	event := Event{Revision: Revision{Repository: "sample", PullRequest: 1<<53 - 1}, RunID: 1, Attempt: 1, Cursor: 1<<53 - 1, Event: "done"}
+	event := Event{Revision: Revision{Repository: "sample", PullRequest: 1<<53 - 1, Head: strings.Repeat("a", 40)}, RunID: 1, Attempt: 1, Cursor: 1<<53 - 1, Event: EventCompleted}
 	for _, tc := range []struct {
 		reply Response
 		want  Outcome
@@ -100,7 +101,8 @@ func TestReadOnce(t *testing.T) {
 
 // A result about anything other than the request is not an answer to it.
 func TestReadMatchesRequest(t *testing.T) {
-	rev := Revision{Repository: "sample", PullRequest: 2}
+	rev := Revision{Repository: "sample", PullRequest: 2, Head: strings.Repeat("a", 40)}
+	summary := CheckSummary{rev, ConclusionSuccess}
 	event := func(cursor int64, name string) Event {
 		return Event{Revision: rev, RunID: 1, Attempt: 1, Cursor: cursor, Event: name}
 	}
@@ -108,7 +110,7 @@ func TestReadMatchesRequest(t *testing.T) {
 	lanes := func(repositories []string, lanes ...string) LaneList {
 		list := LaneList{Repositories: repositories, Lanes: []Lane{}}
 		for _, name := range lanes {
-			list.Lanes = append(list.Lanes, Lane{Repository: name})
+			list.Lanes = append(list.Lanes, Lane{Handle: "work-1", Repository: name})
 		}
 		return list
 	}
@@ -120,11 +122,11 @@ func TestReadMatchesRequest(t *testing.T) {
 		want Outcome
 	}
 	cases := []matchCase{
-		{Status, pr, CheckSummary{Revision: rev}, OK},
-		{Status, named, CheckSummary{Revision: rev}, OK},
-		{Status, pr, CheckSummary{Revision: Revision{PullRequest: 2}}, Uncertain},
-		{Status, pr, &CheckSummary{Revision: rev}, Uncertain},
-		{Status, pr, PullState{Revision: rev}, Uncertain},
+		{Status, pr, summary, OK},
+		{Status, named, summary, OK},
+		{Status, pr, CheckSummary{Revision{PullRequest: 2, Head: rev.Head}, ConclusionSuccess}, Uncertain},
+		{Status, pr, &summary, Uncertain},
+		{Status, pr, PullState{Revision: rev, State: StateOpen}, Uncertain},
 		{PublishRequirements, pr, RequiredChecks{Revision: rev}, Uncertain}, // A null list is not an empty one.
 		{Lanes, `{}`, lanes([]string{}), OK},
 		{Lanes, `{}`, lanes([]string{"sample", "other"}, "other"), OK},
@@ -137,22 +139,22 @@ func TestReadMatchesRequest(t *testing.T) {
 		{Lanes, `{}`, lanes(nil), Uncertain},
 		{Lanes, `{}`, LaneList{Repositories: []string{"sample"}}, Uncertain},
 		{Status, pr, lanes([]string{"sample"}), Uncertain},
-		{WaitEvent, wait, event(9, "done"), OK}, // Cursors can have gaps.
+		{WaitEvent, wait, event(9, EventCompleted), OK}, // Cursors can have gaps.
 		{WaitEvent, wait, timeout(5), OK},
 		{WaitEvent, last, timeout(1<<53 - 1), OK}, // Even if no later cursor is possible.
 		{WaitEvent, wait, event(5, EventTimeout), Uncertain},
 		{WaitEvent, wait, Event{Revision: rev, RunID: 1, Cursor: 5, Event: EventTimeout}, Uncertain},
 		{WaitEvent, wait, Event{Revision: rev, Attempt: 1, Cursor: 5, Event: EventTimeout}, Uncertain},
-		{WaitEvent, wait, Event{Revision: rev, RunID: 1, Cursor: 9, Event: "done"}, Uncertain},
-		{WaitEvent, wait, Event{Revision: rev, Attempt: 1, Cursor: 9, Event: "done"}, Uncertain},
-		{WaitEvent, wait, event(5, "done"), Uncertain},
-		{WaitEvent, wait, event(4, "done"), Uncertain},
+		{WaitEvent, wait, Event{Revision: rev, RunID: 1, Cursor: 9, Event: EventCompleted}, Uncertain},
+		{WaitEvent, wait, Event{Revision: rev, Attempt: 1, Cursor: 9, Event: EventCompleted}, Uncertain},
+		{WaitEvent, wait, event(5, EventCompleted), Uncertain},
+		{WaitEvent, wait, event(4, EventCompleted), Uncertain},
 		{WaitEvent, wait, timeout(4), Uncertain},
 		{WaitEvent, wait, timeout(9), Uncertain},
-		{WaitEvent, wait, event(1<<53, "done"), Uncertain},
+		{WaitEvent, wait, event(1<<53, EventCompleted), Uncertain},
 	}
-	for _, data := range []Payload{CheckSummary{Revision: rev}, RequiredChecks{Revision: rev, Checks: []string{}},
-		PullState{Revision: rev}, CheckResult{Run: Run{Revision: rev}}, event(9, "done")} {
+	for _, data := range []Payload{summary, RequiredChecks{Revision: rev, Checks: []RequiredCheck{}},
+		PullState{Revision: rev, State: StateOpen}, CheckList{Revision: rev, Checks: []Check{}}, event(9, EventCompleted)} {
 		for number, forNumber := range map[string]Outcome{"2": OK, "3": Uncertain} {
 			for name, want := range map[string]Outcome{"sample": forNumber, "other": Uncertain} {
 				args := `{"repository":"` + name + `","pull_request":` + number
@@ -173,10 +175,69 @@ func TestReadMatchesRequest(t *testing.T) {
 	}
 }
 
+// A result may hold only values that the contract defines.
+func TestReadValues(t *testing.T) {
+	id := strings.Repeat("a", 40)
+	rev := Revision{Repository: "sample", PullRequest: 2, Head: id}
+	check := func(run, attempt int64, conclusion string) CheckList {
+		return CheckList{rev, []Check{{"unit", 1, 1, ConclusionSuccess}, {"lint", run, attempt, conclusion}}}
+	}
+	lane := func(handle string, number int64, head string) LaneList {
+		return LaneList{Repositories: []string{"sample"}, Lanes: []Lane{{"work-1", "sample", 0, ""}, {handle, "sample", number, head}}}
+	}
+	required := func(names ...string) RequiredChecks {
+		list := RequiredChecks{Revision: rev}
+		for _, name := range names {
+			list.Checks = append(list.Checks, RequiredCheck{name})
+		}
+		return list
+	}
+	// Clients compare these values, so the test spells them out.
+	valid := []Payload{check(1<<53-1, 1<<53-1, "failure"), check(0, 0, "pending"), check(1, 9, "canceled"), check(1, 1, "skipped"),
+		lane("work-2", 1<<53-1, id), lane("work-2", 1, strings.Repeat("b", 64)), Event{rev, 1<<53 - 1, 1<<53 - 1, 9, "ci_completed"},
+		Event{Revision: rev, Cursor: 5, Event: "timeout"}, PullState{rev, "open", true}, PullState{rev, "closed", false}, PullState{rev, "merged", false},
+		required("unit", "unit", "zażółć / linux"), CheckList{rev, []Check{{"unit", 1, 1, "success"}, {"unit", 2, 1, "failure"}}}}
+	for _, conclusion := range []string{"pending", "success", "failure", "canceled", "skipped"} {
+		valid = append(valid, CheckSummary{rev, conclusion})
+	}
+	invalid := []Payload{CheckSummary{rev, ""}, CheckSummary{rev, "passed"}, PullState{rev, "draft", false}, PullState{rev, "", false},
+		CheckList{Revision: rev}, check(1, 0, ConclusionSuccess), check(0, 1, ConclusionSuccess), check(-1, 1, ConclusionSuccess),
+		check(1, -1, ConclusionSuccess), check(1<<53, 1, ConclusionSuccess), check(1, 1<<53, ConclusionSuccess), check(1, 1, ""), check(1, 1, "passed"),
+		lane("../work", 1, id), lane("", 0, ""), lane("work-1", 0, ""), lane("work-2", 1, ""), lane("work-2", 0, id), lane("work-2", -1, id),
+		lane("work-2", 1<<53, id), lane("work-2", 1, "main"), Event{rev, 1, 1, 9, "ci_started"}, Event{rev, 1, 1, 9, ""},
+		Event{rev, 1 << 53, 1, 9, EventCompleted}, Event{rev, -1, 1, 9, EventCompleted}, Event{rev, 1, -1, 9, EventCompleted}}
+	for _, name := range []string{"", "\ufffd", "unit\xff"} {
+		invalid = append(invalid, required("unit", name), CheckList{rev, []Check{{name, 1, 1, ConclusionSuccess}}})
+	}
+	for _, head := range []string{"", "main", id[1:], strings.Repeat("A", 40)} {
+		short := Revision{Repository: "sample", PullRequest: 2, Head: head}
+		invalid = append(invalid, CheckSummary{short, ConclusionSuccess}, PullState{short, StateOpen, false}, RequiredChecks{short, []RequiredCheck{}},
+			CheckList{short, []Check{}}, Event{short, 1, 1, 9, EventCompleted}, Event{Revision: short, Cursor: 5, Event: EventTimeout})
+	}
+	for i, data := range append(valid, invalid...) {
+		args, want := `{"pull_request":2}`, OK
+		switch data.Operation() {
+		case Lanes:
+			args = `{}`
+		case WaitEvent:
+			args = `{"pull_request":2,"after":5,"timeout_ms":1}`
+		}
+		if i >= len(valid) {
+			want = Uncertain
+		}
+		got := Read(t.Context(), func(context.Context, Request) Response {
+			return Response{Version: 1, Outcome: OK, Data: data}
+		}, 1, data.Operation(), []byte(args))
+		if got.Outcome != want || (got.Data != nil) != (want == OK) {
+			t.Errorf("%T %+v: got %+v, want %s", data, data, got, want)
+		}
+	}
+}
+
 // A backend can explain its own reply, but only with codes and names that the
 // contract defines for that outcome.
 func TestBackendReasons(t *testing.T) {
-	summary := CheckSummary{Revision: Revision{Repository: "sample", PullRequest: 1}}
+	summary := CheckSummary{Revision{Repository: "sample", PullRequest: 1, Head: strings.Repeat("a", 40)}, ConclusionSuccess}
 	for _, tc := range []struct{ reply, want Response }{
 		{Response{Outcome: Refused, Reason: StaleRevision}, Response{Outcome: Refused, Reason: StaleRevision}},
 		{Response{Outcome: Invalid, Reason: InvalidValue, Field: "after"}, Response{Outcome: Invalid, Reason: InvalidValue, Field: "after"}},
