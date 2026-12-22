@@ -28,6 +28,9 @@ func TestPublishContract(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
+	if got := Publish(t.Context(), never, 1, []byte(strings.Replace(args, "note", "\xff", 1))); got.Reason != InvalidValue || got.Field != "paths" {
+		t.Fatal(got)
+	}
 	if got := Publish(t.Context(), never, 2, []byte(args)); got.Outcome != Invalid || got.Version != 2 {
 		t.Fatal(got)
 	}
@@ -41,10 +44,13 @@ func TestPublishContract(t *testing.T) {
 	pushed.RemoteTip = head
 	wrong := pushed
 	wrong.Snapshot = strings.Repeat("d", 64)
-	diverged, unchanged, short := local, local, local
+	diverged, unchanged, short, long, unread, unseen := local, local, local, local, pushed, local
 	diverged.RemoteTip = strings.Repeat("d", 40)
 	unchanged.RemoteTip = base // Observed, but the push has not arrived.
 	short.RemoteTip = "main"
+	long.RemoteTip = strings.Repeat("d", 64)
+	unread.Commit = "" // The reply to the commit was lost, but the tip is known.
+	unseen.Commit = ""
 	for _, tc := range []struct {
 		reply Response
 		want  Outcome
@@ -56,6 +62,10 @@ func TestPublishContract(t *testing.T) {
 		{Response{Version: 1, Outcome: Uncertain, Data: diverged}, Uncertain, diverged},
 		{Response{Version: 1, Outcome: Uncertain, Data: unchanged}, Uncertain, unchanged},
 		{Response{Version: 1, Outcome: Uncertain, Data: short}, Uncertain, nil},
+		{Response{Version: 1, Outcome: Uncertain, Data: long}, Uncertain, nil},
+		{Response{Version: 1, Outcome: Uncertain, Data: unread}, Uncertain, unread},
+		{Response{Version: 1, Outcome: Uncertain, Data: unseen}, Uncertain, nil},
+		{Response{Version: 1, Outcome: OK, Data: unread}, Uncertain, nil},
 		{Response{Version: 1, Outcome: OK, Data: diverged}, Uncertain, nil},
 		{Response{Version: 1, Outcome: OK, Data: local}, Uncertain, nil},
 		{Response{Version: 1, Outcome: OK, Data: wrong}, Uncertain, nil},

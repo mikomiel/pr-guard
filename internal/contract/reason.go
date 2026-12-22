@@ -8,21 +8,38 @@ const (
 	UnsupportedVersion Reason = "unsupported_version"
 	UnknownOperation   Reason = "unknown_operation"
 	MalformedArguments Reason = "malformed_arguments"
+	ArgumentsTooLarge  Reason = "arguments_too_large"
 	UnknownField       Reason = "unknown_field"
 	DuplicateField     Reason = "duplicate_field"
 	MissingField       Reason = "missing_field"
 	InvalidValue       Reason = "invalid_value"
 
 	BackendUnavailable Reason = "backend_unavailable"
-	NotFound           Reason = "not_found"
-	StaleRevision      Reason = "stale_revision"
+	// NotFound means that the target does not exist or that the caller may not
+	// know that it does. A backend must not tell the two apart in its reply.
+	NotFound Reason = "not_found"
+	// StaleRevision reveals that the target exists, so a backend may use it only
+	// after it has authorized the caller.
+	StaleRevision Reason = "stale_revision"
 )
 
-// Each reason explains exactly one outcome.
-var reasons = map[Reason]Outcome{
-	UnsupportedVersion: Invalid, UnknownOperation: Invalid, MalformedArguments: Invalid,
-	UnknownField: Invalid, DuplicateField: Invalid, MissingField: Invalid, InvalidValue: Invalid,
-	BackendUnavailable: Refused, NotFound: Refused, StaleRevision: Refused,
+// Each reason explains exactly one outcome. Some also name the argument that
+// they are about.
+var reasons = map[Reason]struct {
+	outcome Outcome
+	field   bool
+}{
+	UnsupportedVersion: {Invalid, false},
+	UnknownOperation:   {Invalid, false},
+	MalformedArguments: {Invalid, false},
+	ArgumentsTooLarge:  {Invalid, false},
+	UnknownField:       {Invalid, false},
+	DuplicateField:     {Invalid, true},
+	MissingField:       {Invalid, true},
+	InvalidValue:       {Invalid, true},
+	BackendUnavailable: {Refused, false},
+	NotFound:           {Refused, true},
+	StaleRevision:      {Refused, true},
 }
 
 // Every argument name that a response may repeat.
@@ -43,9 +60,9 @@ type problem struct {
 // that are not in the closed sets, including those from a backend.
 func rejection(version int, outcome Outcome, p problem) Response {
 	res := Response{Version: version, Outcome: outcome}
-	if want, ok := reasons[p.reason]; ok && want == outcome {
+	if known, ok := reasons[p.reason]; ok && known.outcome == outcome {
 		res.Reason = p.reason
-		if outcome == Invalid && argumentNames[p.field] {
+		if known.field && argumentNames[p.field] {
 			res.Field = p.field
 		}
 	}

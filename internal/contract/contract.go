@@ -62,8 +62,8 @@ type Payload interface {
 	Operation() Operation
 }
 
-// Response has a Reason only if invalid or refused, and a Field only if one
-// known argument is invalid.
+// Response has a Reason only if invalid or refused, and a Field only if the
+// reason is about one known argument.
 type Response struct {
 	Version int     `json:"version"`
 	Outcome Outcome `json:"outcome"`

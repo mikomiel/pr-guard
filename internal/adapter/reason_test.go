@@ -14,10 +14,16 @@ import (
 // The SDK reports a tool's own error like rejected arguments. A tool that has
 // already acted must not be reported as an invalid request.
 func TestErrorAfterEffect(t *testing.T) {
-	for _, tc := range []struct{ name, args string }{
-		{"status", `{"pull_request":1}`}, // Replaces a read.
-		{"synthetic_write", `{"pull_request":1}`},
-		{"synthetic_write", `{"pull_request":0}`}, // Would be invalid for a read.
+	for _, tc := range []struct {
+		name, args string
+		meta       mcp.Meta
+	}{
+		{"status", `{"pull_request":1}`, nil}, // Replaces a read.
+		{"synthetic_write", `{"pull_request":1}`, nil},
+		{"synthetic_write", `{"pull_request":0}`, nil}, // Would be invalid for a read, as are these versions.
+		{"synthetic_write", `{"pull_request":1}`, mcp.Meta{versionKey: "2"}},
+		{"synthetic_write", `{"pull_request":1}`, mcp.Meta{versionKey: "v1"}},
+		{"synthetic_write", `{"pull_request":1}`, mcp.Meta{versionKey: 1}},
 	} {
 		s := NewServer()
 		effects := 0
@@ -26,12 +32,12 @@ func TestErrorAfterEffect(t *testing.T) {
 			return nil, contract.CheckSummary{}, errors.New("synthetic-marker")
 		})
 		ctx, cs := connect(t, s)
-		r, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: json.RawMessage(tc.args)})
+		r, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: json.RawMessage(tc.args), Meta: tc.meta})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if text := r.Content[0].(*mcp.TextContent).Text; effects != 1 || !r.IsError || text != "uncertain" || r.Meta[outcomeKey] != "uncertain" {
-			t.Errorf("%s %s: %d effects, outcome %v, text %q", tc.name, tc.args, effects, r.Meta[outcomeKey], text)
+			t.Errorf("%+v: %d effects, outcome %v, text %q", tc, effects, r.Meta[outcomeKey], text)
 		}
 	}
 }
@@ -45,6 +51,7 @@ func TestReasonParity(t *testing.T) {
 		want                         string
 	}{
 		{"example", "status", "2", `{"pull_request":1}`, "invalid_request: unsupported_version"},
+		{"example", "status", "2", `{}`, "invalid_request: unsupported_version"},
 		{"example", "status", "1", `{}`, "invalid_request: missing_field (pull_request)"},
 		{"example", "status", "1", `{"pull_request":1,"` + secret + `":1}`, "invalid_request: unknown_field"},
 		{"example", "status", "1", `{"pull_request":1,"pull_request":1}`, "invalid_request: duplicate_field (pull_request)"},
@@ -52,7 +59,7 @@ func TestReasonParity(t *testing.T) {
 		{"example", "status", "1", `{"pull_request":0}`, "invalid_request: invalid_value (pull_request)"},
 		{"example", "wait_event", "1", `{"pull_request":1,"after":0,"timeout_ms":0}`, "invalid_request: invalid_value (timeout_ms)"},
 		{"example", "lanes", "1", `{"pull_request":1}`, "invalid_request: unknown_field"},
-		{"example", "status", "1", `{"pull_request":2}`, "refused: not_found"},
+		{"example", "status", "1", `{"pull_request":2}`, "refused: not_found (pull_request)"},
 		{"none", "status", "1", `{"pull_request":1}`, "refused: backend_unavailable"},
 	} {
 		version := 1

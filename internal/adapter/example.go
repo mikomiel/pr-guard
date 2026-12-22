@@ -18,7 +18,10 @@ const (
 	conclusion  = "success"
 )
 
-var errNotFound = errors.New("pull request not found in example")
+// notFound names the argument whose target is not in the example.
+type notFound string
+
+func (field notFound) Error() string { return string(field) + " not found in example" }
 
 // outsideLimit names an argument that only the example rejects.
 type outsideLimit string
@@ -41,8 +44,11 @@ func (in pullInput) resolve(ctx context.Context) (contract.Revision, error) {
 	if in.PullRequest < 1 {
 		return contract.Revision{}, errors.New("pull_request must be positive")
 	}
-	if in.PullRequest != examplePR || (in.Repository != "" && in.Repository != exampleRepo) {
-		return contract.Revision{}, errNotFound
+	if in.Repository != "" && in.Repository != exampleRepo {
+		return contract.Revision{}, notFound("repository")
+	}
+	if in.PullRequest != examplePR {
+		return contract.Revision{}, notFound("pull_request")
 	}
 	return contract.Revision{Synthetic: true, Repository: exampleRepo, PullRequest: examplePR, Head: exampleHead}, nil
 }
@@ -59,7 +65,7 @@ func ExampleStatus(ctx context.Context, number int64) (contract.CheckSummary, er
 
 func lanes(ctx context.Context, in lanesInput) (contract.LaneList, error) {
 	if in.Repository != "" && in.Repository != exampleRepo {
-		return contract.LaneList{}, errNotFound
+		return contract.LaneList{}, notFound("repository")
 	}
 	return contract.LaneList{Synthetic: true, Lanes: []contract.Lane{{Lane: "example", Repository: exampleRepo, PullRequest: examplePR, Head: exampleHead}}}, ctx.Err()
 }

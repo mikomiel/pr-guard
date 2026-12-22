@@ -40,7 +40,7 @@ func otherBackend(repositories ...string) contract.Backend {
 	return func(_ context.Context, r contract.Request) contract.Response {
 		res := contract.Response{Version: r.Version, Outcome: contract.OK}
 		if r.Repository != "" && !slices.Contains(repositories, r.Repository) {
-			res.Outcome, res.Reason = contract.Refused, contract.NotFound
+			res.Outcome, res.Reason, res.Field = contract.Refused, contract.NotFound, "repository"
 			return res
 		}
 		if r.Operation == contract.Lanes {
@@ -83,14 +83,15 @@ func TestRepositoriesAndLimits(t *testing.T) {
 	}{
 		{Example, "status", `{"pull_request":1}`, `"repository":"example"`},
 		{Example, "status", `{"pull_request":1,"repository":"example"}`, `"repository":"example"`},
-		{Example, "status", `{"pull_request":1,"repository":"alpha"}`, "refused: not_found"},
-		{Example, "lanes", `{"repository":"alpha"}`, "refused: not_found"},
+		{Example, "status", `{"pull_request":1,"repository":"alpha"}`, "refused: not_found (repository)"},
+		{Example, "status", `{"pull_request":2,"repository":"example"}`, "refused: not_found (pull_request)"},
+		{Example, "lanes", `{"repository":"alpha"}`, "refused: not_found (repository)"},
 		{Example, "wait_event", `{"pull_request":1,"after":2,"timeout_ms":1}`, "invalid_request: invalid_value (after)"},
 		{Example, "wait_event", `{"pull_request":1,"after":0,"timeout_ms":30001}`, "invalid_request: invalid_value (timeout_ms)"},
 		{one, "status", `{"pull_request":1}`, `"repository":"alpha"`},
 		{two, "status", `{"pull_request":1}`, "invalid_request: missing_field (repository)"},
 		{two, "status", `{"pull_request":1,"repository":"beta"}`, `"repository":"beta"`},
-		{two, "status", `{"pull_request":1,"repository":"gamma"}`, "refused: not_found"},
+		{two, "status", `{"pull_request":1,"repository":"gamma"}`, "refused: not_found (repository)"},
 		{two, "lanes", `{"repository":"beta"}`, `{"lanes":[{"head":"abc","lane":"other","pull_request":3,"repository":"beta"}],"synthetic":false}`},
 		{two, "lanes", `{}`, `"repository":"alpha"},{"head":"abc","lane":"other","pull_request":3,"repository":"beta"}`},
 		{one, "wait_event", `{"pull_request":1,"after":9007199254740990,"timeout_ms":600000}`, `"cursor":9007199254740991,`},
