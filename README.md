@@ -8,7 +8,25 @@ A Go adapter for connecting MCP clients to pull request workflows without giving
 **Preview: synthetic data only.** Use the CLI or connect an MCP client over
 stdio to ask about one example pull request. Neither interface reads your
 repository, contacts a forge, runs commands or decides whether to merge.
-No release is available.
+
+## Install
+
+Download the archive for Linux or macOS from the
+[latest release](https://github.com/mikomiel/pr-guard/releases/latest), check it
+and run the program:
+
+```sh
+gh release download --repo mikomiel/pr-guard --pattern '*_linux_amd64.tar.gz'
+gh attestation verify pr-guard_*_linux_amd64.tar.gz --repo mikomiel/pr-guard
+tar -xzf pr-guard_*_linux_amd64.tar.gz
+./pr-guard_*_linux_amd64/pr-guard version
+```
+
+With Go 1.27.5 or later, one command is enough on every platform:
+
+```sh
+go install github.com/mikomiel/pr-guard/cmd/pr-guard@latest
+```
 
 ## Try it
 
@@ -51,7 +69,8 @@ After building the executable, try the same read without an MCP client.
 printf '%s\n' '{"pull_request":1}' | ./pr-guard read status
 ```
 
-`version` reports the program and read contract versions. `doctor` checks
+`version` reports the program and read contract versions. A build without a
+recorded version reports `dev`. `doctor` checks
 the local synthetic backend by reading PR 1. It starts no listener. Both
 `doctor` and the last command return the same JSON object.
 

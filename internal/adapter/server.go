@@ -3,7 +3,9 @@ package adapter
 
 import (
 	"context"
+	"runtime/debug"
 	"strconv"
+	"strings"
 
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -13,6 +15,23 @@ const (
 	versionKey = "io.github.mikomiel/pr-guard-version"
 	outcomeKey = "io.github.mikomiel/pr-guard-outcome"
 )
+
+// BuildVersion is the release that Go recorded in this program. It is the tag
+// for `go install` and for a build of a tagged commit, and "dev" without a record.
+func BuildVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "dev"
+	}
+	return releaseVersion(info.Main.Version)
+}
+
+func releaseVersion(module string) string {
+	if module == "" || module == "(devel)" {
+		return "dev"
+	}
+	return strings.TrimPrefix(module, "v")
+}
 
 // NewServer creates a separate catalog for one connection. There is no live backend.
 func NewServer() *mcp.Server {
@@ -27,7 +46,7 @@ func newServer(backend contract.Backend) *mcp.Server {
 
 func resolvedServer(resolve Resolver) *mcp.Server {
 	backend := resolve.sessions()
-	s := mcp.NewServer(&mcp.Implementation{Name: "pr-guard", Version: "dev"}, &mcp.ServerOptions{
+	s := mcp.NewServer(&mcp.Implementation{Name: "pr-guard", Version: BuildVersion()}, &mcp.ServerOptions{
 		Capabilities: &mcp.ServerCapabilities{},
 	})
 	addRead[pullInput, observation](s, backend, contract.Status, "Read a synthetic PR check at a fixed commit. Not merge authorization.")

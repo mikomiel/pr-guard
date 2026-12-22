@@ -54,7 +54,25 @@ Keep security changes, identity and permission checks outside these paths.
 The owner can merge manually after the same checks. Changes to tests,
 dependencies, workflows, scripts, instructions, permissions, security,
 licensing or any unlisted file require a human merge.
-A merge does not publish a release.
+
+## Releases
+
+Use [Conventional Commits](https://www.conventionalcommits.org/). Release Please
+collects them in one release pull request, which owns the version and
+`CHANGELOG.md`. Do not edit either by hand. The owner publishes a release by
+merging that pull request. No other merge publishes anything.
+
+The merge creates the tag and a draft release. The tag starts
+[release.yml](.github/workflows/release.yml), which checks the tag, builds the
+archives with `scripts/build_release.sh`, attests them and publishes the draft
+with `SHA256SUMS`. A published release cannot change.
+
+To continue a failed release, run the failed jobs again or run
+`gh workflow run release.yml --ref vX.Y.Z`. If the code is wrong, release the
+next version. The [release actions](https://github.com/mikomiel/merge-guard/blob/main/docs/release-actions.md)
+describe the checks and their refusals.
+
+## License
 
 By contributing you agree to the [code of conduct](CODE_OF_CONDUCT.md) and
 license your contribution under [Apache-2.0](LICENSE).
