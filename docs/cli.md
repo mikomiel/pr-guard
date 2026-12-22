@@ -8,11 +8,11 @@
 | `pr-guard help` | Prints usage as text. `--help` and `-h` do the same, also after `read` or `doctor`. |
 | `pr-guard version` | Reports the program and read contract versions. |
 | `pr-guard doctor` | [Checks the MCP server and the backend](#doctor). Starts no listener. |
-| `pr-guard tools` | Lists the available reads with their schemas, as the MCP server publishes them. |
+| `pr-guard tools` | Lists the available tools with their schemas, as the MCP server publishes them. |
 | `pr-guard read [--version N] NAME` | Runs one [read operation](contract.md#read-operations). |
 | `pr-guard mcp` | Serves one [MCP client](../README.md#connect-an-mcp-client) over stdio. |
 
-`mcp`, `read` and `doctor` also accept [`--backend PATH`](#backend).
+`mcp`, `read`, `doctor` and `tools` also accept [`--backend PATH`](#backend).
 
 `version` prints:
 
@@ -29,6 +29,10 @@ after the command:
 ```sh
 printf '%s\n' '{}' | ./pr-guard read --backend /usr/local/bin/my-backend lanes
 ```
+
+With a program, `mcp` also offers the [workspace tools](contract.md#workspace-operations)
+`prepare` and `preview`. `prepare` changes something, so choose the program with
+care. `tools --backend` lists them without starting the program.
 
 The path must be absolute and lead to a regular file. Otherwise the command
 fails before it reads any input. No environment variable or request can set the

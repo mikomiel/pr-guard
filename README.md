@@ -19,8 +19,9 @@ results. It sends typed arguments and gets structured results.
 - **Your own backend:** pr-guard can get its answers from
   [a program that you write](docs/contract.md#backend-programs). Only an example
   is included.
-- **Contract only:** workspace operations are defined and tested, but not
-  available to clients.
+- **Workspaces:** with your own backend, an MCP client can also
+  [create a workspace and preview its changes](docs/contract.md#workspace-operations).
+  Publishing is defined and tested, but not available to clients.
 
 ## Build
 

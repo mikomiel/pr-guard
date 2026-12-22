@@ -10,14 +10,13 @@ import (
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/adapter"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // backendOption takes "--backend PATH" out of a command that supports it. This
 // is the only way to select a program.
 func backendOption(ctx context.Context, args []string) ([]string, *adapter.Program, error) {
 	i := slices.Index(args, "--backend")
-	if i < 1 || !slices.Contains([]string{"mcp", "read", "doctor"}, args[0]) {
+	if i < 1 || !slices.Contains([]string{"mcp", "read", "doctor", "tools"}, args[0]) {
 		return args, nil, nil
 	}
 	if i+1 == len(args) {
@@ -34,7 +33,7 @@ func serveProgram(ctx context.Context, program *adapter.Program) error {
 	// default the signal ends the adapter and leaves the programs running.
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 	// The session must not end before the reads that ctx cancels.
-	session, err := adapter.NewProgramServer(program).Connect(context.WithoutCancel(ctx), &mcp.StdioTransport{}, nil)
+	session, err := adapter.NewProgramServer(program).Connect(context.WithoutCancel(ctx), program.Transport(), nil)
 	if err != nil {
 		return err
 	}

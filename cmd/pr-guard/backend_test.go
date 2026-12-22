@@ -48,7 +48,7 @@ func TestBackendOption(t *testing.T) {
 		{"read", "--backend"},
 		{"mcp", "--backend", "synthetic-marker"},
 		{"mcp", "--backend", path, "extra"},
-		{"tools", "--backend", path},
+		{"version", "--backend", path},
 		{"--backend", path, "read", "lanes"},
 	} {
 		want := "{\"outcome\":\"invalid_request\"}\n"
@@ -76,6 +76,12 @@ func TestBackendOption(t *testing.T) {
 		strings.Contains(out, "private") || diag != "private\n" {
 		t.Errorf("doctor: exit %d, stdout %q, stderr %q", code, out, diag)
 	}
+	if code, out, _ := run("tools", "--backend", path); code != 0 || strings.Count(out, `"name":"prepare"`) != 1 {
+		t.Errorf("tools: exit %d, stdout %q", code, out)
+	}
+	if _, out, _ := run("tools"); strings.Contains(out, `"name":"prepare"`) {
+		t.Error("the example has a workspace tool")
+	}
 }
 
 // The executable starts a server only for a complete mcp command.
@@ -102,16 +108,20 @@ func TestBackendCommand(t *testing.T) {
 	}
 }
 
-// startAdapter runs one wait_event and returns when its program runs. The
+// startAdapter runs one wait_event, or prepare if that is the command, and returns when its program runs. The
 // program is outside the adapter's process group. The shell runs setup first.
-func startAdapter(t *testing.T, setup, command, body string) (cmd *exec.Cmd, in io.WriteCloser, out io.Closer, program int) {
+func startAdapter(t *testing.T, setup, command, body string) (cmd *exec.Cmd, in io.WriteCloser, out io.ReadCloser, program int) {
 	t.Helper()
 	const args = `{"pull_request":1,"after":0,"timeout_ms":60000}`
+	call := `"wait_event","arguments":` + args
+	if command == "prepare" {
+		command, call = "mcp", `"prepare","arguments":{"repository":"sample","base":"`+head+`"}`
+	}
 	path, pid := script(t, body)
 	cmd = exec.Command("/bin/sh", "-c", setup+`exec "$0" "$@"`, os.Args[0], command, "--backend", path)
 	input := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"example","version":"1"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
-{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"wait_event","arguments":` + args + "}}\n"
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":` + call + "}}\n"
 	if command == "read" {
 		cmd.Args, input = append(cmd.Args, "wait_event"), args
 	}
@@ -228,4 +238,49 @@ func TestIgnoredHangup(t *testing.T) {
 	}
 	in.Close()
 	waitAdapter(t, cmd, func() {})
+}
+
+// slowPrepare records its result, then replies.
+const slowPrepare = `sleep 0.4; touch "$(dirname "$0")/record"
+echo '{"version":1,"outcome":"ok","data":{"repository":"sample","base":"` + head + `","handle":"work-1"}}'`
+
+// A write ends normally after a signal or a disconnect. Its reply still reaches
+// a client that is connected.
+func TestStopDuringWrite(t *testing.T) {
+	for _, name := range []string{"signal", "disconnect", "two signals"} {
+		cmd, in, out, program := startAdapter(t, "", "prepare", slowPrepare)
+		record := filepath.Join(filepath.Dir(cmd.Args[len(cmd.Args)-1]), "record")
+		if name == "disconnect" {
+			in.Close()
+		} else {
+			cmd.Process.Signal(syscall.SIGTERM)
+		}
+		replies := make(chan string, 1)
+		go func() {
+			raw, _ := io.ReadAll(out)
+			replies <- string(raw)
+		}()
+		reply := ""
+		if name == "two signals" {
+			waitAdapter(t, cmd, func() { cmd.Process.Signal(syscall.SIGTERM) })
+			if _, err := os.Stat(record); err == nil || syscall.Kill(program, 0) != nil {
+				t.Errorf("%s: the adapter waited for the write", name)
+			}
+			for end := time.Now().Add(5 * time.Second); syscall.Kill(program, 0) == nil && time.Now().Before(end); {
+				time.Sleep(5 * time.Millisecond)
+			}
+		} else {
+			reply = <-replies // Read everything before Wait closes the pipe.
+			waitAdapter(t, cmd, func() {})
+			if code := cmd.ProcessState.ExitCode(); code != 0 {
+				t.Errorf("%s: %v", name, cmd.ProcessState)
+			}
+		}
+		if _, err := os.Stat(record); err != nil {
+			t.Errorf("%s: the write did not end: %v", name, err)
+		}
+		if name == "signal" && !strings.Contains(reply, `"handle":"work-1"`) {
+			t.Errorf("no reply in %q", reply)
+		}
+	}
 }

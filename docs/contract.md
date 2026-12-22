@@ -203,7 +203,7 @@ This label grants no permissions. The client cannot choose it or select the
 backend. The executable uses the built-in synthetic example or the one
 [program](#backend-programs) that the operator selected. Only
 the [upgrade tests](../internal/adapter/resolver_test.go) substitute backends
-and simulate a mutation. No write operation is exposed.
+and simulate a mutation.
 
 ## Backend programs
 
@@ -218,9 +218,10 @@ The program reads one JSON object from stdin, up to the end of the stream:
 {"version":1,"session":"4d7a…","operation":"status","arguments":{"repository":"sample","pull_request":7}}
 ```
 
-- `arguments` has only the validated [arguments](#read-operations) of the operation.
-- `session` labels the connection with 64 hex digits. It is absent for the
-  command line. It identifies no user and grants nothing: the program authorizes
+- `arguments` has only the validated [arguments](#read-operations) of the
+  operation. [`prepare` and `preview`](#workspace-operations) have their own.
+- `session` labels the connection with 64 hex digits. Only a read from the
+  command line has none. It identifies no user and grants nothing: the program authorizes
   every request from its own configuration.
 - Later versions of the adapter can add fields. Ignore unknown ones.
 
@@ -241,7 +242,8 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
   model. Never put error or log text there, and treat names that come from a
   forge as untrusted.
 - A program that does not support the version or the operation does nothing and
-  answers `refused` with `backend_unavailable`. It may support only some reads.
+  answers `refused` with `backend_unavailable`. It may support only some reads
+  and no workspace operation.
 - If `after` does not fit the current head, also when the head changes during
   the wait, `wait_event` answers `refused` and never a timeout.
 
@@ -249,12 +251,13 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
 | --- | --- |
 | The program cannot start, or too many are running | `refused` with `backend_unavailable` |
 | The request is too large. The program does not start. | `invalid_request` with `arguments_too_large` |
-| The client cancels a read | `canceled` |
+| The client cancels a read or `preview` | `canceled` |
 | After the start: a crash, another exit status, the time limit, or a missing, invalid or oversized reply. Also a reply that claims `canceled`. | `uncertain` |
 
 | Limit | Value |
 | --- | --- |
-| Run time of a read | 60 seconds |
+| Run time of a read or `preview` | 60 seconds |
+| Run time of `prepare` | 5 minutes |
 | Run time of `wait_event` | `timeout_ms` plus 10 seconds |
 | Request and reply | 1 MiB each |
 | Programs at the same time | 16 for each adapter, at most 8 of them `wait_event` |
@@ -271,8 +274,26 @@ adapter itself is killed. Choose shorter time limits of your own. A helper that
 must outlive the program must leave the group and not keep its stdout.
 
 If the client disconnects, or the adapter gets SIGINT, SIGTERM or SIGHUP, the
-adapter stops running reads in this way and then exits. Their results can be
-lost. A second signal ends the adapter at once and can leave programs running.
+adapter refuses new requests and stops running reads in this way. Their results
+can be lost. It then waits for a running [write](#a-program-that-writes) and
+exits. A second signal ends the adapter at once and can leave programs running.
+
+### A program that writes
+
+`prepare` is a write. Only its time limit stops it, not a cancellation, a
+disconnect or the first signal. The adapter can therefore run up to 5 minutes
+longer than its client. A client can also kill it earlier. The write then
+continues without a time limit from the adapter, so the program needs its own.
+
+The program must:
+
+- take the principal, on whose behalf it acts, from its own configuration and
+  refuse a write if that or `session` is missing
+- record what it is about to do before the first effect, and the result before
+  it replies
+- handle requests at the same time, also from several adapters
+
+A client that cancels or loses a `prepare` must assume that it may have happened.
 
 ### Write and check a program
 
@@ -293,10 +314,11 @@ It checks the format and the refusals, but cannot tell whether an answer is true
 or a list is complete. On a failure it prints the program's reply and stderr,
 which can contain private data.
 
-## Workspace operations (contract only)
+## Workspace operations
 
-Neither the CLI nor the MCP server exposes workspace operations. Only test
-backends implement these contracts.
+With a [backend program](#backend-programs), the MCP server also offers the tools
+`prepare` and `preview`. They have no command line form. Nothing exposes
+`publish`: only a test backend implements that contract.
 
 ### Preparation
 
@@ -312,8 +334,8 @@ Use a repository alias, not a path, and the full lowercase commit ID
 that ID with the current authorized tip before reserving a new workspace.
 On success it returns `repository`, `base` and a backend-assigned `handle`.
 A handle has the same form as a [repository alias](#repositories). It is not
-proof of ownership. After a lost or uncertain reply, reconcile
-with the backend rather than repeating the request.
+proof of ownership. After a lost or uncertain reply, do not repeat the request.
+Look for the workspace with `lanes` or ask the operator.
 
 Run `go test -race ./internal/... -run TestPrepare` to exercise two sessions
 and real linked Git worktrees. Only the [test backend](../internal/adapter/prepare_test.go)
