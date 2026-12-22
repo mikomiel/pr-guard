@@ -96,7 +96,7 @@ func TestStdio(t *testing.T) {
 		}
 	}
 	for name, tc := range cases {
-		for _, extra := range []string{`"command":"example"`, `"program":"example"`, `"credentials":"example"`, `"env":{}`, `"repository":"other"`} {
+		for _, extra := range []string{`"command":"example"`, `"program":"example"`, `"credentials":"example"`, `"env":{}`, `"repo":"example"`} {
 			if tc.args != "{}" {
 				extra += ","
 			}
@@ -109,7 +109,9 @@ func TestStdio(t *testing.T) {
 			}
 		}
 		testCall(name, tc.args, tc.want)
-		testCall(name, strings.Replace(`{"repository":"example",`+tc.args[1:], ",}", "}", 1), tc.want)
+		named := strings.Replace(`{"repository":"example",`+tc.args[1:], ",}", "}", 1)
+		testCall(name, named, tc.want)
+		testCall(name, strings.Replace(named, "example", "other", 1), "") // Not visible to the caller.
 	}
 	for _, args := range []string{pr, `{"pull_request":1,"timeout_ms":1}`, `{"pull_request":1,"after":0}`,
 		`{"pull_request":1,"after":-1,"timeout_ms":1}`, `{"pull_request":1,"after":2,"timeout_ms":1}`,

@@ -19,8 +19,9 @@ report observations, not permission to publish or merge.
 | `ci_status` | `{"pull_request":1}` | `checks`: one entry with `name` (`test`), `run` and `attempt` (both 1) and `conclusion` (`success`) |
 | `wait_event` | `{"pull_request":1,"after":0,"timeout_ms":100}` | `cursor` and `event`. Except for a timeout, also `run` and `attempt`. |
 
-Every operation also accepts an optional [`repository`](#repositories). Missing,
-mistyped or extra fields are invalid. Do not send secrets or execution settings.
+Every operation also accepts an optional [`repository`](#repositories). Missing
+required fields, mistyped fields and extra fields are invalid. Do not send
+secrets or execution settings.
 
 ### Repositories
 
@@ -85,6 +86,8 @@ A backend must also follow these rules:
   unclear one to `success`.
 - `head` is a full lowercase commit ID (40 or 64 hex digits). A name is not empty
   and is valid text.
+- `run` and `attempt` start at 1 and come together. A 0 counts as missing. An
+  event other than `timeout` needs both.
 
 The adapter checks the format, the allowed values and that the result matches the
 request. If one of these checks fails, the outcome is `uncertain`, never `ok`. It
