@@ -234,17 +234,21 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
 {"version":1,"outcome":"refused","reason":"not_found","field":"pull_request"}
 ```
 
-`version` repeats the version of the request. `data` has all fields of the
-[result](#results) and `synthetic: false` for real data. A program that does not
-support the version does nothing and answers `refused` with `backend_unavailable`.
-For an unknown operation it answers `invalid_request` with `unknown_operation`.
+- `version` repeats the version of the request.
+- `data` has all fields of the [result](#results) and `synthetic: false` for real
+  data. Its text reaches the model. Never put error or log text there, and treat
+  names that come from a forge as untrusted.
+- A program that does not support the version or the operation does nothing and
+  answers `refused` with `backend_unavailable`. It may support only some reads.
+- If `after` does not fit the current head, also when the head changes during
+  the wait, `wait_event` answers `refused` and never a timeout.
 
 | What happens | Outcome |
 | --- | --- |
 | The program cannot start, or too many are running | `refused` with `backend_unavailable` |
 | The request is too large. The program does not start. | `invalid_request` with `arguments_too_large` |
 | The client cancels a read | `canceled` |
-| After the start: a crash, another exit status, the time limit, or a missing, invalid or oversized reply | `uncertain` |
+| After the start: a crash, another exit status, the time limit, or a missing, invalid or oversized reply. Also a reply that claims `canceled`. | `uncertain` |
 
 | Limit | Value |
 | --- | --- |
@@ -254,14 +258,15 @@ For an unknown operation it answers `invalid_request` with `unknown_operation`.
 | Programs at the same time | 16 for each adapter, at most 8 of them `wait_event` |
 
 The program starts in `/` with only `PATH=/usr/local/bin:/usr/bin:/bin` in its
-environment. Use a wrapper script to set anything else. Its stderr never enters
-a result.
+environment and without a terminal. To set anything else, use a wrapper script
+that ends with `exec`. Stderr never enters a result.
 
 The program runs in its own process group. To stop it, the adapter sends SIGTERM
-to the group and SIGKILL 2 seconds later. When the main process ends, the adapter
-kills what is left of the group. It cannot stop a process that left the group or
-runs as another user, and it stops nothing if the adapter itself is killed.
-Choose shorter time limits of your own.
+to the group and, 2 seconds later, SIGKILL to what is left. When the main process
+ends by itself, the adapter kills the rest of the group at once. It cannot stop a
+process that left the group or runs as another user, and it stops nothing if the
+adapter itself is killed. Choose shorter time limits of your own. A helper that
+must outlive the program must leave the group and not keep its stdout.
 
 ## Workspace operations (contract only)
 
