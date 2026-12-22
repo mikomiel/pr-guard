@@ -149,7 +149,7 @@ For `invalid_request`:
 | `unsupported_version` | The contract version is not supported. | | Send version 1 or omit the version. |
 | `unknown_operation` | No read operation has this name. | | Use a name from [Read operations](#read-operations). |
 | `malformed_arguments` | The arguments are not exactly one valid JSON object. | | Correct the JSON. |
-| `arguments_too_large` | The input is larger than 64 KiB. Command line only. | | Send a smaller input. |
+| `arguments_too_large` | The input is larger than 64 KiB on the command line, or the request is larger than 1 MiB for a [backend program](#backend-programs). | | Send a smaller input. |
 | `unknown_field` | An argument is not defined for this operation. | | Remove it. The response does not repeat its name, which could be a misplaced secret. |
 | `duplicate_field` | An argument appears more than once. | yes | Send it once. |
 | `missing_field` | A required argument is absent. | yes | Add it. |
@@ -202,6 +202,66 @@ This label grants no permissions. The client cannot choose it or select the
 backend. The executable always uses the built-in synthetic example. Only
 the [upgrade tests](../internal/adapter/resolver_test.go) substitute backends
 and simulate a mutation. No write operation is exposed.
+
+## Backend programs
+
+No command can select a backend program yet. The [runner](../internal/adapter/program.go)
+is tested, but only the built-in example answers requests.
+
+A backend program is one executable on Linux or macOS that the operator chooses.
+A client cannot choose it, or pass it arguments or environment variables. The
+adapter starts it once for each valid request and never retries.
+
+The program reads one JSON object from stdin, up to the end of the stream:
+
+```json
+{"version":1,"session":"4d7a…","operation":"status","arguments":{"repository":"sample","pull_request":7}}
+```
+
+- `arguments` has only the validated [arguments](#read-operations) of the operation.
+- `session` labels the connection with 64 hex digits. It is absent for the
+  command line. It identifies no user and grants nothing: the program authorizes
+  every request from its own configuration.
+- Later versions of the adapter can add fields. Ignore unknown ones.
+
+It writes one JSON object to stdout and exits with status 0, whatever the outcome:
+
+```json
+{"version":1,"outcome":"ok","data":{"synthetic":false,"repository":"sample","pull_request":7,"head":"0123456789abcdef0123456789abcdef01234567","conclusion":"success"}}
+```
+
+```json
+{"version":1,"outcome":"refused","reason":"not_found","field":"pull_request"}
+```
+
+`version` repeats the version of the request. `data` has all fields of the
+[result](#results) and `synthetic: false` for real data. A program that does not
+support the version does nothing and answers `refused` with `backend_unavailable`.
+For an unknown operation it answers `invalid_request` with `unknown_operation`.
+
+| What happens | Outcome |
+| --- | --- |
+| The program cannot start, or too many are running | `refused` with `backend_unavailable` |
+| The request is too large. The program does not start. | `invalid_request` with `arguments_too_large` |
+| The client cancels a read | `canceled` |
+| After the start: a crash, another exit status, the time limit, or a missing, invalid or oversized reply | `uncertain` |
+
+| Limit | Value |
+| --- | --- |
+| Run time of a read | 60 seconds |
+| Run time of `wait_event` | `timeout_ms` plus 10 seconds |
+| Request and reply | 1 MiB each |
+| Programs at the same time | 16 for each adapter, at most 8 of them `wait_event` |
+
+The program starts in `/` with only `PATH=/usr/local/bin:/usr/bin:/bin` in its
+environment. Use a wrapper script to set anything else. Its stderr never enters
+a result.
+
+The program runs in its own process group. To stop it, the adapter sends SIGTERM
+to the group and SIGKILL 2 seconds later. When the main process ends, the adapter
+kills what is left of the group. It cannot stop a process that left the group or
+runs as another user, and it stops nothing if the adapter itself is killed.
+Choose shorter time limits of your own.
 
 ## Workspace operations (contract only)
 

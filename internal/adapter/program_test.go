@@ -1,0 +1,266 @@
+package adapter
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// testProgram writes a shell script and returns its directory, "$d" in the script.
+func testProgram(t *testing.T, script string) (*Program, string) {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "program")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nd='"+dir+"'\n"+script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewProgram(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p, dir
+}
+
+func eventually(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("timed out: %s", what)
+		}
+	}
+}
+
+// ended reports whether the process in a file, written by a script, is gone.
+func ended(t *testing.T, file string) bool {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return syscall.Kill(pid, 0) == syscall.ESRCH
+}
+
+func exists(file string) bool {
+	_, err := os.Stat(file)
+	return err == nil
+}
+
+var statusRequest = contract.Request{Version: 1, Operation: contract.Status, PullRequest: 1}
+
+const statusReply = `{"version":1,"outcome":"ok","data":{"synthetic":false,"repository":"alpha","pull_request":1,"head":"` + exampleHead + `","conclusion":"failure"}}`
+
+func TestNewProgram(t *testing.T) {
+	p, dir := testProgram(t, "")
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(p.path, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	for path, want := range map[string]bool{p.path: true, link: true, dir: false, "program": false, "": false, "/dev/null": false, p.path + "x": false} {
+		if _, err := NewProgram(t.Context(), path); (err == nil) != want {
+			t.Errorf("%q: %v", path, err)
+		}
+	}
+}
+
+// Every read reaches the program as one documented request, and its reply comes
+// back over MCP.
+func TestProgramReads(t *testing.T) {
+	t.Setenv("SYNTHETIC_MARKER", "1")
+	p, dir := testProgram(t, `cat > "$d/request"; echo "$PWD $PATH ${SYNTHETIC_MARKER-unset}" > "$d/env"; cat "$d/reply"; echo synthetic-marker >&2`)
+	ctx, cs := connect(t, NewProgramServer(p))
+	var session string
+	for _, tc := range []struct{ name, args string }{
+		{"lanes", `{}`},
+		{"lanes", `{"repository":"alpha"}`},
+		{"status", `{"pull_request":1}`},
+		{"publish_requirements", `{"pull_request":1}`},
+		{"workflow_status", `{"pull_request":1}`},
+		{"ci_status", `{"repository":"alpha","pull_request":1}`},
+		{"wait_event", `{"pull_request":1,"after":0,"timeout_ms":100}`},
+	} {
+		want := contract.Read(ctx, otherBackend("alpha"), 1, contract.Operation(tc.name), []byte(tc.args))
+		reply, err := json.Marshal(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "reply"), reply, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: json.RawMessage(tc.args)})
+		if err != nil || r.IsError {
+			t.Fatalf("%s: %+v, %v", tc.name, r, err)
+		}
+		var got struct{ Session string }
+		var data [2]any
+		for i, v := range []any{r.StructuredContent, want.Data} {
+			raw, _ := json.Marshal(v)
+			if err := json.Unmarshal(raw, &data[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !reflect.DeepEqual(data[0], data[1]) {
+			t.Errorf("%s: got %v, want %v", tc.name, data[0], data[1])
+		}
+		request, err := os.ReadFile(filepath.Join(dir, "request"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if json.Unmarshal(request, &got) != nil || len(got.Session) != 64 || (session != "" && got.Session != session) {
+			t.Fatalf("%s: unexpected session in %s", tc.name, request)
+		}
+		session = got.Session
+		if want := `{"version":1,"session":"` + session + `","operation":"` + tc.name + `","arguments":` + tc.args + `}`; string(request) != want {
+			t.Errorf("got request %s, want %s", request, want)
+		}
+		if raw, err := json.Marshal(r); err != nil || strings.Contains(string(raw), session) || strings.Contains(string(raw), "synthetic-marker") {
+			t.Errorf("%s: result repeats private data: %s, %v", tc.name, raw, err)
+		}
+	}
+	if env, err := os.ReadFile(filepath.Join(dir, "env")); string(env) != "/ /usr/local/bin:/usr/bin:/bin unset\n" {
+		t.Errorf("unexpected directory or environment, %v", err)
+	}
+	// Without a connection there is no label.
+	p.Read(ctx, statusRequest)
+	if request, err := os.ReadFile(filepath.Join(dir, "request")); err != nil || strings.Contains(string(request), "session") {
+		t.Errorf("request %s, %v", request, err)
+	}
+}
+
+func TestProgramReplies(t *testing.T) {
+	read := func(p *Program, r contract.Request) contract.Response {
+		args, _ := json.Marshal(pullInput{Repository: r.Repository, PullRequest: r.PullRequest})
+		return contract.Read(t.Context(), p.Read, r.Version, r.Operation, args)
+	}
+	for name, tc := range map[string]struct{ script, want string }{
+		"ok":                {`echo '` + statusReply + `'`, "ok"},
+		"added field":       {`echo '` + strings.Replace(statusReply, `"data":{`, `"extra":1,"data":{"extra":1,`, 1) + `'`, "ok"},
+		"unread request":    {`exec <&-; echo '` + statusReply + `'`, "ok"},
+		"refused":           {`echo '{"version":1,"outcome":"refused","reason":"not_found","field":"pull_request"}'`, "refused not_found pull_request"},
+		"null data":         {`echo '{"version":1,"outcome":"refused","reason":"not_found","data":null}'`, "refused not_found"},
+		"unknown reason":    {`echo '{"version":1,"outcome":"refused","reason":"synthetic-marker"}'`, "refused"},
+		"unsupported":       {`echo '{"version":1,"outcome":"refused","reason":"backend_unavailable"}'`, "refused backend_unavailable"},
+		"refused with data": {`echo '` + strings.Replace(statusReply, `"ok"`, `"refused"`, 1) + `'`, "uncertain"},
+		"other version":     {`echo '` + strings.Replace(statusReply, `"version":1`, `"version":2`, 1) + `'`, "uncertain"},
+		"missing field":     {`echo '` + strings.Replace(statusReply, `"synthetic":false,`, ``, 1) + `'`, "uncertain"},
+		"other request":     {`echo '` + strings.Replace(statusReply, `"pull_request":1`, `"pull_request":2`, 1) + `'`, "uncertain"},
+		"no reply":          {``, "uncertain"},
+		"broken reply":      {`echo '{'`, "uncertain"},
+		"two replies":       {`echo '` + statusReply + statusReply + `'`, "uncertain"},
+		"oversized reply":   {`echo '` + statusReply + `'; head -c 1048576 /dev/zero | tr '\0' ' '`, "uncertain"},
+		"failure exit":      {`echo '` + statusReply + `'; exit 1`, "uncertain"},
+		"crash":             {`echo '` + statusReply + `'; kill -9 $$`, "uncertain"},
+	} {
+		p, _ := testProgram(t, tc.script)
+		r := read(p, statusRequest)
+		if got := strings.TrimSpace(string(r.Outcome) + " " + string(r.Reason) + " " + r.Field); got != tc.want {
+			t.Errorf("%s: got %q, want %q", name, got, tc.want)
+		}
+	}
+
+	p, dir := testProgram(t, `touch "$d/started"`)
+	if r := p.run(t.Context(), programRequest{Arguments: strings.Repeat("a", maxMessage)}); r.Outcome != contract.Invalid || r.Reason != contract.ArgumentsTooLarge || exists(filepath.Join(dir, "started")) {
+		t.Errorf("oversized request: %+v", r)
+	}
+	if err := os.Chmod(p.path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := read(p, statusRequest); r.Outcome != contract.Refused || r.Reason != contract.BackendUnavailable {
+		t.Errorf("no permission to execute: %+v", r)
+	}
+}
+
+func TestProgramStderr(t *testing.T) {
+	p, _ := testProgram(t, `head -c 200000 /dev/zero >&2; echo '`+statusReply+`'`)
+	var diag strings.Builder
+	p.Stderr = &diag
+	if r := p.Read(t.Context(), statusRequest); r.Outcome != contract.OK || diag.Len() != maxStderr {
+		t.Errorf("%+v, %d bytes", r, diag.Len())
+	}
+}
+
+// Nothing of the group survives, and nothing is waited for longer than needed.
+func TestProgramStops(t *testing.T) {
+	const child = `(trap '' TERM; exec sleep 60) & echo $! > "$d/new"; mv "$d/new" "$d/child"; `
+	for name, tc := range map[string]struct {
+		script string
+		limit  time.Duration
+		stop   bool
+		want   contract.Outcome
+	}{
+		"leftover child": {child + `echo '` + statusReply + `'`, time.Minute, false, contract.OK},
+		"time limit":     {child + `wait`, 300 * time.Millisecond, false, contract.Uncertain},
+		"canceled":       {child + `wait`, time.Minute, true, contract.Canceled},
+		"ignored signal": {`trap '' TERM; ` + child + `wait`, time.Minute, true, contract.Canceled},
+	} {
+		p, dir := testProgram(t, tc.script)
+		file := filepath.Join(dir, "child")
+		ctx, cancel := context.WithTimeout(t.Context(), tc.limit)
+		defer cancel()
+		if tc.stop {
+			go func() {
+				for !exists(file) {
+					time.Sleep(time.Millisecond)
+				}
+				cancel()
+			}()
+		}
+		start := time.Now()
+		r := p.run(ctx, programRequest{Version: 1, Operation: contract.Status, Arguments: pullInput{PullRequest: 1}})
+		if took := time.Since(start); r.Outcome != tc.want || took > stopGrace+3*time.Second || (name == "leftover child" && took > stopGrace) {
+			t.Errorf("%s: %+v after %v", name, r, took)
+		}
+		eventually(t, name+": child still runs", func() bool { return ended(t, file) })
+	}
+}
+
+func TestProgramLimits(t *testing.T) {
+	p, dir := testProgram(t, `case "$(cat)" in *wait_event*) touch "$d/$$"; exec sleep 60;; esac; echo '`+statusReply+`'`)
+	stop, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	p.stop = stop
+	wait := contract.Request{Version: 1, Operation: contract.WaitEvent, PullRequest: 1, TimeoutMS: 60000}
+	done := make(chan contract.Outcome, maxWaits)
+	for range maxWaits {
+		go func() { done <- p.Read(context.Background(), wait).Outcome }()
+	}
+	eventually(t, "waits did not start", func() bool { return len(p.waits) == maxWaits && len(p.slots) == maxWaits })
+	if r := p.Read(t.Context(), wait); r.Outcome != contract.Refused || r.Reason != contract.BackendUnavailable {
+		t.Errorf("too many waits: %+v", r)
+	}
+	if r := p.Read(t.Context(), statusRequest); r.Outcome != contract.OK {
+		t.Errorf("waits block a read: %+v", r)
+	}
+	for range maxPrograms - maxWaits {
+		p.slots <- struct{}{}
+	}
+	if r := p.Read(t.Context(), statusRequest); r.Outcome != contract.Refused || r.Reason != contract.BackendUnavailable {
+		t.Errorf("too many programs: %+v", r)
+	}
+	for range maxPrograms - maxWaits {
+		<-p.slots
+	}
+	eventually(t, "waits did not run", func() bool { files, _ := os.ReadDir(dir); return len(files) == maxWaits+1 })
+	cancel() // The adapter was told to stop.
+	for range maxWaits {
+		if got := <-done; got != contract.Canceled {
+			t.Errorf("stopped wait: %s", got)
+		}
+	}
+	if len(p.waits) != 0 || len(p.slots) != 0 {
+		t.Error("a finished program keeps its slot")
+	}
+}

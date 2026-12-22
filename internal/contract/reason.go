@@ -8,7 +8,7 @@ const (
 	UnsupportedVersion Reason = "unsupported_version"
 	UnknownOperation   Reason = "unknown_operation"
 	MalformedArguments Reason = "malformed_arguments"
-	// ArgumentsTooLarge is an input limit of the command line only.
+	// ArgumentsTooLarge is a limit of the command line and of backend programs.
 	ArgumentsTooLarge Reason = "arguments_too_large"
 	UnknownField      Reason = "unknown_field"
 	DuplicateField    Reason = "duplicate_field"
