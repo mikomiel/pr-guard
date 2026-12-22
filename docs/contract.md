@@ -70,7 +70,9 @@ add fields. Four fields have a set of values that can also grow:
 Never treat an unknown value as a success, or an unknown `holder` as your own
 connection.
 
-- **`lanes`:** a `handle` identifies one workspace and appears only once in a
+- **`lanes`:** it lists all workspaces of the caller's
+  [principal](#holder-and-lease), including unfinished preparations, and no
+  others. A `handle` identifies one workspace and appears only once in a
   result, also across repositories. Each entry also has `repository`, `base` (the
   commit that the workspace started from), `created_at` (UTC, in the form
   `2026-01-01T00:00:00Z`), `holder` and `unresolved` (an earlier write has no
@@ -246,9 +248,15 @@ write to the workspace now. The backend knows it by the
 principal or a label, and a handle proves nothing.
 
 `prepare` makes its connection the holder. The holder has a lease, 30 minutes by
-default. Each of its accepted requests that names the handle renews the lease.
-When the lease has ended, the holder can still write, but another connection can
-claim.
+default. When the lease has ended, the holder can still write, but another
+connection can claim.
+
+Each accepted request of the holder that names the handle renews the lease, also
+after it has ended. The new end is the time when the request completes plus the
+length of the lease. A request is accepted if it passed all checks, also when its
+outcome is `uncertain`. A refused request does not renew. A backend cuts a
+remaining time above the length of the lease to that length, so a clock change
+cannot extend a lease.
 
 [Claim](../internal/contract/claim.go) version 1 takes only `{"handle":"work-1"}`
 and makes the calling connection the holder. It changes no files, commits or
@@ -265,9 +273,18 @@ After a lost or uncertain reply, the same connection can repeat the claim. It
 gets the same `taken_over`.
 
 When a connection has ended and its writes have finished, the adapter sends
-`release` once. It has no arguments and returns no data. The backend ends the
-leases that this label still holds, except where a write is running. A client
-cannot send it. If it is lost, the leases end by themselves.
+`release` once. It has no arguments and returns no data. The backend removes this
+label as the holder of every workspace, except where a write is running. `holder`
+is then `none`, and later writes with this label get `not_holder`. A later claim
+by another connection still reports `taken_over`. A client cannot send `release`.
+If it is lost, the leases end by themselves.
+
+The backend's records of principals, holders, leases and writes outlive its
+process. It holds one lock per workspace for a whole write, until the processes
+that the write started have also ended. `prepare` and `publish` record the
+intended write before its first effect, and its end only when every effect is
+confirmed. Without that end, and with no write running, the workspace is
+`unresolved`.
 
 ### Preparation
 
@@ -283,8 +300,9 @@ Use a repository alias, not a path, and the full lowercase commit ID
 that ID with the current authorized tip before reserving a new workspace.
 On success it returns `repository`, `base` and a backend-assigned `handle`.
 A handle has the same form as a [repository alias](#repositories). It is not
-proof of ownership. After a lost or uncertain reply, look for the workspace in
-`lanes` by its `base` and `created_at` rather than repeating the request.
+proof of ownership and must not reveal other workspaces. After a lost or
+uncertain reply, look for the workspace in `lanes` by its `base` and
+`created_at` rather than repeating the request.
 
 Run `go test -race ./internal/... -run TestPrepare` to exercise two sessions
 and real linked Git worktrees. Only the [test backend](../internal/adapter/prepare_test.go)
