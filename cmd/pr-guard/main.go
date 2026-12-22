@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 
 	"github.com/mikomiel/pr-guard/internal/adapter"
@@ -32,15 +33,30 @@ func main() {
 }
 
 func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer, backend contract.Backend) int {
+	if wantsHelp(args) {
+		if _, err := io.WriteString(out, usage); err != nil {
+			fmt.Fprintln(stderr, "pr-guard: output failed")
+			return 4
+		}
+		return 0
+	}
 	var result any
+	var problem string
 	res := contract.Response{Outcome: contract.Invalid}
 	switch {
 	case len(args) == 1 && args[0] == "version":
 		result = map[string]any{"name": "pr-guard", "version": "dev", "contract_version": contract.Version}
 		res.Outcome = contract.OK
 	case len(args) == 1 && args[0] == "doctor":
-		res = contract.Read(ctx, backend, 1, contract.Status, []byte(`{"pull_request":1}`))
-		result = res
+		d := doctor(ctx, adapter.NewServer(), backend)
+		res, result = d.Response, d
+	case len(args) == 1 && args[0] == "tools":
+		c, err := inspect(ctx, adapter.NewServer())
+		res.Outcome = inspectOutcome(ctx, err)
+		result = map[string]contract.Outcome{"outcome": res.Outcome}
+		if err == nil {
+			result = map[string]any{"contract_version": contract.Version, "tools": c.tools}
+		}
 	case len(args) >= 2 && args[0] == "read":
 		version := 1
 		if args[1] == "--version" {
@@ -55,8 +71,17 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 		} else if len(args) != 2 {
 			break
 		}
-		res = readCLI(ctx, in, backend, version, contract.Operation(args[len(args)-1]))
+		op := contract.Operation(args[len(args)-1])
+		if !knownRead(op) {
+			problem = "unknown operation" + helpHint
+		}
+		res = readCLI(ctx, in, backend, version, op)
 		result = res
+	case len(args) == 0:
+		problem = "missing command" + helpHint
+	case !slices.Contains([]string{"help", "--help", "-h", "version", "doctor", "tools", "read", "mcp"}, args[0]):
+		// Do not echo the argument. It can hold a mistyped secret.
+		problem = "unknown command" + helpHint
 	}
 	if result == nil {
 		// A malformed command has no parsed request version to report.
@@ -69,7 +94,10 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 	if res.Outcome == contract.OK {
 		return 0
 	}
-	fmt.Fprintln(stderr, "pr-guard:", res.Outcome)
+	if problem == "" {
+		problem = string(res.Outcome)
+	}
+	fmt.Fprintln(stderr, "pr-guard:", problem)
 	switch res.Outcome {
 	case contract.Invalid:
 		return 2
@@ -84,7 +112,7 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 
 func readCLI(ctx context.Context, in io.Reader, backend contract.Backend, version int, op contract.Operation) contract.Response {
 	res := contract.Response{Version: version, Outcome: contract.Invalid}
-	if version != contract.Version {
+	if version != contract.Version || !knownRead(op) {
 		return res
 	}
 	// The one-shot command must also respond to Ctrl+C while stdin is open.
