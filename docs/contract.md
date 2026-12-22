@@ -93,8 +93,8 @@ A backend must also follow these rules:
 - It maps every other conclusion of its forge, such as neutral, timed out, stale
   or waiting for approval, to one of the values above. It must never map an
   unclear one to `success`.
-- `head` is a full lowercase commit ID (40 or 64 hex digits). A name is not empty
-  and is valid text.
+- `head` is a full lowercase commit ID (40 or 64 hex digits). A name is not empty,
+  is valid text and does not contain the replacement character U+FFFD.
 - `run` and `attempt` start at 1 and come together. A 0 counts as missing. An
   event other than `timeout` needs both.
 
