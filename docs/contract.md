@@ -226,7 +226,7 @@ proof of ownership. After a lost or uncertain reply, reconcile
 with the backend rather than repeating the request.
 
 Run `go test -race ./internal/... -run TestPrepare` to exercise two sessions
-and real linked Git worktrees. Only the [test backend](../internal/adapter/prepare_test.go)
+and real linked Git worktrees. Only the [test backend](../internal/sandbox/sandbox.go)
 creates them, under an exclusively controlled temporary directory. It models
 substitution between calls, not a hostile process racing filesystem access.
 
@@ -258,7 +258,7 @@ full commit IDs `base` and `expected_tip`, the preview `snapshot` and an exact
 list of intended `paths` (both names for a rename). The backend owns the
 branch, destination and check evidence.
 
-Run `go test -race ./internal/... -run TestPublish`. The [test backend](../internal/adapter/publish_test.go)
+Run `go test -race ./internal/... -run TestPublish`. The [test backend](../internal/sandbox/publish.go)
 owns a temporary worktree and a local bare remote. It accepts one fully staged
 change from a detached HEAD onto a branch already at the prepared base. It
 rechecks ownership, revisions, scope, snapshot and simulated checks before writing.
