@@ -43,3 +43,33 @@ func TestDocumentedRead(t *testing.T) {
 		t.Fatalf("CLI: %+v, %v, want %+v", got, err, want)
 	}
 }
+
+func TestToolListing(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "example", Version: "1"}, nil)
+	cs, err := client.Connect(ctx, &mcp.CommandTransport{Command: exec.CommandContext(ctx, os.Args[0], "mcp")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	list, err := cs.ListTools(ctx, nil)
+	if err != nil || len(list.Tools) != len(cases) {
+		t.Fatalf("MCP: %+v, %v", list, err)
+	}
+	raw, err := json.Marshal(map[string]any{"contract_version": 1, "tools": list.Tools})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := runCLI(ctx, []string{"tools"}, nil, &stdout, &stderr, nil); code != 0 || stderr.Len() != 0 {
+		t.Fatalf("CLI: exit %d, stderr %q", code, stderr.String())
+	}
+	var got, want any
+	if err := json.Unmarshal(raw, &want); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("CLI: %s, %v, want %s", stdout.String(), err, raw)
+	}
+}
