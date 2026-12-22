@@ -14,6 +14,7 @@ const (
 	repository  = "sample"
 	pullRequest = 7
 	head        = "89abcdef0123456789abcdef0123456789abcdef"
+	base        = "76543210fedcba9876543210fedcba9876543210"
 	lastCursor  = 3
 )
 
@@ -67,8 +68,10 @@ func answer(r request) reply {
 	switch r.Operation {
 	case "lanes":
 		data = object{"synthetic": true, "repositories": []string{repository}, "lanes": []object{
-			{"handle": "sample-1", "repository": repository, "pull_request": pullRequest, "head": head},
-			{"handle": "sample-2", "repository": repository},
+			{"handle": "sample-1", "repository": repository, "base": base, "created_at": "2026-01-01T00:00:00Z",
+				"holder": "none", "unresolved": false, "pull_request": pullRequest, "head": head},
+			{"handle": "sample-2", "repository": repository, "base": base, "created_at": "2026-01-02T00:00:00Z",
+				"holder": "none", "unresolved": false},
 		}}
 	case "status":
 		data["conclusion"] = "failure"

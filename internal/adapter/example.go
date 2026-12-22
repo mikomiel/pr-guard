@@ -13,6 +13,7 @@ import (
 const (
 	exampleRepo = "example"
 	exampleHead = "0123456789abcdef0123456789abcdef01234567"
+	exampleBase = "89abcdef0123456789abcdef0123456789abcdef"
 	examplePR   = 1
 	exampleRun  = 1
 	checkName   = "test"
@@ -67,7 +68,10 @@ func lanes(ctx context.Context, in lanesInput) (contract.LaneList, error) {
 	if in.Repository != "" && in.Repository != exampleRepo {
 		return contract.LaneList{}, notFound("repository")
 	}
-	return contract.LaneList{Synthetic: true, Repositories: []string{exampleRepo}, Lanes: []contract.Lane{{Handle: "example", Repository: exampleRepo, PullRequest: examplePR, Head: exampleHead}}}, ctx.Err()
+	return contract.LaneList{Synthetic: true, Repositories: []string{exampleRepo}, Lanes: []contract.Lane{{
+		Handle: "example", Repository: exampleRepo, Base: exampleBase, CreatedAt: "2026-01-01T00:00:00Z", Holder: contract.HolderNone,
+		PullRequest: examplePR, Head: exampleHead,
+	}}}, ctx.Err()
 }
 
 func requirements(ctx context.Context, in pullInput) (contract.RequiredChecks, error) {
