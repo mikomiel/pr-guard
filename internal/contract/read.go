@@ -1,6 +1,10 @@
 package contract
 
-import "slices"
+import (
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
 
 // Revision identifies the repository, pull request and commit that a read
 // describes. Synthetic marks example data that no real forge produced.
@@ -37,11 +41,12 @@ var (
 // CheckSummary has one conclusion for all checks together.
 type CheckSummary struct {
 	Revision
-	Conclusion string `json:"conclusion" jsonschema:"pending, success, failure, canceled or skipped. Do not treat any other value as a success."`
+	Conclusion string `json:"conclusion" jsonschema:"pending, success, failure, canceled or skipped. Only success means passed. A later version can add values."`
 }
 
-// Lane is a workspace. It has a pull request and the head of that pull request,
-// or neither.
+// Lane is a workspace. Its handle is unique in one reply, also across
+// repositories. It has a pull request and the head of that pull request, or
+// neither.
 type Lane struct {
 	Handle      string `json:"handle"`
 	Repository  string `json:"repository"`
@@ -57,9 +62,14 @@ type LaneList struct {
 	Lanes        []Lane   `json:"lanes"`
 }
 
+// RequiredCheck is an object so that a later version can add fields.
+type RequiredCheck struct {
+	Name string `json:"name"`
+}
+
 type RequiredChecks struct {
 	Revision
-	Checks []string `json:"required_checks"`
+	Checks []RequiredCheck `json:"required_checks"`
 }
 
 type PullState struct {
@@ -72,13 +82,13 @@ type PullState struct {
 type Check struct {
 	Name       string `json:"name"`
 	RunID      int64  `json:"run,omitempty" jsonschema:"Absent if the check has no run."`
-	Attempt    int    `json:"attempt,omitempty" jsonschema:"Absent if the check has no run."`
-	Conclusion string `json:"conclusion" jsonschema:"pending, success, failure, canceled or skipped. Do not treat any other value as a success."`
+	Attempt    int64  `json:"attempt,omitempty" jsonschema:"Absent if the check has no run."`
+	Conclusion string `json:"conclusion" jsonschema:"pending, success, failure, canceled or skipped. Only success means passed. A later version can add values."`
 }
 
 type CheckList struct {
 	Revision
-	Checks []Check `json:"checks"`
+	Checks []Check `json:"checks" jsonschema:"Only the current result of each check. Superseded attempts and statuses are left out. Entries with the same name are different checks."`
 }
 
 // Event has a cursor above the requested one and the run and attempt that it is
@@ -90,9 +100,9 @@ type CheckList struct {
 type Event struct {
 	Revision
 	RunID   int64  `json:"run,omitempty" jsonschema:"Absent for a timeout."`
-	Attempt int    `json:"attempt,omitempty" jsonschema:"Absent for a timeout."`
+	Attempt int64  `json:"attempt,omitempty" jsonschema:"Absent for a timeout."`
 	Cursor  int64  `json:"cursor"`
-	Event   string `json:"event" jsonschema:"ci_completed or timeout. A later version can add values."`
+	Event   string `json:"event" jsonschema:"ci_completed: one run attempt ended, with any conclusion. Other checks can still be pending. Read ci_status for results. timeout: no later event. A later version can add values."`
 }
 
 func (CheckSummary) Operation() Operation   { return Status }
@@ -103,8 +113,14 @@ func (CheckList) Operation() Operation      { return CIStatus }
 func (Event) Operation() Operation          { return WaitEvent }
 
 // isRun reports whether a result names one attempt of a run.
-func isRun(id int64, attempt int) bool {
-	return id >= 1 && id <= maxInteger && attempt >= 1
+func isRun(id, attempt int64) bool {
+	return id >= 1 && id <= maxInteger && attempt >= 1 && attempt <= maxInteger
+}
+
+// isName reports whether a client can show and compare the name of a check.
+// Invalid UTF-8 also counts as the replacement rune.
+func isName(name string) bool {
+	return name != "" && !strings.ContainsRune(name, utf8.RuneError)
 }
 
 // matches reports whether data is the public type for this read, describes what
@@ -117,14 +133,19 @@ func (r Request) matches(data Payload) bool {
 	valid := true
 	switch d := data.(type) {
 	case LaneList:
+		handles := map[string]bool{}
 		return r.Operation == Lanes && d.Repositories != nil && d.Lanes != nil &&
 			(r.Repository == "" || slices.Contains(d.Repositories, r.Repository)) &&
 			!slices.ContainsFunc(d.Repositories, func(name string) bool { return !named(name) }) &&
-			!slices.ContainsFunc(d.Lanes, func(l Lane) bool { return !l.valid(d.Repositories) })
+			!slices.ContainsFunc(d.Lanes, func(l Lane) bool {
+				repeated := handles[l.Handle]
+				handles[l.Handle] = true
+				return repeated || !l.valid(d.Repositories)
+			})
 	case CheckSummary:
 		rev, valid = d.Revision, slices.Contains(conclusions, d.Conclusion)
 	case RequiredChecks:
-		rev, valid = d.Revision, d.Checks != nil
+		rev, valid = d.Revision, d.Checks != nil && !slices.ContainsFunc(d.Checks, func(c RequiredCheck) bool { return !isName(c.Name) })
 	case PullState:
 		rev, valid = d.Revision, slices.Contains(states, d.State)
 	case CheckList:
@@ -145,7 +166,7 @@ func (l Lane) valid(repositories []string) bool {
 
 func (c Check) valid() bool {
 	none := c.RunID == 0 && c.Attempt == 0
-	return slices.Contains(conclusions, c.Conclusion) && (none || isRun(c.RunID, c.Attempt))
+	return isName(c.Name) && slices.Contains(conclusions, c.Conclusion) && (none || isRun(c.RunID, c.Attempt))
 }
 
 func (e Event) follows(after int64) bool {

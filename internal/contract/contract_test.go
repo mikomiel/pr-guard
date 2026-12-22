@@ -153,7 +153,7 @@ func TestReadMatchesRequest(t *testing.T) {
 		{WaitEvent, wait, timeout(9), Uncertain},
 		{WaitEvent, wait, event(1<<53, EventCompleted), Uncertain},
 	}
-	for _, data := range []Payload{summary, RequiredChecks{Revision: rev, Checks: []string{}},
+	for _, data := range []Payload{summary, RequiredChecks{Revision: rev, Checks: []RequiredCheck{}},
 		PullState{Revision: rev, State: StateOpen}, CheckList{Revision: rev, Checks: []Check{}}, event(9, EventCompleted)} {
 		for number, forNumber := range map[string]Outcome{"2": OK, "3": Uncertain} {
 			for name, want := range map[string]Outcome{"sample": forNumber, "other": Uncertain} {
@@ -179,27 +179,39 @@ func TestReadMatchesRequest(t *testing.T) {
 func TestReadValues(t *testing.T) {
 	id := strings.Repeat("a", 40)
 	rev := Revision{Repository: "sample", PullRequest: 2, Head: id}
-	check := func(run int64, attempt int, conclusion string) CheckList {
+	check := func(run, attempt int64, conclusion string) CheckList {
 		return CheckList{rev, []Check{{"unit", 1, 1, ConclusionSuccess}, {"lint", run, attempt, conclusion}}}
 	}
 	lane := func(handle string, number int64, head string) LaneList {
 		return LaneList{Repositories: []string{"sample"}, Lanes: []Lane{{"work-1", "sample", 0, ""}, {handle, "sample", number, head}}}
 	}
-	valid := []Payload{check(1<<53-1, 1, ConclusionFailure), check(0, 0, ConclusionPending), check(1, 9, ConclusionCanceled), check(1, 1, ConclusionSkipped),
-		lane("work-2", 1<<53-1, id), lane("work-2", 1, strings.Repeat("b", 64)), Event{rev, 1<<53 - 1, 1, 9, EventCompleted},
-		PullState{rev, StateOpen, true}, PullState{rev, StateClosed, false}, PullState{rev, StateMerged, false}}
-	for _, conclusion := range []string{ConclusionPending, ConclusionSuccess, ConclusionFailure, ConclusionCanceled, ConclusionSkipped} {
+	required := func(names ...string) RequiredChecks {
+		list := RequiredChecks{Revision: rev}
+		for _, name := range names {
+			list.Checks = append(list.Checks, RequiredCheck{name})
+		}
+		return list
+	}
+	// Clients compare these values, so the test spells them out.
+	valid := []Payload{check(1<<53-1, 1<<53-1, "failure"), check(0, 0, "pending"), check(1, 9, "canceled"), check(1, 1, "skipped"),
+		lane("work-2", 1<<53-1, id), lane("work-2", 1, strings.Repeat("b", 64)), Event{rev, 1<<53 - 1, 1<<53 - 1, 9, "ci_completed"},
+		Event{Revision: rev, Cursor: 5, Event: "timeout"}, PullState{rev, "open", true}, PullState{rev, "closed", false}, PullState{rev, "merged", false},
+		required("unit", "unit", "zażółć / linux"), CheckList{rev, []Check{{"unit", 1, 1, "success"}, {"unit", 2, 1, "failure"}}}}
+	for _, conclusion := range []string{"pending", "success", "failure", "canceled", "skipped"} {
 		valid = append(valid, CheckSummary{rev, conclusion})
 	}
 	invalid := []Payload{CheckSummary{rev, ""}, CheckSummary{rev, "passed"}, PullState{rev, "draft", false}, PullState{rev, "", false},
 		CheckList{Revision: rev}, check(1, 0, ConclusionSuccess), check(0, 1, ConclusionSuccess), check(-1, 1, ConclusionSuccess),
-		check(1, -1, ConclusionSuccess), check(1<<53, 1, ConclusionSuccess), check(1, 1, ""), check(1, 1, "passed"),
-		lane("../work", 1, id), lane("", 0, ""), lane("work-2", 1, ""), lane("work-2", 0, id), lane("work-2", -1, id),
+		check(1, -1, ConclusionSuccess), check(1<<53, 1, ConclusionSuccess), check(1, 1<<53, ConclusionSuccess), check(1, 1, ""), check(1, 1, "passed"),
+		lane("../work", 1, id), lane("", 0, ""), lane("work-1", 0, ""), lane("work-2", 1, ""), lane("work-2", 0, id), lane("work-2", -1, id),
 		lane("work-2", 1<<53, id), lane("work-2", 1, "main"), Event{rev, 1, 1, 9, "ci_started"}, Event{rev, 1, 1, 9, ""},
 		Event{rev, 1 << 53, 1, 9, EventCompleted}, Event{rev, -1, 1, 9, EventCompleted}, Event{rev, 1, -1, 9, EventCompleted}}
+	for _, name := range []string{"", "\ufffd", "unit\xff"} {
+		invalid = append(invalid, required("unit", name), CheckList{rev, []Check{{name, 1, 1, ConclusionSuccess}}})
+	}
 	for _, head := range []string{"", "main", id[1:], strings.Repeat("A", 40)} {
 		short := Revision{Repository: "sample", PullRequest: 2, Head: head}
-		invalid = append(invalid, CheckSummary{short, ConclusionSuccess}, PullState{short, StateOpen, false}, RequiredChecks{short, []string{}},
+		invalid = append(invalid, CheckSummary{short, ConclusionSuccess}, PullState{short, StateOpen, false}, RequiredChecks{short, []RequiredCheck{}},
 			CheckList{short, []Check{}}, Event{short, 1, 1, 9, EventCompleted}, Event{Revision: short, Cursor: 5, Event: EventTimeout})
 	}
 	for i, data := range append(valid, invalid...) {

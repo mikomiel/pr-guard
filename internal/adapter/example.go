@@ -72,7 +72,7 @@ func lanes(ctx context.Context, in lanesInput) (contract.LaneList, error) {
 
 func requirements(ctx context.Context, in pullInput) (contract.RequiredChecks, error) {
 	rev, err := in.resolve(ctx)
-	return contract.RequiredChecks{Revision: rev, Checks: []string{checkName}}, err
+	return contract.RequiredChecks{Revision: rev, Checks: []contract.RequiredCheck{{Name: checkName}}}, err
 }
 
 func workflow(ctx context.Context, in pullInput) (contract.PullState, error) {
@@ -87,7 +87,7 @@ func ci(ctx context.Context, in pullInput) (contract.CheckList, error) {
 
 type waitInput struct {
 	pullInput
-	After     int64 `json:"after" jsonschema:"Last cursor received for this repository and pull request, or 0 to start."`
+	After     int64 `json:"after" jsonschema:"Last cursor received for this repository, pull request and head, or 0 to start. Start from 0 again when head changes."`
 	TimeoutMS int   `json:"timeout_ms" jsonschema:"Maximum wait in milliseconds (1 to 600000). A backend can allow less."`
 }
 

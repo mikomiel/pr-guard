@@ -51,7 +51,7 @@ func otherBackend(repositories ...string) contract.Backend {
 			for _, name := range repositories {
 				if r.Repository == "" || r.Repository == name {
 					list.Repositories = append(list.Repositories, name)
-					list.Lanes = append(list.Lanes, contract.Lane{Handle: "other", Repository: name})
+					list.Lanes = append(list.Lanes, contract.Lane{Handle: "work-" + name, Repository: name})
 				}
 			}
 			res.Data = list
@@ -67,7 +67,7 @@ func otherBackend(repositories ...string) contract.Backend {
 		rev := contract.Revision{Repository: r.Repository, PullRequest: r.PullRequest, Head: otherHead}
 		res.Data = map[contract.Operation]contract.Payload{
 			contract.Status:              contract.CheckSummary{Revision: rev, Conclusion: "failure"},
-			contract.PublishRequirements: contract.RequiredChecks{Revision: rev, Checks: []string{"lint"}},
+			contract.PublishRequirements: contract.RequiredChecks{Revision: rev, Checks: []contract.RequiredCheck{{Name: "lint"}}},
 			contract.WorkflowStatus:      contract.PullState{Revision: rev, State: "closed", Draft: true},
 			contract.CIStatus:            contract.CheckList{Revision: rev, Checks: []contract.Check{{Name: "lint", RunID: 7, Attempt: 2, Conclusion: "failure"}, {Name: "legacy", Conclusion: "pending"}}},
 			contract.WaitEvent:           contract.Event{Revision: rev, RunID: 7, Attempt: 2, Cursor: r.After + 1, Event: "ci_completed"},
@@ -95,8 +95,8 @@ func TestRepositoriesAndLimits(t *testing.T) {
 		{two, "status", `{"pull_request":1}`, "invalid_request: missing_field (repository)"},
 		{two, "status", `{"pull_request":1,"repository":"beta"}`, `"repository":"beta"`},
 		{two, "status", `{"pull_request":1,"repository":"gamma"}`, "refused: not_found (repository)"},
-		{two, "lanes", `{"repository":"beta"}`, `{"lanes":[{"handle":"other","repository":"beta"}],"repositories":["beta"],"synthetic":false}`},
-		{two, "lanes", `{}`, `"repository":"alpha"},{"handle":"other","repository":"beta"}],"repositories":["alpha","beta"]`},
+		{two, "lanes", `{"repository":"beta"}`, `{"lanes":[{"handle":"work-beta","repository":"beta"}],"repositories":["beta"],"synthetic":false}`},
+		{two, "lanes", `{}`, `"repository":"alpha"},{"handle":"work-beta","repository":"beta"}],"repositories":["alpha","beta"]`},
 		{one, "ci_status", `{"pull_request":1}`, `{"checks":[{"attempt":2,"conclusion":"failure","name":"lint","run":7},{"conclusion":"pending","name":"legacy"}],`},
 		{one, "wait_event", `{"pull_request":1,"after":9007199254740990,"timeout_ms":600000}`, `"cursor":9007199254740991,`},
 	} {
