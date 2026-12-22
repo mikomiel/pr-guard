@@ -124,13 +124,19 @@ func (p *Program) run(ctx context.Context, req programRequest) contract.Response
 	cmd := exec.CommandContext(ctx, p.path)
 	// The adapter's own environment and directory come from the client.
 	cmd.Env, cmd.Dir = []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, "/"
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// Without a terminal, a tool that wants to ask for a password fails instead of
+	// waiting. The new session also has a new group with the ID of the process.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	// The kernel does not reuse a process ID while a group has that ID. Once the
 	// group is empty, a wrong target would need a new group leader with the same
 	// ID right after the exit. IDs are given out in order, so the whole range
 	// would have to pass in that moment.
 	signal := func(s syscall.Signal) error { return syscall.Kill(-cmd.Process.Pid, s) }
-	cmd.Cancel = func() error { return signal(syscall.SIGTERM) }
+	var deadline time.Time // Of a stop that the adapter requested.
+	cmd.Cancel = func() error {
+		deadline = time.Now().Add(stopGrace)
+		return signal(syscall.SIGTERM)
+	}
 	cmd.WaitDelay = stopGrace
 
 	// Wait must end with the main process. It would also wait for a leftover
@@ -161,6 +167,11 @@ func (p *Program) run(ctx context.Context, req programRequest) contract.Response
 			stdin.Close()
 		}()
 		err = cmd.Wait()
+		// After a requested stop, the rest of the group gets the same time as the
+		// main process, which can be a wrapper that ends at once.
+		for time.Now().Before(deadline) && signal(0) == nil {
+			time.Sleep(10 * time.Millisecond)
+		}
 		signal(syscall.SIGKILL)
 	}
 	reply, whole := stdout.finish()
@@ -221,7 +232,8 @@ func decodeReply(req programRequest, raw []byte) contract.Response {
 		contract.Response
 		Data *json.RawMessage `json:"data"`
 	}
-	if json.Unmarshal(raw, &reply) != nil {
+	// Only the adapter knows whether the client canceled.
+	if json.Unmarshal(raw, &reply) != nil || reply.Outcome == contract.Canceled {
 		return uncertain
 	}
 	res := reply.Response

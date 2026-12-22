@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -153,6 +154,7 @@ func TestProgramReplies(t *testing.T) {
 		"null data":         {`echo '{"version":1,"outcome":"refused","reason":"not_found","data":null}'`, "refused not_found"},
 		"unknown reason":    {`echo '{"version":1,"outcome":"refused","reason":"synthetic-marker"}'`, "refused"},
 		"unsupported":       {`echo '{"version":1,"outcome":"refused","reason":"backend_unavailable"}'`, "refused backend_unavailable"},
+		"claims a cancel":   {`echo '{"version":1,"outcome":"canceled"}'`, "uncertain"},
 		"refused with data": {`echo '` + strings.Replace(statusReply, `"ok"`, `"refused"`, 1) + `'`, "uncertain"},
 		"other version":     {`echo '` + strings.Replace(statusReply, `"version":1`, `"version":2`, 1) + `'`, "uncertain"},
 		"missing field":     {`echo '` + strings.Replace(statusReply, `"synthetic":false,`, ``, 1) + `'`, "uncertain"},
@@ -205,6 +207,8 @@ func TestProgramStops(t *testing.T) {
 		"time limit":     {child + `wait`, 300 * time.Millisecond, false, contract.Uncertain},
 		"canceled":       {child + `wait`, time.Minute, true, contract.Canceled},
 		"ignored signal": {`trap '' TERM; ` + child + `wait`, time.Minute, true, contract.Canceled},
+		"wrapper": {`(trap 'sleep 0.3; touch "$d/clean"; exit' TERM; sh -c 'echo $PPID' > "$d/new"; mv "$d/new" "$d/child"
+			while :; do sleep 0.05; done); exit 1`, time.Minute, true, contract.Canceled},
 	} {
 		p, dir := testProgram(t, tc.script)
 		file := filepath.Join(dir, "child")
@@ -224,6 +228,34 @@ func TestProgramStops(t *testing.T) {
 			t.Errorf("%s: %+v after %v", name, r, took)
 		}
 		eventually(t, name+": child still runs", func() bool { return ended(t, file) })
+		if name == "wrapper" && !exists(filepath.Join(dir, "clean")) {
+			t.Error("the program behind a wrapper had no time to stop")
+		}
+	}
+}
+
+// The adapter cannot stop a process that left the group, but does not wait for
+// it either.
+func TestProgramEscape(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs setsid and /proc")
+	}
+	// The program itself must lead a session, so that it has no terminal.
+	p, dir := testProgram(t, `read -r _ _ _ _ _ sid _ < /proc/$$/stat; [ "$sid" = $$ ] || exit 1
+		setsid sh -c 'echo $$ > "$0/new"; mv "$0/new" "$0/child"; exec sleep 60' "$d" &
+		while [ ! -e "$d/child" ]; do sleep 0.01; done; echo '`+statusReply+`'`)
+	start := time.Now()
+	r := p.Read(t.Context(), statusRequest)
+	if took := time.Since(start); r.Outcome != contract.OK || took > stopGrace+3*time.Second || len(p.slots) != 0 {
+		t.Errorf("%+v after %v, %d slots in use", r, took, len(p.slots))
+	}
+	file := filepath.Join(dir, "child")
+	if ended(t, file) {
+		t.Error("the child did not leave the group")
+	}
+	raw, _ := os.ReadFile(file)
+	if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil {
+		syscall.Kill(pid, syscall.SIGKILL)
 	}
 }
 
