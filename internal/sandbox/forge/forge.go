@@ -16,8 +16,9 @@ import (
 var (
 	ErrNotFound = errors.New("not found")
 	ErrStale    = errors.New("head is not current")
-	// ErrLost means the change was applied but its result did not arrive.
-	ErrLost = errors.New("reply lost")
+	// ErrLost means the result did not arrive. The caller cannot tell whether
+	// the change was applied.
+	ErrLost = errors.New("result lost")
 )
 
 var fullID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
@@ -64,12 +65,11 @@ type branch struct{ repository, name string }
 
 // Forge is empty and ready to use as a zero value.
 type Forge struct {
-	mu     sync.Mutex
-	heads  map[branch]string
-	pulls  []PullRequest
-	lastID int
-	writes int
-	lose   bool
+	mu                     sync.Mutex
+	heads                  map[branch]string
+	pulls                  []PullRequest
+	lastID, writes         int
+	loseRequest, loseReply bool
 }
 
 // Push moves a branch and the pull requests that follow it.
@@ -91,11 +91,18 @@ func (f *Forge) Push(repository, name, head string) error {
 	return nil
 }
 
-// LoseReply makes the next applied write return ErrLost instead of its result.
+// LoseRequest makes the next valid write return ErrLost without applying it.
+func (f *Forge) LoseRequest() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.loseRequest = true
+}
+
+// LoseReply makes the next valid write return ErrLost after applying it.
 func (f *Forge) LoseReply() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.lose = true
+	f.loseReply = true
 }
 
 // Writes counts applied writes, including those whose reply was lost.
@@ -135,13 +142,12 @@ func (f *Forge) Open(r Revision, title, body string) (PullRequest, error) {
 		return PullRequest{}, ErrStale
 	}
 	p := PullRequest{Revision: r, Number: len(f.pulls) + 1, Title: title, Body: body}
-	f.pulls = append(f.pulls, p)
-	return reply(f, p)
+	return send(f, p, func() { f.pulls = append(f.pulls, p) })
 }
 
 // Edit returns the whole pull request after the change.
 func (f *Forge) Edit(number int, head string, e Edit) (PullRequest, error) {
-	return write(f, number, head, func(p *PullRequest) (PullRequest, error) {
+	return write(f, number, head, func(p *PullRequest, _ int) (PullRequest, error) {
 		if e.Title != nil {
 			p.Title = *e.Title
 		}
@@ -153,16 +159,16 @@ func (f *Forge) Edit(number int, head string, e Edit) (PullRequest, error) {
 }
 
 func (f *Forge) Comment(author string, number int, head, body string) (Comment, error) {
-	return write(f, number, head, func(p *PullRequest) (Comment, error) {
-		c := Comment{ID: f.nextID(), Author: author, Head: head, Body: body}
+	return write(f, number, head, func(p *PullRequest, id int) (Comment, error) {
+		c := Comment{ID: id, Author: author, Head: head, Body: body}
 		p.Comments = append(p.Comments, c)
 		return c, nil
 	})
 }
 
 func (f *Forge) Hold(owner string, number int, head string) (Hold, error) {
-	return write(f, number, head, func(p *PullRequest) (Hold, error) {
-		h := Hold{ID: f.nextID(), Owner: owner, Head: head}
+	return write(f, number, head, func(p *PullRequest, id int) (Hold, error) {
+		h := Hold{ID: id, Owner: owner, Head: head}
 		p.Holds = append(p.Holds, h)
 		return h, nil
 	})
@@ -171,7 +177,7 @@ func (f *Forge) Hold(owner string, number int, head string) (Hold, error) {
 // Release removes a hold and returns it. A hold outlives the head it was
 // placed on, so head is the current one.
 func (f *Forge) Release(number int, head string, id int) (Hold, error) {
-	return write(f, number, head, func(p *PullRequest) (Hold, error) {
+	return write(f, number, head, func(p *PullRequest, _ int) (Hold, error) {
 		i := slices.IndexFunc(p.Holds, func(h Hold) bool { return h.ID == id })
 		if i < 0 {
 			return Hold{}, ErrNotFound
@@ -184,8 +190,8 @@ func (f *Forge) Release(number int, head string, id int) (Hold, error) {
 
 // Rerun starts another attempt. It stays active until Finish.
 func (f *Forge) Rerun(requester string, number int, head, kind string) (Run, error) {
-	return write(f, number, head, func(p *PullRequest) (Run, error) {
-		r := Run{ID: f.nextID(), Requester: requester, Head: head, Kind: kind, Active: true}
+	return write(f, number, head, func(p *PullRequest, id int) (Run, error) {
+		r := Run{ID: id, Requester: requester, Head: head, Kind: kind, Active: true}
 		p.Runs = append(p.Runs, r)
 		return r, nil
 	})
@@ -206,35 +212,35 @@ func (f *Forge) Finish(id int) error {
 	return ErrNotFound
 }
 
-func (f *Forge) nextID() int {
-	f.lastID++
-	return f.lastID
-}
-
-func write[T any](f *Forge, number int, head string, apply func(*PullRequest) (T, error)) (T, error) {
+func write[T any](f *Forge, number int, head string, apply func(p *PullRequest, id int) (T, error)) (T, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var zero T
 	if number < 1 || number > len(f.pulls) {
 		return zero, ErrNotFound
 	}
-	p := &f.pulls[number-1]
-	if p.Head != head {
+	if f.pulls[number-1].Head != head {
 		return zero, ErrStale
 	}
-	result, err := apply(p)
+	p, id := f.pulls[number-1].clone(), f.lastID+1
+	result, err := apply(&p, id)
 	if err != nil {
 		return zero, err
 	}
-	return reply(f, result)
+	return send(f, result, func() { f.pulls[number-1], f.lastID = p, id })
 }
 
-// reply counts an applied write and decides whether its result arrives.
-func reply[T any](f *Forge, result T) (T, error) {
+// send applies a valid write and returns its result unless either is lost.
+func send[T any](f *Forge, result T, commit func()) (T, error) {
+	var zero T
+	if f.loseRequest {
+		f.loseRequest = false
+		return zero, ErrLost
+	}
+	commit()
 	f.writes++
-	if f.lose {
-		f.lose = false
-		var zero T
+	if f.loseReply {
+		f.loseReply = false
 		return zero, ErrLost
 	}
 	return result, nil

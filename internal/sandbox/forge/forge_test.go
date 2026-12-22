@@ -41,9 +41,8 @@ var writes = map[string]func(f *Forge, r Revision) (any, error){
 func TestWrites(t *testing.T) {
 	for name, write := range writes {
 		t.Run(name, func(t *testing.T) {
-			var after [2][]PullRequest
-			for i := range after {
-				lost := i == 1
+			var after [3][]PullRequest
+			for i, lose := range []func(*Forge){nil, (*Forge).LoseReply, (*Forge).LoseRequest} {
 				f, r := open(t)
 				if name == "release" {
 					if _, err := f.Hold("alice", 1, r.Head); err != nil {
@@ -51,10 +50,10 @@ func TestWrites(t *testing.T) {
 					}
 				}
 				before, count := f.PullRequests(), f.Writes()
-				if lost {
-					f.LoseReply()
+				if lose != nil {
+					lose(f)
 				}
-				// A refused write changes nothing and does not use up the lost reply.
+				// A refused write changes nothing and does not use up the loss.
 				stale := r
 				stale.Head = newHead
 				if _, err := write(f, stale); !errors.Is(err, ErrStale) || f.Writes() != count ||
@@ -62,16 +61,25 @@ func TestWrites(t *testing.T) {
 					t.Fatalf("stale head: %v", err)
 				}
 				got, err := write(f, r)
-				if lost != errors.Is(err, ErrLost) || (!lost && err != nil) || lost != reflect.ValueOf(got).IsZero() {
-					t.Fatalf("lost=%t: %+v, %v", lost, got, err)
+				if lose != nil && (err != ErrLost || !reflect.ValueOf(got).IsZero()) {
+					t.Fatalf("lost result: %+v, %v", got, err)
+				}
+				if i == 2 {
+					if f.Writes() != count || !reflect.DeepEqual(f.PullRequests(), before) {
+						t.Fatal("lost request changed the forge")
+					}
+					got, err = write(f, r)
+				}
+				if i != 1 && (err != nil || reflect.ValueOf(got).IsZero()) {
+					t.Fatalf("missing result: %+v, %v", got, err)
 				}
 				after[i] = f.PullRequests()
 				if f.Writes() != count+1 || reflect.DeepEqual(after[i], before) {
 					t.Fatal("change not applied exactly once")
 				}
 			}
-			if !reflect.DeepEqual(after[0], after[1]) {
-				t.Fatalf("lost reply changed the outcome: %+v", after)
+			if !reflect.DeepEqual(after[0], after[1]) || !reflect.DeepEqual(after[0], after[2]) {
+				t.Fatalf("a loss changed the outcome: %+v", after)
 			}
 		})
 	}
