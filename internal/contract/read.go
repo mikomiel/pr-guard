@@ -11,16 +11,42 @@ type Revision struct {
 	Head        string `json:"head"`
 }
 
+// Values that a result can report. A later version can add more, so a client
+// must not treat an unknown value as a success.
+const (
+	StateOpen   = "open"
+	StateClosed = "closed"
+	StateMerged = "merged"
+
+	ConclusionPending  = "pending"
+	ConclusionSuccess  = "success"
+	ConclusionFailure  = "failure"
+	ConclusionCanceled = "canceled"
+	ConclusionSkipped  = "skipped"
+
+	EventCompleted = "ci_completed"
+	// EventTimeout reports that the full wait passed without a later event.
+	EventTimeout = "timeout"
+)
+
+var (
+	states      = []string{StateOpen, StateClosed, StateMerged}
+	conclusions = []string{ConclusionPending, ConclusionSuccess, ConclusionFailure, ConclusionCanceled, ConclusionSkipped}
+)
+
+// CheckSummary has one conclusion for all checks together.
 type CheckSummary struct {
 	Revision
-	Check string `json:"check"`
+	Conclusion string `json:"conclusion" jsonschema:"pending, success, failure, canceled or skipped. Do not treat any other value as a success."`
 }
 
+// Lane is a workspace. It has a pull request and the head of that pull request,
+// or neither.
 type Lane struct {
-	Lane        string `json:"lane"`
+	Handle      string `json:"handle"`
 	Repository  string `json:"repository"`
-	PullRequest int64  `json:"pull_request"`
-	Head        string `json:"head"`
+	PullRequest int64  `json:"pull_request,omitempty" jsonschema:"Absent if the workspace has no pull request."`
+	Head        string `json:"head,omitempty" jsonschema:"Absent if the workspace has no pull request."`
 }
 
 // LaneList names every repository that the caller can see, or only the one it
@@ -38,25 +64,22 @@ type RequiredChecks struct {
 
 type PullState struct {
 	Revision
-	State string `json:"state"`
+	State string `json:"state" jsonschema:"open, closed or merged. A later version can add values."`
 	Draft bool   `json:"draft"`
 }
 
-// Run binds a check result to one attempt.
-type Run struct {
+// Check is one reported check. Not every check belongs to a run.
+type Check struct {
+	Name       string `json:"name"`
+	RunID      int64  `json:"run,omitempty" jsonschema:"Absent if the check has no run."`
+	Attempt    int    `json:"attempt,omitempty" jsonschema:"Absent if the check has no run."`
+	Conclusion string `json:"conclusion" jsonschema:"pending, success, failure, canceled or skipped. Do not treat any other value as a success."`
+}
+
+type CheckList struct {
 	Revision
-	RunID   int64 `json:"run"`
-	Attempt int   `json:"attempt"`
+	Checks []Check `json:"checks"`
 }
-
-type CheckResult struct {
-	Run
-	Check      string `json:"check"`
-	Conclusion string `json:"conclusion"`
-}
-
-// EventTimeout reports that the full wait passed without a later event.
-const EventTimeout = "timeout"
 
 // Event has a cursor above the requested one and the run and attempt that it is
 // about. Its head is the commit of that run. A timeout has the requested cursor,
@@ -69,49 +92,69 @@ type Event struct {
 	RunID   int64  `json:"run,omitempty" jsonschema:"Absent for a timeout."`
 	Attempt int    `json:"attempt,omitempty" jsonschema:"Absent for a timeout."`
 	Cursor  int64  `json:"cursor"`
-	Event   string `json:"event"`
+	Event   string `json:"event" jsonschema:"ci_completed or timeout. A later version can add values."`
 }
 
 func (CheckSummary) Operation() Operation   { return Status }
 func (LaneList) Operation() Operation       { return Lanes }
 func (RequiredChecks) Operation() Operation { return PublishRequirements }
 func (PullState) Operation() Operation      { return WorkflowStatus }
-func (CheckResult) Operation() Operation    { return CIStatus }
+func (CheckList) Operation() Operation      { return CIStatus }
 func (Event) Operation() Operation          { return WaitEvent }
 
-// matches reports whether data is the public type for this read and describes
-// what the caller asked for.
+// isRun reports whether a result names one attempt of a run.
+func isRun(id int64, attempt int) bool {
+	return id >= 1 && id <= maxInteger && attempt >= 1
+}
+
+// matches reports whether data is the public type for this read, describes what
+// the caller asked for and holds only values that the contract defines.
 func (r Request) matches(data Payload) bool {
 	named := func(repository string) bool {
 		return alias.MatchString(repository) && (r.Repository == "" || repository == r.Repository)
 	}
 	var rev Revision
+	valid := true
 	switch d := data.(type) {
 	case LaneList:
 		return r.Operation == Lanes && d.Repositories != nil && d.Lanes != nil &&
 			(r.Repository == "" || slices.Contains(d.Repositories, r.Repository)) &&
 			!slices.ContainsFunc(d.Repositories, func(name string) bool { return !named(name) }) &&
-			!slices.ContainsFunc(d.Lanes, func(l Lane) bool { return !slices.Contains(d.Repositories, l.Repository) })
+			!slices.ContainsFunc(d.Lanes, func(l Lane) bool { return !l.valid(d.Repositories) })
 	case CheckSummary:
-		rev = d.Revision
+		rev, valid = d.Revision, slices.Contains(conclusions, d.Conclusion)
 	case RequiredChecks:
-		if d.Checks == nil {
-			return false
-		}
-		rev = d.Revision
+		rev, valid = d.Revision, d.Checks != nil
 	case PullState:
-		rev = d.Revision
-	case CheckResult:
-		rev = d.Revision
+		rev, valid = d.Revision, slices.Contains(states, d.State)
+	case CheckList:
+		rev, valid = d.Revision, d.Checks != nil && !slices.ContainsFunc(d.Checks, func(c Check) bool { return !c.valid() })
 	case Event:
-		rev = d.Revision
-		timeout := d.Event == EventTimeout
-		if d.Cursor > maxInteger || d.Cursor < r.After || timeout != (d.Cursor == r.After) ||
-			timeout != (d.RunID == 0) || timeout != (d.Attempt == 0) {
-			return false
-		}
+		rev, valid = d.Revision, d.follows(r.After)
 	default:
 		return false
 	}
-	return data.Operation() == r.Operation && rev.PullRequest == r.PullRequest && named(rev.Repository)
+	return valid && data.Operation() == r.Operation && rev.PullRequest == r.PullRequest && named(rev.Repository) && fullID.MatchString(rev.Head)
+}
+
+func (l Lane) valid(repositories []string) bool {
+	none := l.PullRequest == 0 && l.Head == ""
+	return alias.MatchString(l.Handle) && slices.Contains(repositories, l.Repository) &&
+		(none || (l.PullRequest >= 1 && l.PullRequest <= maxInteger && fullID.MatchString(l.Head)))
+}
+
+func (c Check) valid() bool {
+	none := c.RunID == 0 && c.Attempt == 0
+	return slices.Contains(conclusions, c.Conclusion) && (none || isRun(c.RunID, c.Attempt))
+}
+
+func (e Event) follows(after int64) bool {
+	switch e.Event {
+	case EventCompleted:
+		return e.Cursor > after && e.Cursor <= maxInteger && isRun(e.RunID, e.Attempt)
+	case EventTimeout:
+		return e.Cursor == after && e.RunID == 0 && e.Attempt == 0
+	default:
+		return false
+	}
 }

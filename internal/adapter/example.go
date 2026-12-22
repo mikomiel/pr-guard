@@ -14,8 +14,8 @@ const (
 	exampleRepo = "example"
 	exampleHead = "0123456789abcdef0123456789abcdef01234567"
 	examplePR   = 1
+	exampleRun  = 1
 	checkName   = "test"
-	conclusion  = "success"
 )
 
 // notFound names the argument whose target is not in the example.
@@ -55,7 +55,7 @@ func (in pullInput) resolve(ctx context.Context) (contract.Revision, error) {
 
 func status(ctx context.Context, in pullInput) (contract.CheckSummary, error) {
 	rev, err := in.resolve(ctx)
-	return contract.CheckSummary{Revision: rev, Check: conclusion}, err
+	return contract.CheckSummary{Revision: rev, Conclusion: contract.ConclusionSuccess}, err
 }
 
 // ExampleStatus lets the benchmark time the same synthetic read without MCP.
@@ -67,7 +67,7 @@ func lanes(ctx context.Context, in lanesInput) (contract.LaneList, error) {
 	if in.Repository != "" && in.Repository != exampleRepo {
 		return contract.LaneList{}, notFound("repository")
 	}
-	return contract.LaneList{Synthetic: true, Repositories: []string{exampleRepo}, Lanes: []contract.Lane{{Lane: "example", Repository: exampleRepo, PullRequest: examplePR, Head: exampleHead}}}, ctx.Err()
+	return contract.LaneList{Synthetic: true, Repositories: []string{exampleRepo}, Lanes: []contract.Lane{{Handle: "example", Repository: exampleRepo, PullRequest: examplePR, Head: exampleHead}}}, ctx.Err()
 }
 
 func requirements(ctx context.Context, in pullInput) (contract.RequiredChecks, error) {
@@ -77,17 +77,12 @@ func requirements(ctx context.Context, in pullInput) (contract.RequiredChecks, e
 
 func workflow(ctx context.Context, in pullInput) (contract.PullState, error) {
 	rev, err := in.resolve(ctx)
-	return contract.PullState{Revision: rev, State: "open"}, err
+	return contract.PullState{Revision: rev, State: contract.StateOpen}, err
 }
 
-func (in pullInput) run(ctx context.Context) (contract.Run, error) {
+func ci(ctx context.Context, in pullInput) (contract.CheckList, error) {
 	rev, err := in.resolve(ctx)
-	return contract.Run{Revision: rev, RunID: 1, Attempt: 1}, err
-}
-
-func ci(ctx context.Context, in pullInput) (contract.CheckResult, error) {
-	run, err := in.run(ctx)
-	return contract.CheckResult{Run: run, Check: checkName, Conclusion: conclusion}, err
+	return contract.CheckList{Revision: rev, Checks: []contract.Check{{Name: checkName, RunID: exampleRun, Attempt: 1, Conclusion: contract.ConclusionSuccess}}}, err
 }
 
 type waitInput struct {
@@ -97,7 +92,7 @@ type waitInput struct {
 }
 
 func waitEvent(ctx context.Context, in waitInput) (contract.Event, error) {
-	run, err := in.run(ctx)
+	rev, err := in.resolve(ctx)
 	if err != nil {
 		return contract.Event{}, err
 	}
@@ -108,7 +103,7 @@ func waitEvent(ctx context.Context, in waitInput) (contract.Event, error) {
 		return contract.Event{}, outsideLimit("timeout_ms")
 	}
 	if in.After == 0 {
-		return contract.Event{Revision: run.Revision, RunID: run.RunID, Attempt: run.Attempt, Cursor: 1, Event: "ci_completed"}, nil
+		return contract.Event{Revision: rev, RunID: exampleRun, Attempt: 1, Cursor: 1, Event: contract.EventCompleted}, nil
 	}
 	// The fixture has no second event. Cancellation is not a timeout observation.
 	timer := time.NewTimer(time.Duration(in.TimeoutMS) * time.Millisecond)
@@ -117,6 +112,6 @@ func waitEvent(ctx context.Context, in waitInput) (contract.Event, error) {
 	case <-ctx.Done():
 		return contract.Event{}, ctx.Err()
 	case <-timer.C:
-		return contract.Event{Revision: run.Revision, Cursor: 1, Event: contract.EventTimeout}, ctx.Err()
+		return contract.Event{Revision: rev, Cursor: 1, Event: contract.EventTimeout}, ctx.Err()
 	}
 }

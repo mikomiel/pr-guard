@@ -48,11 +48,11 @@ const pr = `{"pull_request":1}`
 const wait = `{"pull_request":1,"after":0,"timeout_ms":100}`
 
 var cases = map[string]struct{ args, want string }{
-	"status":               {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","check":"success"}`},
-	"lanes":                {"{}", `{"synthetic":true,"repositories":["example"],"lanes":[{"lane":"example","repository":"example","pull_request":1,"head":"` + head + `"}]}`},
+	"status":               {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","conclusion":"success"}`},
+	"lanes":                {"{}", `{"synthetic":true,"repositories":["example"],"lanes":[{"handle":"example","repository":"example","pull_request":1,"head":"` + head + `"}]}`},
 	"publish_requirements": {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","required_checks":["test"]}`},
 	"workflow_status":      {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","state":"open","draft":false}`},
-	"ci_status":            {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","run":1,"attempt":1,"check":"test","conclusion":"success"}`},
+	"ci_status":            {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","checks":[{"name":"test","run":1,"attempt":1,"conclusion":"success"}]}`},
 	"wait_event":           {wait, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","run":1,"attempt":1,"cursor":1,"event":"ci_completed"}`},
 }
 
