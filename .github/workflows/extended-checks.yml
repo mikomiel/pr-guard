@@ -75,6 +75,7 @@ jobs:
           path: ${{ runner.temp }}/archives/pr-guard_0.0.1_darwin_arm64.tar.gz
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
 
   # Only a program that starts shows that macOS accepts the archive from Linux.
   macos-archive:

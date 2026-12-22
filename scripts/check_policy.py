@@ -47,12 +47,14 @@ assert gate.count("persist-credentials: false") == 2
 
 # Every place that states the engine revision must name the checked-out one.
 # The shared scan workflow has its own pin.
-revision = re.compile(r"(?:mikomiel/merge-guard@|repository: mikomiel/merge-guard\n +ref: |"
+revision = re.compile(r"(?:mikomiel/merge-guard(?:/actions/[\w-]+)?@|repository: mikomiel/merge-guard\n +ref: |"
                       r"\.policy-engine checkout --detach )(\S+)")
 engine_head = Path(".policy-engine/.git/HEAD").read_text().strip()
 for source in (workflows / "ci.yml", workflows / rules.review_workflow, workflows / rules.merge_workflow,
                Path("CONTRIBUTING.md")):
     assert revision.findall(source.read_text()) == [engine_head], source
+# release-verify and release-finalize.
+assert revision.findall((workflows / "release.yml").read_text()) == [engine_head] * 2
 
 head = "1" * 40
 bot = {"type": "Bot", "id": 351676210, "login": "ecomwizards-gandalf[bot]"}
