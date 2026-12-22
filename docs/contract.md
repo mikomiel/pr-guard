@@ -232,7 +232,7 @@ operation itself:
 
 | Condition | Reason |
 | --- | --- |
-| The backend uses principals but finds none for the call, or it cannot read its records. | `backend_unavailable` |
+| All requests, reads included: the backend cannot read its records, or it uses principals and the call has no principal that it knows. A missing connection label is not this case. | `backend_unavailable` |
 | `claim` and writes: the call has no connection label. `claim`: the backend has no principals. | `backend_unavailable` |
 | The handle is unknown or belongs to another principal. The reply must be the same for both. | `unknown_workspace` |
 | `claim` and writes: a write to the workspace is running. | `busy` |
