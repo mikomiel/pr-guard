@@ -181,6 +181,31 @@ func TestProgramReplies(t *testing.T) {
 		}
 	}
 
+	for _, reason := range []contract.Reason{contract.UnknownWorkspace, contract.NotHolder, contract.Held, contract.Busy, contract.Unresolved} {
+		p, _ := testProgram(t, `echo '{"version":1,"outcome":"refused","reason":"`+string(reason)+`"}'`)
+		if r := read(p, statusRequest); r.Outcome != contract.Refused || r.Reason != reason {
+			t.Errorf("%s: got %+v", reason, r)
+		}
+	}
+	const lane = `{"handle":"work-1","repository":"alpha","base":"` + exampleHead + `","created_at":"2026-01-02T03:04:05Z","holder":"self","unresolved":true,"pull_request":1,"head":"` + exampleHead + `"}`
+	for lanes, want := range map[string]contract.Outcome{
+		"":   contract.OK, // A backend without workspaces.
+		lane: contract.OK,
+		strings.Replace(lane, `"holder":"self",`, "", 1):   contract.Uncertain,
+		strings.Replace(lane, `"unresolved":true,`, "", 1): contract.Uncertain,
+	} {
+		p, _ := testProgram(t, `echo '{"version":1,"outcome":"ok","data":{"synthetic":false,"repositories":["alpha"],"lanes":[`+lanes+`]}}'`)
+		r := contract.Read(t.Context(), p.Read, 1, contract.Lanes, []byte(`{}`))
+		if r.Outcome != want {
+			t.Errorf("lanes [%s]: got %+v, want %s", lanes, r, want)
+		}
+		if list, ok := r.Data.(contract.LaneList); ok && lanes != "" {
+			if raw, err := json.Marshal(list.Lanes); string(raw) != "["+lane+"]" {
+				t.Errorf("lanes changed to %s, %v", raw, err)
+			}
+		}
+	}
+
 	p, dir := testProgram(t, `touch "$d/started"`)
 	if r := p.run(t.Context(), programRequest{Arguments: strings.Repeat("a", maxMessage)}); r.Outcome != contract.Invalid || r.Reason != contract.ArgumentsTooLarge || exists(filepath.Join(dir, "started")) {
 		t.Errorf("oversized request: %+v", r)
