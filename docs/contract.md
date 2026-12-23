@@ -19,8 +19,9 @@ report observations, not permission to publish or merge.
 | `ci_status` | `{"pull_request":1}` | `checks`: one entry with `name` (`test`), `run` and `attempt` (both 1) and `conclusion` (`success`) |
 | `wait_event` | `{"pull_request":1,"after":0,"timeout_ms":100}` | `cursor` and `event`. Except for a timeout, also `run` and `attempt`. |
 
-Every operation also accepts an optional [`repository`](#repositories). Missing,
-mistyped or extra fields are invalid. Do not send secrets or execution settings.
+Every operation also accepts an optional [`repository`](#repositories). Missing
+required fields, mistyped fields and extra fields are invalid. Do not send
+secrets or execution settings.
 
 ### Repositories
 
@@ -93,8 +94,10 @@ A backend must also follow these rules:
 - It maps every other conclusion of its forge, such as neutral, timed out, stale
   or waiting for approval, to one of the values above. It must never map an
   unclear one to `success`.
-- `head` is a full lowercase commit ID (40 or 64 hex digits). A name is not empty
-  and is valid text.
+- `head` is a full lowercase commit ID (40 or 64 hex digits). A name is not empty,
+  is valid text and does not contain the replacement character U+FFFD.
+- `run` and `attempt` start at 1 and come together. A 0 counts as missing. An
+  event other than `timeout` needs both.
 
 The adapter checks the format, the allowed values and that the result matches the
 request. If one of these checks fails, the outcome is `uncertain`, never `ok`. It
@@ -339,14 +342,16 @@ which can contain private data.
 ## Workspace operations
 
 With a [backend program](#backend-programs), the MCP server also offers the tools
-`prepare` and `preview`. They have no command line form. `claim` and `publish` are
-only contracts so far. Until `claim` is a tool, no other connection can take over
-a workspace. A backend must check these conditions in this order, before those of the
+`prepare` and `preview`. They have no command line form. The other operations here
+are only contracts so far, and only test backends implement them. Until `claim` is
+a tool, no other connection can take over a workspace. The
+[ownership design](design/ownership-recovery.md) explains why the rules below
+exist. A backend must check these conditions in this order, before those of the
 operation itself:
 
 | Condition | Reason |
 | --- | --- |
-| The backend uses principals but finds none for the call, or it cannot read its records. | `backend_unavailable` |
+| All requests, reads included: the backend cannot read its records, or it uses principals and the call has no principal that it knows. A missing connection label is not this case. | `backend_unavailable` |
 | `claim` and writes: the call has no connection label. `claim`: the backend has no principals. | `backend_unavailable` |
 | The handle is unknown or belongs to another principal. The reply must be the same for both. | `unknown_workspace` |
 | `claim` and writes: a write to the workspace is running. | `busy` |
@@ -404,6 +409,11 @@ intended write before its first effect, and its end only when every effect is
 confirmed. Without that end, and with no write running, the workspace is
 `unresolved`.
 
+Run `go test -race ./internal/sandbox -run TestOwnership` to exercise two
+principals, several connections, a changed clock, a restarted backend and
+requests during a push. The [test backend](../internal/sandbox/ownership.go)
+keeps its records in memory.
+
 ### Preparation
 
 The [prepare contract](../internal/contract/prepare.go) version 1 accepts
@@ -423,7 +433,7 @@ uncertain reply, look for the workspace in `lanes` by its `base` and
 `created_at` rather than repeating the request.
 
 Run `go test -race ./internal/... -run TestPrepare` to exercise two sessions
-and real linked Git worktrees. Only the [test backend](../internal/adapter/prepare_test.go)
+and real linked Git worktrees. Only the [test backend](../internal/sandbox/sandbox.go)
 creates them, under an exclusively controlled temporary directory. It models
 substitution between calls, not a hostile process racing filesystem access.
 
@@ -469,7 +479,7 @@ full commit IDs `base` and `expected_tip`, the preview `snapshot` and an exact
 list of intended `paths` (both names for a rename). The backend owns the
 branch, destination and check evidence.
 
-Run `go test -race ./internal/... -run TestPublish`. The [test backend](../internal/adapter/publish_test.go)
+Run `go test -race ./internal/... -run TestPublish`. The [test backend](../internal/sandbox/publish.go)
 owns a temporary worktree and a local bare remote. It accepts one fully staged
 change from a detached HEAD onto a branch already at the prepared base. It
 rechecks ownership, revisions, scope, snapshot and simulated checks before writing.
