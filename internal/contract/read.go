@@ -10,7 +10,7 @@ import (
 // Revision identifies the repository, pull request and commit that a read
 // describes. Synthetic marks example data that no real forge produced.
 type Revision struct {
-	Synthetic   bool   `json:"synthetic"`
+	Synthetic   bool   `json:"synthetic" jsonschema:"true: example data, not a real repository or forge."`
 	Repository  string `json:"repository"`
 	PullRequest int64  `json:"pull_request"`
 	Head        string `json:"head"`
@@ -60,6 +60,7 @@ type Lane struct {
 	CreatedAt   string `json:"created_at" jsonschema:"UTC, for example 2026-01-01T00:00:00Z."`
 	Holder      string `json:"holder" jsonschema:"self: this connection holds the workspace and may write to it. other: another connection has a current lease. none: neither. A later version can add values. Only self means that you hold it."`
 	Unresolved  bool   `json:"unresolved" jsonschema:"An earlier write has no confirmed end."`
+	Path        string `json:"path,omitempty" jsonschema:"Absolute directory of the workspace. Absent if the backend does not say where you can reach the files."`
 	PullRequest int64  `json:"pull_request,omitempty" jsonschema:"Absent if the workspace has no pull request."`
 	Head        string `json:"head,omitempty" jsonschema:"Absent if the workspace has no pull request."`
 }
@@ -67,7 +68,7 @@ type Lane struct {
 // LaneList names every repository that the caller can see, or only the one it
 // asked for. A repository can have no lane.
 type LaneList struct {
-	Synthetic    bool     `json:"synthetic"`
+	Synthetic    bool     `json:"synthetic" jsonschema:"true: example data, not a real repository or forge."`
 	Repositories []string `json:"repositories"`
 	Lanes        []Lane   `json:"lanes"`
 }
@@ -177,7 +178,7 @@ func (r Request) matches(data Payload) bool {
 func (l Lane) valid(repositories []string) bool {
 	none := l.PullRequest == 0 && l.Head == ""
 	return alias.MatchString(l.Handle) && slices.Contains(repositories, l.Repository) &&
-		fullID.MatchString(l.Base) && isTime(l.CreatedAt) && slices.Contains(holders, l.Holder) &&
+		fullID.MatchString(l.Base) && isTime(l.CreatedAt) && slices.Contains(holders, l.Holder) && isLocation(l.Path) &&
 		(none || (l.PullRequest >= 1 && l.PullRequest <= maxInteger && fullID.MatchString(l.Head)))
 }
 

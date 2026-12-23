@@ -71,7 +71,7 @@ func NewProgramServer(p *Program) *mcp.Server {
 
 type prepareInput struct {
 	Repository string `json:"repository" jsonschema:"One of the repositories that lanes returns."`
-	Base       string `json:"base" jsonschema:"Full lowercase commit ID that the workspace starts from. It must be the current tip."`
+	Base       string `json:"base,omitempty" jsonschema:"Omit it to start from the current tip, which the result names. Otherwise a full lowercase commit ID that must be the current tip."`
 }
 
 type previewInput struct {
@@ -330,23 +330,28 @@ func (c *stream) finish() ([]byte, bool) {
 // and ignores its case, so the schema could check one value and the client get
 // another.
 func decodeReply(req programRequest, raw []byte) contract.Response {
-	uncertain := contract.Response{Version: req.Version, Outcome: contract.Uncertain}
+	res, err := parseReply(req.Operation, raw)
+	if err != nil {
+		return contract.Response{Version: req.Version, Outcome: contract.Uncertain}
+	}
+	return res
+}
+
+// parseReply says why it rejects a reply. A client must not see that, because
+// the reply can hold private data. TestConformance shows it to the author.
+func parseReply(op contract.Operation, raw []byte) (contract.Response, error) {
 	var reply struct {
 		contract.Response
 		Data *json.RawMessage `json:"data"`
 	}
-	// Only the adapter knows whether the client canceled.
-	if jsonv2.Unmarshal(raw, &reply) != nil || reply.Outcome == contract.Canceled {
-		return uncertain
+	err := jsonv2.Unmarshal(raw, &reply)
+	if err == nil && reply.Outcome == contract.Canceled {
+		err = errors.New("only the adapter knows whether the client canceled")
 	}
-	res := reply.Response
-	if reply.Data != nil {
-		var err error
-		if res.Data, err = decodePayload(req.Operation, *reply.Data); err != nil {
-			return uncertain
-		}
+	if err == nil && reply.Data != nil {
+		reply.Response.Data, err = decodePayload(op, *reply.Data)
 	}
-	return res
+	return reply.Response, err
 }
 
 func decodePayload(op contract.Operation, raw json.RawMessage) (contract.Payload, error) {
@@ -364,7 +369,7 @@ func decodePayload(op contract.Operation, raw json.RawMessage) (contract.Payload
 	case contract.WaitEvent:
 		return decode[contract.Event](raw)
 	case contract.OpPrepare:
-		return decode[contract.Workspace](raw)
+		return decode[contract.Prepared](raw)
 	case contract.OpPreview:
 		return decode[contract.Report](raw)
 	}
