@@ -4,8 +4,10 @@ package adapter
 import (
 	"context"
 	"encoding/json"
+	"runtime/debug"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -18,6 +20,25 @@ const (
 	reasonKey  = "io.github.mikomiel/pr-guard-reason"
 	fieldKey   = "io.github.mikomiel/pr-guard-field"
 )
+
+var readBuildInfo = debug.ReadBuildInfo // A test program has no release.
+
+// BuildVersion is the release that Go recorded in this program. It is the tag
+// for `go install` and for a build of a tagged commit, and "dev" without a record.
+func BuildVersion() string {
+	info, ok := readBuildInfo()
+	if !ok {
+		return "dev"
+	}
+	return releaseVersion(info.Main.Version)
+}
+
+func releaseVersion(module string) string {
+	if module == "" || module == "(devel)" {
+		return "dev"
+	}
+	return strings.TrimPrefix(module, "v")
+}
 
 // NewServer serves the built-in example. It creates a separate catalog for one connection.
 func NewServer() *mcp.Server {
@@ -41,7 +62,7 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 		label = p.label
 	}
 	backend := func(ss *mcp.ServerSession) contract.Backend { return labeled(label, ss, resolve.dispatch) }
-	s := mcp.NewServer(&mcp.Implementation{Name: "pr-guard", Version: "dev"}, &mcp.ServerOptions{
+	s := mcp.NewServer(&mcp.Implementation{Name: "pr-guard", Version: BuildVersion()}, &mcp.ServerOptions{
 		Capabilities: &mcp.ServerCapabilities{},
 	})
 	tools := map[string]operation{}

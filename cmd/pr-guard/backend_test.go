@@ -1,3 +1,5 @@
+//go:build unix
+
 package main
 
 import (
@@ -17,7 +19,8 @@ import (
 	"github.com/mikomiel/pr-guard/internal/adapter"
 )
 
-const emptyLanes = `{"version":1,"outcome":"ok","data":{"synthetic":false,"repositories":[],"lanes":[]}}`
+// Two visible repositories: a read of one pull request would have to name one.
+const emptyLanes = `{"version":1,"outcome":"ok","data":{"synthetic":false,"repositories":["alpha","beta"],"lanes":[]}}`
 
 // script writes a backend program that keeps its process ID in the file "pid".
 func script(t *testing.T, body string) (path, pid string) {
