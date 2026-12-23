@@ -135,6 +135,7 @@ func TestPrepareRefusals(t *testing.T) {
 	check(owner, "../sample", base, contract.Invalid)
 	check(owner, "sample", stale, contract.Refused)
 	// Lose the response after creation. Inspect the backend without replay.
+	s.NewHandle = func() string { return "work-1" }
 	s.prepare(t.Context(), owner, "sample", base)
 	first := s.Resolve(owner, "work-1")
 	if first == "" || s.Workspaces() != 1 || s.Resolve(owner, "../work-1") != "" {
@@ -150,6 +151,7 @@ func TestPrepareRefusals(t *testing.T) {
 	must(t, os.Remove(repo)) // Only the symlink created above.
 	must(t, os.Rename(repo+".saved", repo))
 	next := filepath.Join(s.root, "work-2")
+	s.NewHandle = func() string { return "work-2" }
 	must(t, os.Mkdir(next, 0700))
 	check(owner, "sample", base, contract.Refused)
 	if entries, err := os.ReadDir(next); err != nil || len(entries) != 0 {

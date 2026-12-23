@@ -1,10 +1,14 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sync"
 	"testing"
 	"time"
@@ -35,6 +39,8 @@ func newOwnership(t *testing.T) *ownership {
 	}
 	o := &ownership{s, t, revision(t.Context(), filepath.Join(dir, "sample.git"), "refs/heads/main"), time.Unix(1<<30, 0)}
 	s.Now = func() time.Time { return o.now }
+	n := 0
+	s.NewHandle = func() string { n++; return fmt.Sprintf("work-%d", n) }
 	if res := o.prepare(alice); res.Outcome != contract.OK {
 		t.Fatalf("prepare: %+v", res)
 	}
@@ -262,7 +268,25 @@ func TestOwnershipPrincipal(t *testing.T) {
 	}
 }
 
-// A gap in the numbers must not give away the handle of another workspace.
+// A handle must not show how many workspaces other principals have.
+func TestOwnershipHandles(t *testing.T) {
+	o := newOwnership(t)
+	s, err := New(t.Context(), t.TempDir(), "alice", "bob") // With the default names.
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Sandbox = s
+	seen := map[string]bool{}
+	for _, by := range []Caller{alice, copied, alice} {
+		got, ok := o.prepare(by).Data.(contract.Workspace)
+		if !ok || !regexp.MustCompile(`^work-[a-z2-7]{26}$`).MatchString(got.Handle) || seen[got.Handle] {
+			t.Fatalf("got %+v", got)
+		}
+		seen[got.Handle] = true
+	}
+}
+
+// A handle that has a record must not be used again.
 func TestOwnershipNumbering(t *testing.T) {
 	o := newOwnership(t)
 	foreign := record{Principal: "bob", Base: o.base}
@@ -272,5 +296,289 @@ func TestOwnershipNumbering(t *testing.T) {
 	}
 	if lanes, _ := o.records.load(); lanes["work-2"] != foreign {
 		t.Fatalf("got %+v", lanes)
+	}
+}
+
+func TestOwnershipRestart(t *testing.T) {
+	o := newOwnership(t)
+	restart := func(records *Records, principals ...string) {
+		t.Helper()
+		s, err := Open(o.root, records, principals...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Now = func() time.Time { return o.now }
+		o.Sandbox = s
+	}
+	restart(o.Records(), "alice")
+	o.holder(alice, "self")
+	o.refused(o.claim(second, "work-1"), "held")
+	if got := o.preview(alice, "work-1"); got.Outcome != contract.OK {
+		t.Fatal(got)
+	}
+	records := o.Records()
+	restart(records, "renamed") // The files and the record stay.
+	o.refused(o.claim(alice, "work-1"), "backend_unavailable")
+	o.refused(o.claim(Caller{"renamed", alice.Label}, "work-1"), "unknown_workspace")
+	for _, damaged := range []string{"", "null", "{", `{"work-1":1}`} {
+		restart(&Records{JSON: []byte(damaged)}, "alice")
+		o.refused(o.claim(alice, "work-1"), "backend_unavailable")
+		o.refused(o.prepare(alice), "backend_unavailable")
+		if got := string(o.records.JSON); got != damaged {
+			t.Fatalf("damaged records were replaced with %s", got)
+		}
+	}
+	restart(records, "alice")
+	o.holder(alice, "self")
+
+	// A directory that fails the checks is not remembered as the workspace.
+	restart(records, "alice")
+	path, moved := filepath.Join(o.root, "work-1"), filepath.Join(o.root, "moved")
+	if err := errors.Join(os.Rename(path, moved), os.Mkdir(path, 0700), os.WriteFile(filepath.Join(path, ".git"), []byte("gitdir: other\n"), 0600)); err != nil {
+		t.Fatal(err)
+	}
+	if got := o.Resolve(alice, "work-1"); got != "" {
+		t.Fatalf("resolved another directory: %s", got)
+	}
+	if err := errors.Join(os.RemoveAll(path), os.Rename(moved, path)); err != nil {
+		t.Fatal(err)
+	}
+	if got := o.Resolve(alice, "work-1"); got != path {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// publisher has a staged change in work-1 with passed checks.
+type publisher struct {
+	*ownership
+	*Publisher
+	req contract.PublishRequest
+}
+
+func newPublisher(t *testing.T) *publisher {
+	t.Helper()
+	o := newOwnership(t)
+	dir := o.Resolve(alice, "work-1")
+	if err := os.WriteFile(filepath.Join(dir, "note"), []byte("updated"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := Git(t.Context(), dir, "add", "note").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	r, ok := o.preview(alice, "work-1").Data.(contract.Report)
+	if !ok {
+		t.Fatal("no preview")
+	}
+	p, err := NewPublisher(t.Context(), o.Sandbox, "work-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Checked, p.Checks = r.Snapshot, map[string]string{"test": "passed"}
+	return &publisher{o, p, contract.PublishRequest{Version: 1, Handle: "work-1", Base: o.base, ExpectedTip: o.base, Snapshot: r.Snapshot, Paths: []string{"note"}}}
+}
+
+func (p *publisher) publish(by Caller) contract.Response {
+	args, err := json.Marshal(p.req)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return contract.Publish(p.t.Context(), func(ctx context.Context, req contract.PublishRequest) contract.Response {
+		return p.Publish(ctx, by, req)
+	}, 1, args)
+}
+
+func (p *publisher) tip() string { return revision(p.t.Context(), p.Remote, p.Ref) }
+
+func TestOwnershipWrite(t *testing.T) {
+	p := newPublisher(t)
+	p.refused(p.publish(second), "not_holder")
+	p.refused(p.publish(copied), "unknown_workspace")
+	p.refused(p.publish(Caller{Principal: "alice"}), "backend_unavailable")
+	p.release(alice)
+	p.refused(p.publish(alice), "not_holder")
+	p.claimed(p.claim(second, "work-1"), false, true)
+	p.refused(p.publish(alice), "not_holder") // Correct revisions do not help a stale holder.
+	if p.Commits != 0 || p.tip() != p.base {
+		t.Fatal("a refused write had an effect")
+	}
+
+	// An ended lease does not stop the holder or allow a claim during its write.
+	p.now = p.now.Add(time.Hour)
+	during := 0
+	p.BeforePush = func() {
+		during++
+		p.refused(p.claim(alice, "work-1"), "busy")
+		p.refused(p.claim(second, "work-1"), "busy")
+		p.refused(p.publish(second), "busy")
+		p.refused(p.publish(alice), "busy")
+		p.release(second) // Skips the running write.
+		p.holder(second, "self")
+		p.holder(alice, "none")
+		p.now = p.now.Add(time.Hour)
+	}
+	if got := p.publish(second); got.Outcome != contract.OK || during != 1 || p.Commits != 1 || p.Pushes != 1 {
+		t.Fatalf("got %+v", got)
+	}
+	p.holder(second, "self")
+	p.refused(p.claim(alice, "work-1"), "held") // The lease starts when the write ends.
+	p.now = p.now.Add(30 * time.Minute)
+	p.claimed(p.claim(alice, "work-1"), false, true)
+
+	// A refused write does not renew the lease.
+	p.now = p.now.Add(20 * time.Minute)
+	if got := p.publish(alice); got.Outcome != contract.Refused || p.Commits != 1 {
+		t.Fatalf("got %+v", got)
+	}
+	p.now = p.now.Add(10 * time.Minute)
+	p.claimed(p.claim(second, "work-1"), false, true)
+}
+
+func TestOwnershipUnresolvedWrite(t *testing.T) {
+	for _, lose := range []string{"commit", "push"} {
+		p := newPublisher(t)
+		p.Lose = lose
+		if got := p.publish(alice); got.Outcome != contract.Uncertain {
+			t.Fatal(got)
+		}
+		tip := p.tip()
+		p.refused(p.publish(alice), "unresolved")
+		p.claimed(p.claim(alice, "work-1"), true, false)
+		p.now = p.now.Add(30 * time.Minute)
+		p.claimed(p.claim(second, "work-1"), true, true)
+		p.refused(p.publish(second), "unresolved")
+		p.refused(p.publish(alice), "not_holder")
+		if list, ok := p.lanes(second, `{}`).Data.(contract.LaneList); !ok || !list.Lanes[0].Unresolved {
+			t.Fatalf("got %+v", list)
+		}
+		if p.Commits != 1 || p.tip() != tip {
+			t.Fatal("a claim or a refused write had an effect")
+		}
+	}
+}
+
+// The record comes before the first effect, so it also covers a failed commit.
+func TestOwnershipFailedCommit(t *testing.T) {
+	p := newPublisher(t)
+	lock := filepath.Join(p.ownership.root, "sample.git", "worktrees", "work-1", "HEAD.lock")
+	if err := os.WriteFile(lock, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.publish(alice); got.Outcome != contract.Uncertain || p.Pushes != 0 {
+		t.Fatalf("got %+v", got)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	p.refused(p.publish(alice), "unresolved")
+}
+
+// An operator can change or lose the records while a write runs.
+func TestOwnershipRecordsChangeDuringWrite(t *testing.T) {
+	for _, damaged := range []string{"{", "{}", `{"work-1":1}`} {
+		p := newPublisher(t)
+		p.BeforeCommit = func() { p.ownership.records.JSON = []byte(damaged) }
+		p.refused(p.publish(alice), "backend_unavailable")
+		if got := string(p.ownership.records.JSON); got != damaged || p.Commits != 0 {
+			t.Fatalf("records %s, %d commits", got, p.Commits)
+		}
+
+		p = newPublisher(t)
+		p.BeforePush = func() { p.ownership.records.JSON = []byte(damaged) }
+		if got := p.publish(alice); got.Outcome != contract.OK || p.Pushes != 1 {
+			t.Fatalf("got %+v", got)
+		}
+		if got := string(p.ownership.records.JSON); got != damaged {
+			t.Fatalf("records were replaced with %s", got)
+		}
+	}
+
+	// A write that has started runs to its end, also after the principal changed.
+	p := newPublisher(t)
+	var want record
+	p.BeforePush = func() {
+		lanes, _ := p.ownership.records.load()
+		want = lanes["work-1"]
+		want.Principal = "bob"
+		p.Publisher.saveLocked("work-1", want) // Nothing else runs now.
+	}
+	if got := p.publish(alice); got.Outcome != contract.OK {
+		t.Fatalf("got %+v", got)
+	}
+	want.Unresolved = false
+	if lanes, ok := p.ownership.records.load(); !ok || lanes["work-1"] != want {
+		t.Fatalf("got %+v, want %+v", lanes, want)
+	}
+}
+
+// The requests run at the same time to let the race detector see them.
+func TestOwnershipParallelRequests(t *testing.T) {
+	p := newPublisher(t)
+	var wg sync.WaitGroup
+	several := func(call func() contract.Response) {
+		wg.Go(func() {
+			for range 5 {
+				if got := call(); got.Outcome != contract.OK && got.Outcome != contract.Refused {
+					t.Errorf("got %+v", got)
+				}
+			}
+		})
+	}
+	p.BeforePush = func() { several(func() contract.Response { return p.release(alice) }) }
+	several(func() contract.Response { return p.claim(second, "work-1") })
+	several(func() contract.Response { return p.release(second) })
+	several(func() contract.Response { return p.lanes(second, `{}`) })
+	several(func() contract.Response { return p.preview(alice, "work-1") })
+	several(func() contract.Response { return p.publish(second) })
+	// alice holds the workspace until the push, so this one succeeds.
+	if got := p.publish(alice); got.Outcome != contract.OK {
+		t.Errorf("got %+v", got)
+	}
+	wg.Wait()
+	if p.Commits != 1 || p.Pushes != 1 || p.tip() == p.base {
+		t.Fatalf("%d commits, %d pushes", p.Commits, p.Pushes)
+	}
+}
+
+// The push of a killed backend can still arrive after a restart.
+func TestOwnershipKilledDuringPush(t *testing.T) {
+	p := newPublisher(t)
+	var saved Records
+	p.BeforePush = func() { saved.JSON = bytes.Clone(p.ownership.records.JSON) }
+	p.publish(alice)
+	restarted, err := Open(p.ownership.root, &saved, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted.Now = func() time.Time { return p.now }
+	p.ownership.Sandbox, p.Publisher.Sandbox = restarted, restarted
+	if p.tip() == p.base {
+		t.Fatal("the push did not arrive")
+	}
+	p.refused(p.publish(alice), "unresolved")
+	p.now = p.now.Add(30 * time.Minute)
+	p.claimed(p.claim(second, "work-1"), true, true)
+	p.refused(p.publish(second), "unresolved")
+}
+
+// A preparation that fails after its first effect stays visible.
+func TestOwnershipUnfinishedPreparation(t *testing.T) {
+	o := newOwnership(t)
+	admin := filepath.Join(o.root, "sample.git", "worktrees")
+	if err := os.Rename(admin, admin+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(admin, nil, 0600); err != nil { // Git cannot add a worktree now.
+		t.Fatal(err)
+	}
+	if got := o.prepare(alice); got != (contract.Response{Version: 1, Outcome: contract.Uncertain}) {
+		t.Fatal(got)
+	}
+	list, ok := o.lanes(second, `{}`).Data.(contract.LaneList)
+	if !ok || len(list.Lanes) != 2 || list.Lanes[0].Unresolved || !list.Lanes[1].Unresolved || list.Lanes[1].Handle != "work-2" {
+		t.Fatalf("got %+v", list)
+	}
+	o.now = o.now.Add(time.Hour)
+	if got, ok := o.claim(second, "work-2").Data.(contract.Claimed); !ok || !got.Unresolved || !got.TakenOver {
+		t.Fatalf("got %+v", got)
 	}
 }
