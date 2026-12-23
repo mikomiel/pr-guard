@@ -33,8 +33,8 @@ after the command:
 printf '%s\n' '{}' | ./pr-guard read --backend /usr/local/bin/my-backend lanes
 ```
 
-This option works only on Linux and macOS. The path must be absolute and lead to
-a regular file. Otherwise the command fails before it reads any input. No
+This option is supported on Linux and macOS. The path must be absolute and lead
+to a regular file. Otherwise the command fails before it reads any input. No
 environment variable or request can set the path. Anyone who can edit the
 configuration of your MCP client can change it, so protect that file from the
 clients that use it.
@@ -68,7 +68,9 @@ code is not 0. A refused backend read also has a
 With `--backend`, `doctor` reads `lanes` instead, which covers all visible
 repositories. `backend` is `program` and there is no `note`. `doctor` copies up to
 64 KiB of the program's stderr to its own. The other commands discard it, because
-it can contain private data.
+it can contain private data. `doctor` does not check the other reads. If one of
+them is `uncertain`, run the [conformance test](contract.md#write-and-check-a-program)
+to see why.
 
 ## Read input and output
 
@@ -98,8 +100,9 @@ printf '%s\n' '{"pull_request":2}' | ./pr-guard read status
 {"version":1,"outcome":"refused","reason":"not_found","field":"pull_request"}
 ```
 
-The diagnostic on stderr names the outcome. For a wrong command line, it also
-points to `pr-guard help`.
+The diagnostic on stderr names the outcome. For an unknown command or operation
+and for missing or extra arguments, it points to `pr-guard help`. For a rejected
+version or JSON input, it does not.
 
 ## Exit codes
 

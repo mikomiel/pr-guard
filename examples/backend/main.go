@@ -1,0 +1,109 @@
+// Command backend is an example of a backend program for pr-guard. It answers
+// from fixed data. A real program asks a forge and takes its credentials from
+// its own configuration. See docs/contract.md for the rules.
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"time"
+)
+
+const (
+	repository  = "sample"
+	pullRequest = 7
+	head        = "89abcdef0123456789abcdef0123456789abcdef"
+	base        = "76543210fedcba9876543210fedcba9876543210"
+	lastCursor  = 3
+)
+
+type request struct {
+	Version   int             `json:"version"`
+	Operation string          `json:"operation"`
+	Arguments json.RawMessage `json:"arguments"` // Another version can have other types.
+}
+
+type arguments struct {
+	Repository  string `json:"repository"`
+	PullRequest int64  `json:"pull_request"`
+	After       int64  `json:"after"`
+	TimeoutMS   int64  `json:"timeout_ms"`
+}
+
+type reply struct {
+	Version int    `json:"version"`
+	Outcome string `json:"outcome"`
+	Reason  string `json:"reason,omitempty"`
+	Field   string `json:"field,omitempty"`
+	Data    object `json:"data,omitempty"`
+}
+
+type object map[string]any
+
+func main() {
+	var r request
+	err := json.NewDecoder(os.Stdin).Decode(&r)
+	if err == nil {
+		res := answer(r)
+		res.Version = r.Version
+		err = json.NewEncoder(os.Stdout).Encode(res)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func answer(r request) reply {
+	unavailable := reply{Outcome: "refused", Reason: "backend_unavailable"}
+	if r.Version != 1 {
+		return unavailable
+	}
+	var args arguments
+	if json.Unmarshal(r.Arguments, &args) != nil {
+		return reply{Outcome: "invalid_request", Reason: "malformed_arguments"}
+	}
+	data := object{"synthetic": true, "repository": repository, "pull_request": pullRequest, "head": head}
+	switch r.Operation {
+	case "lanes":
+		data = object{"synthetic": true, "repositories": []string{repository}, "lanes": []object{
+			{"handle": "sample-1", "repository": repository, "base": base, "created_at": "2026-01-01T00:00:00Z",
+				"holder": "none", "unresolved": false, "pull_request": pullRequest, "head": head},
+			{"handle": "sample-2", "repository": repository, "base": base, "created_at": "2026-01-02T00:00:00Z",
+				"holder": "none", "unresolved": false},
+		}}
+	case "status":
+		data["conclusion"] = "failure"
+	case "publish_requirements":
+		data["required_checks"] = []object{{"name": "test"}, {"name": "lint"}}
+	case "workflow_status":
+		data["state"], data["draft"] = "open", true
+	case "ci_status":
+		data["checks"] = []object{
+			{"name": "test", "run": 1, "attempt": 2, "conclusion": "failure"},
+			{"name": "lint", "conclusion": "success"},
+		}
+	case "wait_event":
+	default:
+		return unavailable
+	}
+	if args.Repository != "" && args.Repository != repository {
+		return reply{Outcome: "refused", Reason: "not_found", Field: "repository"}
+	}
+	if r.Operation != "lanes" && args.PullRequest != pullRequest {
+		return reply{Outcome: "refused", Reason: "not_found", Field: "pull_request"}
+	}
+	if r.Operation == "wait_event" {
+		switch {
+		case args.After > lastCursor:
+			return reply{Outcome: "refused"} // Not a cursor of this head.
+		case args.After < lastCursor:
+			data["event"], data["cursor"], data["run"], data["attempt"] = "ci_completed", lastCursor, 1, 2
+		default:
+			time.Sleep(time.Duration(args.TimeoutMS) * time.Millisecond)
+			data["event"], data["cursor"] = "timeout", args.After
+		}
+	}
+	return reply{Outcome: "ok", Data: data}
+}
