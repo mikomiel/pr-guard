@@ -12,7 +12,7 @@ fetch the public policy engine once, then run its consumer checks offline:
 
 ```sh
 git clone https://github.com/mikomiel/merge-guard.git .policy-engine
-git -C .policy-engine checkout --detach 647f49640a6d444b0b7481799df89ae376371f37
+git -C .policy-engine checkout --detach e7967c07fa04edab09f7a5028cefaedccccf91a3
 python3 -I scripts/check_policy.py
 ```
 
@@ -21,16 +21,35 @@ Use Go 1.27.5 and a C compiler for the race detector. Run `go mod tidy -diff`,
 `go test -race ./...` and `go build ./...`. Include a test that would have
 caught the bug. Update documentation for changes in behavior.
 
+When Go files change, CI also builds and tests on macOS, checks for known
+vulnerabilities and fuzzes the request decoders for a short fixed time. On a pull
+request it also starts the program from the macOS arm64 release archive. These
+checks are not required, but a failure stops an automatic merge. To repeat a
+fuzz run:
+
+```sh
+go test -run '^$' -fuzz '^FuzzRead$' -fuzztime 30s ./internal/contract
+go test -run '^$' -fuzz '^FuzzWorkspace$' -fuzztime 30s ./internal/contract
+go test -run '^$' -fuzz '^FuzzPublish$' -fuzztime 30s ./internal/contract
+```
+
+Go writes a failing input to `internal/contract/testdata/fuzz/`. Commit that
+file with the fix; `go test` then runs it every time.
+
 Commit locally with a public-safe identity. Review the full diff and messages.
 Run `bash scripts/scan.sh` before pushing. Use only synthetic examples; the
-scanner cannot recognize every private name. Never paste real configuration,
-credentials or unsanitized output into an issue, PR or test.
+scanner cannot recognize every private name. The scan uses only its own
+settings and stops if the checkout has a root `.gitleaksignore` file. Never
+paste real configuration, credentials or unsanitized output into an issue, PR
+or test.
 
 The required `public-content` job checks the result of the pinned merge-guard
 scan before running the local scanner. Both scans must pass. The shared scan
-uses the base branch's identifier checker and exact checksum exception on
-pull requests. The caller grants only `contents: read` and passes no
-repository secrets.
+uses the base branch's identifier checker and checksum exception on pull
+requests. The exception covers every version of one public Go module, so the
+local scan also compares each such line with the public Go checksum database.
+This step needs network access. The caller grants only `contents: read` and
+passes no repository secrets.
 
 ## Review and merge
 
@@ -47,14 +66,36 @@ relay or CI run completes and on a schedule. A historical green status alone
 cannot authorize a merge.
 
 Only paths explicitly listed in [.github/merge-guard.toml](.github/merge-guard.toml)
-are eligible for automatic merge. The list includes the synthetic example,
-benchmark program and usage guides. The two single-directory patterns cover
-`latency_*_bench.go` in `cmd/pr-guard-bench` and `read-*.md` in `docs/usage`.
+are eligible for automatic merge. The list includes the benchmark program and
+usage guides, but no source file of the released program. The two single-directory
+patterns cover `latency_*_bench.go` in `cmd/pr-guard-bench` and `read-*.md` in
+`docs/usage`.
 Keep security changes, identity and permission checks outside these paths.
 The owner can merge manually after the same checks. Changes to tests,
 dependencies, workflows, scripts, instructions, permissions, security,
 licensing or any unlisted file require a human merge.
-A merge does not publish a release.
+
+## Releases
+
+Use [Conventional Commits](https://www.conventionalcommits.org/). Release Please
+collects them in one release pull request, which owns the version and
+`CHANGELOG.md`. Do not edit either by hand. The owner publishes a release by
+merging that pull request. No other merge publishes anything.
+
+The merge creates the tag and a draft release. The tag starts
+[release.yml](.github/workflows/release.yml), which checks the tag, builds the
+archives with `scripts/build_release.sh`, attests them and publishes the draft
+with `SHA256SUMS`. A published release cannot change.
+
+To continue a failed release, run the failed jobs again or run
+`gh workflow run release.yml --ref vX.Y.Z`. If the code is wrong, release the
+next version. The [release actions](https://github.com/mikomiel/merge-guard/blob/main/docs/release-actions.md)
+describe the checks and their refusals. A failed `release-please` job is different:
+if a draft release exists already, do not run that job again. Follow
+[its section](https://github.com/mikomiel/merge-guard/blob/main/docs/release-actions.md#the-release-please-job-failed)
+of that document.
+
+## License
 
 By contributing you agree to the [code of conduct](CODE_OF_CONDUCT.md) and
 license your contribution under [Apache-2.0](LICENSE).

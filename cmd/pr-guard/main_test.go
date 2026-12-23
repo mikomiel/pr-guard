@@ -40,6 +40,7 @@ type response struct {
 			} `json:"annotations"`
 		} `json:"tools"`
 		IsError bool           `json:"isError"`
+		Meta    map[string]any `json:"_meta"`
 		Data    map[string]any `json:"structuredContent"`
 	} `json:"result"`
 }
@@ -97,7 +98,7 @@ func TestStdio(t *testing.T) {
 		}
 	}
 	for name, tc := range cases {
-		for _, extra := range []string{`"command":"example"`, `"program":"example"`, `"credentials":"example"`, `"env":{}`, `"repository":"other"`} {
+		for _, extra := range []string{`"command":"example"`, `"program":"example"`, `"credentials":"example"`, `"env":{}`, `"repo":"example"`} {
 			if tc.args != "{}" {
 				extra += ","
 			}
@@ -110,7 +111,16 @@ func TestStdio(t *testing.T) {
 			}
 		}
 		testCall(name, tc.args, tc.want)
-		testCall(name, strings.Replace(`{"repository":"example",`+tc.args[1:], ",}", "}", 1), tc.want)
+		named := strings.Replace(`{"repository":"example",`+tc.args[1:], ",}", "}", 1)
+		testCall(name, named, tc.want)
+		other := strings.Replace(named, "example", "other", 1) // Not visible to the caller.
+		testCall(name, other, "")
+		meta := call("tools/call", fmt.Sprintf(`{"name":%q,"arguments":%s}`, name, other)).Result.Meta
+		for key, want := range map[string]string{"outcome": "refused", "reason": "not_found", "field": "repository"} {
+			if got := meta["io.github.mikomiel/pr-guard-"+key]; got != want {
+				t.Errorf("%s %s: %s is %v, want %s", name, other, key, got, want)
+			}
+		}
 	}
 	for _, args := range []string{pr, `{"pull_request":1,"timeout_ms":1}`, `{"pull_request":1,"after":0}`,
 		`{"pull_request":1,"after":-1,"timeout_ms":1}`, `{"pull_request":1,"after":2,"timeout_ms":1}`,

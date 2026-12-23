@@ -9,4 +9,5 @@ traffic on stdout and diagnostics on stderr. Do not add a network listener
 or a background worker as part of the stdio adapter.
 
 Never self-approve, bypass checks or merge a pull request as its authoring
-agent. Publishing a tag, package or release requires a separate decision.
+agent. The owner publishes a release by merging its release pull request. Do not
+create a tag, package or release in another way.

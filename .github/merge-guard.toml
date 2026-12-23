@@ -20,9 +20,6 @@ ordinary = [
     "docs/usage.md",
     "docs/usage/read-*.md",
     "docs/benchmarks.md",
-    "internal/adapter/server.go",
-    "internal/adapter/example.go",
-    "cmd/pr-guard/main.go",
     "cmd/pr-guard-bench/main.go",
     "cmd/pr-guard-bench/latency_*_bench.go",
 ]
