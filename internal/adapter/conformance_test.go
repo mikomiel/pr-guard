@@ -138,6 +138,7 @@ func TestConformance(t *testing.T) {
 		if res.Reason == contract.BackendUnavailable {
 			t.Skip("the program does not support preview")
 		}
+		supported["preview"] = true
 		if res.Outcome != contract.Refused || res.Reason != contract.UnknownWorkspace {
 			t.Errorf("got %+v, want refused with unknown_workspace", res)
 		}
@@ -146,7 +147,7 @@ func TestConformance(t *testing.T) {
 		if base == "" {
 			t.Skip("creates a workspace, so it needs -base")
 		}
-		checkWorkspace(t, path, repo, base)
+		checkWorkspace(t, path, repo, base, supported["preview"])
 	})
 	// Last, because it ends the lease of the new workspace.
 	t.Run("release", func(t *testing.T) {
@@ -164,7 +165,7 @@ const testSession = "00000000000000000000000000000000000000000000000000000000000
 
 // checkWorkspace creates one workspace, but only after the program has refused
 // the requests that must not create one.
-func checkWorkspace(t *testing.T, path, repo, base string) {
+func checkWorkspace(t *testing.T, path, repo, base string, previews bool) {
 	prepare := func(session, repo, base string) contract.Response {
 		return askSession(t, path, session, "prepare", fmt.Sprintf(`{"repository":%q,"base":%q}`, repo, base))
 	}
@@ -220,7 +221,7 @@ func checkWorkspace(t *testing.T, path, repo, base string) {
 	preview := func() contract.Report {
 		res := askSession(t, path, testSession, "preview", fmt.Sprintf(`{"handle":%q}`, created.Handle))
 		report, _ := res.Data.(contract.Report)
-		if res.Reason != contract.BackendUnavailable && report.Workspace != created.Workspace {
+		if (previews || res.Reason != contract.BackendUnavailable) && report.Workspace != created.Workspace {
 			t.Errorf("preview: got %+v, want a report for %+v", res, created)
 		}
 		return report
