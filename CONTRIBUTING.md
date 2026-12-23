@@ -22,10 +22,10 @@ Use Go 1.27.5 and a C compiler for the race detector. Run `go mod tidy -diff`,
 caught the bug. Update documentation for changes in behavior.
 
 When Go files change, CI also builds and tests on macOS, checks for known
-vulnerabilities and fuzzes the request decoders for a short fixed time. On a pull
-request it also starts the program from the macOS arm64 release archive. These
-checks are not required, but a failure stops an automatic merge. To repeat a
-fuzz run:
+vulnerabilities and fuzzes the request decoders for a short fixed time. When a
+pull request changes the released program or its build, CI also starts it from both
+macOS release archives. These checks are not required, but a failure stops an
+automatic merge. To repeat a fuzz run:
 
 ```sh
 go test -run '^$' -fuzz '^FuzzRead$' -fuzztime 30s ./internal/contract
