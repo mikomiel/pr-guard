@@ -70,15 +70,21 @@ func (r Report) valid() bool {
 	return true
 }
 
-// Preview asks a session-bound backend for current changes and evidence.
-func Preview(ctx context.Context, backend func(context.Context, PreviewRequest) Response, version int, args json.RawMessage) Response {
-	req := PreviewRequest{Version: version}
-	bad := decodeFields(args, map[string]any{"handle": &req.Handle})
-	if bad == (problem{}) && !alias.MatchString(req.Handle) {
+// parseHandle reads arguments that hold nothing but a handle.
+func parseHandle(args json.RawMessage) (string, problem) {
+	var handle string
+	bad := decodeFields(args, map[string]any{"handle": &handle})
+	if bad == (problem{}) && !alias.MatchString(handle) {
 		bad = problem{InvalidValue, "handle"}
 	}
-	return dispatch(ctx, backend, version, req, bad, func(outcome Outcome, data Payload) bool {
+	return handle, bad
+}
+
+// Preview asks a session-bound backend for current changes and evidence.
+func Preview(ctx context.Context, backend func(context.Context, PreviewRequest) Response, version int, args json.RawMessage) Response {
+	handle, bad := parseHandle(args)
+	return dispatch(ctx, backend, version, PreviewRequest{version, handle}, bad, func(outcome Outcome, data Payload) bool {
 		r, ok := data.(Report)
-		return outcome == OK && ok && r.Handle == req.Handle && r.valid()
+		return outcome == OK && ok && r.Handle == handle && r.valid()
 	})
 }

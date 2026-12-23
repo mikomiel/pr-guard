@@ -186,7 +186,7 @@ func (c *client) status(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if v.Synthetic && v.PullRequest == 1 && v.Head == head && v.Check == "success" {
+		if v.Synthetic && v.PullRequest == 1 && v.Head == head && v.Conclusion == "success" {
 			return nil
 		}
 	} else {
@@ -195,7 +195,7 @@ func (c *client) status(ctx context.Context) error {
 			return err
 		}
 		v, _ := result.StructuredContent.(map[string]any)
-		if !result.IsError && v["synthetic"] == true && v["pull_request"] == json.Number("1") && v["head"] == head && v["check"] == "success" {
+		if !result.IsError && v["synthetic"] == true && v["pull_request"] == json.Number("1") && v["head"] == head && v["conclusion"] == "success" {
 			return nil
 		}
 	}

@@ -22,7 +22,8 @@ Use Go 1.27.5 and a C compiler for the race detector. Run `go mod tidy -diff`,
 caught the bug. Update documentation for changes in behavior.
 
 When Go files change, CI also builds and tests on macOS, checks for known
-vulnerabilities and fuzzes the request decoders for a short fixed time. These
+vulnerabilities and fuzzes the request decoders for a short fixed time. On a pull
+request it also starts the program from the macOS arm64 release archive. These
 checks are not required, but a failure stops an automatic merge. To repeat a
 fuzz run:
 
@@ -65,14 +66,36 @@ relay or CI run completes and on a schedule. A historical green status alone
 cannot authorize a merge.
 
 Only paths explicitly listed in [.github/merge-guard.toml](.github/merge-guard.toml)
-are eligible for automatic merge. The list includes the synthetic example,
-benchmark program and usage guides. The two single-directory patterns cover
-`latency_*_bench.go` in `cmd/pr-guard-bench` and `read-*.md` in `docs/usage`.
+are eligible for automatic merge. The list includes the benchmark program and
+usage guides, but no source file of the released program. The two single-directory
+patterns cover `latency_*_bench.go` in `cmd/pr-guard-bench` and `read-*.md` in
+`docs/usage`.
 Keep security changes, identity and permission checks outside these paths.
 The owner can merge manually after the same checks. Changes to tests,
 dependencies, workflows, scripts, instructions, permissions, security,
 licensing or any unlisted file require a human merge.
-A merge does not publish a release.
+
+## Releases
+
+Use [Conventional Commits](https://www.conventionalcommits.org/). Release Please
+collects them in one release pull request, which owns the version and
+`CHANGELOG.md`. Do not edit either by hand. The owner publishes a release by
+merging that pull request. No other merge publishes anything.
+
+The merge creates the tag and a draft release. The tag starts
+[release.yml](.github/workflows/release.yml), which checks the tag, builds the
+archives with `scripts/build_release.sh`, attests them and publishes the draft
+with `SHA256SUMS`. A published release cannot change.
+
+To continue a failed release, run the failed jobs again or run
+`gh workflow run release.yml --ref vX.Y.Z`. If the code is wrong, release the
+next version. The [release actions](https://github.com/mikomiel/merge-guard/blob/main/docs/release-actions.md)
+describe the checks and their refusals. A failed `release-please` job is different:
+if a draft release exists already, do not run that job again. Follow
+[its section](https://github.com/mikomiel/merge-guard/blob/main/docs/release-actions.md#the-release-please-job-failed)
+of that document.
+
+## License
 
 By contributing you agree to the [code of conduct](CODE_OF_CONDUCT.md) and
 license your contribution under [Apache-2.0](LICENSE).

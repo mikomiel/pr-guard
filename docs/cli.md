@@ -1,7 +1,7 @@
 # Command line
 
-[Build the executable](../README.md#build) first. `version`, `doctor`, `tools` and
-`read` write JSON to stdout and diagnostics to stderr.
+[Install](../README.md#install) or [build](../README.md#build) the executable first.
+`version`, `doctor`, `tools` and `read` write JSON to stdout and diagnostics to stderr.
 
 | Command | Result |
 | --- | --- |
@@ -15,8 +15,11 @@
 `version` prints:
 
 ```json
-{"contract_version":1,"name":"pr-guard","version":"dev"}
+{"contract_version":1,"name":"pr-guard","version":"0.1.0"}
 ```
+
+A build from a checkout reports the version that Go derives from Git, or `dev`
+without one.
 
 ## Doctor
 
@@ -28,8 +31,8 @@ wrapped here:
 {
   "version": 1,
   "outcome": "ok",
-  "data": {"synthetic": true, "repository": "example", "pull_request": 1, "head": "0123456789abcdef0123456789abcdef01234567", "check": "success"},
-  "build_version": "dev",
+  "data": {"synthetic": true, "repository": "example", "pull_request": 1, "head": "0123456789abcdef0123456789abcdef01234567", "conclusion": "success"},
+  "build_version": "0.1.0",
   "go_version": "go1.27.5",
   "contract_version": 1,
   "mcp_protocol_versions": ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"],
@@ -54,7 +57,7 @@ printf '%s\n' '{}' | ./pr-guard read --version 1 lanes
 ```
 
 ```json
-{"version":1,"outcome":"ok","data":{"synthetic":true,"repositories":["example"],"lanes":[{"lane":"example","repository":"example","pull_request":1,"head":"0123456789abcdef0123456789abcdef01234567"}]}}
+{"version":1,"outcome":"ok","data":{"synthetic":true,"repositories":["example"],"lanes":[{"handle":"example","repository":"example","base":"89abcdef0123456789abcdef0123456789abcdef","created_at":"2026-01-01T00:00:00Z","holder":"none","unresolved":false,"pull_request":1,"head":"0123456789abcdef0123456789abcdef01234567"}]}}
 ```
 
 Omitting `--version` selects contract version 1. Explicit versions are

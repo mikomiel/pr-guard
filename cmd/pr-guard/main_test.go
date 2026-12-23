@@ -39,6 +39,7 @@ type response struct {
 			} `json:"annotations"`
 		} `json:"tools"`
 		IsError bool           `json:"isError"`
+		Meta    map[string]any `json:"_meta"`
 		Data    map[string]any `json:"structuredContent"`
 	} `json:"result"`
 }
@@ -48,11 +49,11 @@ const pr = `{"pull_request":1}`
 const wait = `{"pull_request":1,"after":0,"timeout_ms":100}`
 
 var cases = map[string]struct{ args, want string }{
-	"status":               {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","check":"success"}`},
-	"lanes":                {"{}", `{"synthetic":true,"repositories":["example"],"lanes":[{"lane":"example","repository":"example","pull_request":1,"head":"` + head + `"}]}`},
-	"publish_requirements": {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","required_checks":["test"]}`},
+	"status":               {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","conclusion":"success"}`},
+	"lanes":                {"{}", `{"synthetic":true,"repositories":["example"],"lanes":[{"handle":"example","repository":"example","base":"89abcdef0123456789abcdef0123456789abcdef","created_at":"2026-01-01T00:00:00Z","holder":"none","unresolved":false,"pull_request":1,"head":"` + head + `"}]}`},
+	"publish_requirements": {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","required_checks":[{"name":"test"}]}`},
 	"workflow_status":      {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","state":"open","draft":false}`},
-	"ci_status":            {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","run":1,"attempt":1,"check":"test","conclusion":"success"}`},
+	"ci_status":            {pr, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","checks":[{"name":"test","run":1,"attempt":1,"conclusion":"success"}]}`},
 	"wait_event":           {wait, `{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","run":1,"attempt":1,"cursor":1,"event":"ci_completed"}`},
 }
 
@@ -96,7 +97,7 @@ func TestStdio(t *testing.T) {
 		}
 	}
 	for name, tc := range cases {
-		for _, extra := range []string{`"command":"example"`, `"program":"example"`, `"credentials":"example"`, `"env":{}`, `"repository":"other"`} {
+		for _, extra := range []string{`"command":"example"`, `"program":"example"`, `"credentials":"example"`, `"env":{}`, `"repo":"example"`} {
 			if tc.args != "{}" {
 				extra += ","
 			}
@@ -109,7 +110,16 @@ func TestStdio(t *testing.T) {
 			}
 		}
 		testCall(name, tc.args, tc.want)
-		testCall(name, strings.Replace(`{"repository":"example",`+tc.args[1:], ",}", "}", 1), tc.want)
+		named := strings.Replace(`{"repository":"example",`+tc.args[1:], ",}", "}", 1)
+		testCall(name, named, tc.want)
+		other := strings.Replace(named, "example", "other", 1) // Not visible to the caller.
+		testCall(name, other, "")
+		meta := call("tools/call", fmt.Sprintf(`{"name":%q,"arguments":%s}`, name, other)).Result.Meta
+		for key, want := range map[string]string{"outcome": "refused", "reason": "not_found", "field": "repository"} {
+			if got := meta["io.github.mikomiel/pr-guard-"+key]; got != want {
+				t.Errorf("%s %s: %s is %v, want %s", name, other, key, got, want)
+			}
+		}
 	}
 	for _, args := range []string{pr, `{"pull_request":1,"timeout_ms":1}`, `{"pull_request":1,"after":0}`,
 		`{"pull_request":1,"after":-1,"timeout_ms":1}`, `{"pull_request":1,"after":2,"timeout_ms":1}`,
