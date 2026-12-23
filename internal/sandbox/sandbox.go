@@ -49,6 +49,9 @@ func Git(ctx context.Context, dir string, args ...string) *exec.Cmd {
 // an empty directory with an absolute path. Only the given principals can
 // use it.
 func New(ctx context.Context, dir string, principals ...string) (*Sandbox, error) {
+	if !filepath.IsAbs(dir) { // Git would use the caller's current directory.
+		return nil, fmt.Errorf("directory %q is not an absolute path", dir)
+	}
 	if out, err := Git(ctx, dir, "init", "--bare", "--template=", "--initial-branch=main", "sample.git").CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("init: %w: %s", err, out)
 	}
