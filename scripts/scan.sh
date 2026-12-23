@@ -18,12 +18,15 @@ scan() {
   gitleaks "$@" --config "$config" --redact=100 --no-banner --exit-code 23 \
     --ignore-gitleaks-allow --gitleaks-ignore-path "$tools/empty"
 }
-# Always scan stdin as text: start it with more text than the scanner buffers.
-# The blank lines let the scanner read the lead as its own block.
+# Always scan stdin as text: start it with more text than one scanner read
+# (100 kB). That read then ends at a blank line inside this lead.
+lead() {
+  printf 'text%.0s\n\n' {1..25000}
+}
 scan_text() {
   local config="$1"
   shift
-  { printf 'text%.0s\n\n' {1..25000}; cat; } | scan "$config" stdin "$@"
+  { lead; cat; } | scan "$config" stdin "$@"
 }
 scan default.toml git --log-opts='--all --diff-merges=first-parent' .
 scan default.toml dir .
@@ -63,6 +66,10 @@ sample_scans() (
   expect "$1" scan_blobs --log-level error < sample.txt
 )
 # The start of a stream must not decide whether the rest is scanned.
+if (( $(lead | wc -c) <= 100000 )); then
+  echo "The lead must be longer than one scanner read" >&2
+  exit 1
+fi
 { printf '     '; printf 'ustar %.0s' {1..60}; printf '\n%s\n' "$key"; } > "$tools/lead.txt"
 expect 23 scan_text default.toml --log-level error < "$tools/lead.txt"
 expect 23 scan_blobs --log-level error < "$tools/lead.txt"
@@ -77,3 +84,13 @@ blobs | scan_blobs
   git log --all --format='%an %ae %cn %ce%n%B' --name-only --diff-merges=first-parent
   blobs
 } | python3 -I scripts/check_public.py
+# The exception accepts any version, so compare each exempt line with the
+# public checksum database. A well-formed but altered checksum must fail.
+python3 -I scripts/check_sums_test.py
+blobs | python3 -I scripts/check_sums.py
+code=0
+message=$(python3 -I scripts/check_sums.py <<< "${checksum%Q=}U=" 2>&1) || code=$?
+if [[ $code != 1 || $message != *"checksum differs"* ]]; then
+  echo "Checksum regression check failed (exit $code)" >&2
+  exit 1
+fi

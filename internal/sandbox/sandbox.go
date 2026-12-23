@@ -4,6 +4,7 @@ package sandbox
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"os"
 	"os/exec"
@@ -21,6 +22,9 @@ import (
 type Sandbox struct {
 	Lease time.Duration    // Whole seconds. Change it only between calls.
 	Now   func() time.Time // The clock. Change it only between calls.
+	// NewHandle names a workspace. By default the name is random, because a number
+	// would reveal the workspaces of others. Change it only between calls.
+	NewHandle func() string
 
 	mu      sync.Mutex
 	root    string
@@ -80,6 +84,8 @@ done
 	return Open(dir, &Records{JSON: []byte("{}")}, principals...)
 }
 
+func randomHandle() string { return "work-" + strings.ToLower(rand.Text()) }
+
 // Open continues with the directory and records of an earlier Sandbox, as a
 // restarted backend would. Do not use the earlier one again.
 func Open(dir string, records *Records, principals ...string) (*Sandbox, error) {
@@ -91,7 +97,7 @@ func Open(dir string, records *Records, principals ...string) (*Sandbox, error) 
 	if err != nil {
 		return nil, err
 	}
-	s := &Sandbox{Lease: DefaultLease, Now: time.Now, root: dir, parent: parent, source: source,
+	s := &Sandbox{Lease: DefaultLease, Now: time.Now, NewHandle: randomHandle, root: dir, parent: parent, source: source,
 		allowed: map[string]bool{}, records: records, dirs: map[string]os.FileInfo{}, busy: map[string]bool{}}
 	for _, principal := range principals {
 		s.allowed[principal] = true
@@ -136,12 +142,9 @@ func (s *Sandbox) Prepare(ctx context.Context, by Caller, req contract.PrepareRe
 	if err != nil || strings.TrimSpace(string(tip)) != req.Base {
 		return refused
 	}
-	// The number reveals that other workspaces exist. A real backend must not do
-	// that. Never reuse a handle that has a record.
-	handle := ""
-	for n, taken := len(lanes)+1, true; taken; n++ {
-		handle = fmt.Sprintf("work-%d", n)
-		_, taken = lanes[handle]
+	handle := s.NewHandle()
+	for lanes[handle] != (record{}) {
+		handle = s.NewHandle() // Never reuse a handle that has a record.
 	}
 	path := filepath.Join(s.root, handle)
 	now := s.Now()

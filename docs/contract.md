@@ -19,8 +19,9 @@ report observations, not permission to publish or merge.
 | `ci_status` | `{"pull_request":1}` | `checks`: one entry with `name` (`test`), `run` and `attempt` (both 1) and `conclusion` (`success`) |
 | `wait_event` | `{"pull_request":1,"after":0,"timeout_ms":100}` | `cursor` and `event`. Except for a timeout, also `run` and `attempt`. |
 
-Every operation also accepts an optional [`repository`](#repositories). Missing,
-mistyped or extra fields are invalid. Do not send secrets or execution settings.
+Every operation also accepts an optional [`repository`](#repositories). Missing
+required fields, mistyped fields and extra fields are invalid. Do not send
+secrets or execution settings.
 
 ### Repositories
 
@@ -92,8 +93,10 @@ A backend must also follow these rules:
 - It maps every other conclusion of its forge, such as neutral, timed out, stale
   or waiting for approval, to one of the values above. It must never map an
   unclear one to `success`.
-- `head` is a full lowercase commit ID (40 or 64 hex digits). A name is not empty
-  and is valid text.
+- `head` is a full lowercase commit ID (40 or 64 hex digits). A name is not empty,
+  is valid text and does not contain the replacement character U+FFFD.
+- `run` and `attempt` start at 1 and come together. A 0 counts as missing. An
+  event other than `timeout` needs both.
 
 The adapter checks the format, the allowed values and that the result matches the
 request. If one of these checks fails, the outcome is `uncertain`, never `ok`. It
@@ -222,12 +225,14 @@ and simulate a mutation. No write operation is exposed.
 ## Workspace operations (contract only)
 
 Neither the CLI nor the MCP server exposes workspace operations. Only test
-backends implement these contracts. A backend must check these conditions in this
-order, before those of the operation itself:
+backends implement these contracts. The
+[ownership design](design/ownership-recovery.md) explains why the rules below
+exist. A backend must check these conditions in this order, before those of the
+operation itself:
 
 | Condition | Reason |
 | --- | --- |
-| The backend uses principals but finds none for the call, or it cannot read its records. | `backend_unavailable` |
+| All requests, reads included: the backend cannot read its records, or it uses principals and the call has no principal that it knows. A missing connection label is not this case. | `backend_unavailable` |
 | `claim` and writes: the call has no connection label. `claim`: the backend has no principals. | `backend_unavailable` |
 | The handle is unknown or belongs to another principal. The reply must be the same for both. | `unknown_workspace` |
 | `claim` and writes: a write to the workspace is running. | `busy` |

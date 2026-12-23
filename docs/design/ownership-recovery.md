@@ -1,8 +1,12 @@
 # Ownership after a lost connection
 
 Status: accepted by the maintainer on 2026-12-22 for
-[#40](https://github.com/mikomiel/pr-guard/issues/40). Nothing here is
-implemented yet.
+[#40](https://github.com/mikomiel/pr-guard/issues/40). The
+[contract](../contract.md#workspace-operations-contract-only) defines `claim`,
+`release` and leases. Only the synthetic
+[test backend](../../internal/sandbox/ownership.go) implements them. No live
+backend exists, and neither the command line nor the MCP server exposes them. The
+parts for #17 to #20 do not exist yet.
 
 ## Problem
 
