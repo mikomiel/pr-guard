@@ -45,7 +45,7 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 	res := contract.Response{Outcome: contract.Invalid}
 	switch {
 	case len(args) == 1 && args[0] == "version":
-		result = map[string]any{"name": "pr-guard", "version": "dev", "contract_version": contract.Version}
+		result = map[string]any{"name": "pr-guard", "version": adapter.BuildVersion(), "contract_version": contract.Version}
 		res.Outcome = contract.OK
 	case len(args) == 1 && args[0] == "doctor":
 		d := doctor(ctx, adapter.NewServer(), backend)

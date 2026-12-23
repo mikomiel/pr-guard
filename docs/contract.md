@@ -19,8 +19,9 @@ report observations, not permission to publish or merge.
 | `ci_status` | `{"pull_request":1}` | `checks`: one entry with `name` (`test`), `run` and `attempt` (both 1) and `conclusion` (`success`) |
 | `wait_event` | `{"pull_request":1,"after":0,"timeout_ms":100}` | `cursor` and `event`. Except for a timeout, also `run` and `attempt`. |
 
-Every operation also accepts an optional [`repository`](#repositories). Missing,
-mistyped or extra fields are invalid. Do not send secrets or execution settings.
+Every operation also accepts an optional [`repository`](#repositories). Missing
+required fields, mistyped fields and extra fields are invalid. Do not send
+secrets or execution settings.
 
 ### Repositories
 
@@ -93,8 +94,10 @@ A backend must also follow these rules:
 - It maps every other conclusion of its forge, such as neutral, timed out, stale
   or waiting for approval, to one of the values above. It must never map an
   unclear one to `success`.
-- `head` is a full lowercase commit ID (40 or 64 hex digits). A name is not empty
-  and is valid text.
+- `head` is a full lowercase commit ID (40 or 64 hex digits). A name is not empty,
+  is valid text and does not contain the replacement character U+FFFD.
+- `run` and `attempt` start at 1 and come together. A 0 counts as missing. An
+  event other than `timeout` needs both.
 
 The adapter checks the format, the allowed values and that the result matches the
 request. If one of these checks fails, the outcome is `uncertain`, never `ok`. It
@@ -291,7 +294,8 @@ must outlive the program must leave the group and not keep its stdout.
 
 Neither the CLI nor the MCP server exposes workspace operations. Only test
 backends implement these contracts, and none implements `claim` or `release` yet.
-A backend must check these conditions in this order, before those of the
+The [ownership design](design/ownership-recovery.md) explains why the rules below
+exist. A backend must check these conditions in this order, before those of the
 operation itself:
 
 | Condition | Reason |
@@ -373,7 +377,7 @@ uncertain reply, look for the workspace in `lanes` by its `base` and
 `created_at` rather than repeating the request.
 
 Run `go test -race ./internal/... -run TestPrepare` to exercise two sessions
-and real linked Git worktrees. Only the [test backend](../internal/adapter/prepare_test.go)
+and real linked Git worktrees. Only the [test backend](../internal/sandbox/sandbox.go)
 creates them, under an exclusively controlled temporary directory. It models
 substitution between calls, not a hostile process racing filesystem access.
 
@@ -405,7 +409,7 @@ full commit IDs `base` and `expected_tip`, the preview `snapshot` and an exact
 list of intended `paths` (both names for a rename). The backend owns the
 branch, destination and check evidence.
 
-Run `go test -race ./internal/... -run TestPublish`. The [test backend](../internal/adapter/publish_test.go)
+Run `go test -race ./internal/... -run TestPublish`. The [test backend](../internal/sandbox/publish.go)
 owns a temporary worktree and a local bare remote. It accepts one fully staged
 change from a detached HEAD onto a branch already at the prepared base. It
 rechecks ownership, revisions, scope, snapshot and simulated checks before writing.
