@@ -19,12 +19,12 @@ assert set(rules.ordinary_paths) == {
     "docs/cli.md", "docs/contract.md", "examples/backend/main.go",
     "cmd/pr-guard-bench/main.go", "cmd/pr-guard-bench/latency_*_bench.go",
     "internal/contract/*.go", "internal/sandbox/*.go", "internal/sandbox/forge/*.go",
-    "internal/adapter/backend.go", "internal/adapter/example.go", "internal/adapter/example_test.go",
+    "internal/adapter/backend.go", "internal/adapter/example_test.go",
 }
 for path in ("docs/usage/read-status.md", "docs/benchmarks.md", "cmd/pr-guard-bench/main.go",
              "cmd/pr-guard-bench/latency_status_bench.go", "internal/contract/contract.go",
              "internal/contract/contract_test.go", "internal/sandbox/publish.go",
-             "internal/sandbox/forge/forge.go", "internal/adapter/example.go"):
+             "internal/sandbox/forge/forge.go", "internal/adapter/backend.go"):
     assert policy.ordinary(path, rules), path
 for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/review.py",
              "scripts/check_policy.py", "go.mod", "go.sum", "AGENTS.md", "LICENSE", "SECURITY.md",
@@ -32,7 +32,7 @@ for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/re
              *(f"internal/adapter/{name}_test.go" for name in (
                  "conformance", "contract", "prepare", "preview", "publish", "reason")),
              ".release-please-manifest.json", "release-please-config.json",
-             "internal/adapter/resolver.go", "internal/adapter/resolver_test.go",
+             "internal/adapter/example.go", "internal/adapter/resolver.go", "internal/adapter/resolver_test.go",
              "internal/adapter/server.go", "internal/adapter/program.go", "internal/adapter/program_unix.go",
              "internal/adapter/program_test.go", "internal/adapter/new.go", "internal/adapter/AGENTS.md",
              "cmd/pr-guard/main.go", "cmd/pr-guard/backend.go", "cmd/pr-guard/main_test.go",

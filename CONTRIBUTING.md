@@ -68,8 +68,10 @@ cannot authorize a merge.
 Only paths explicitly listed in [.github/merge-guard.toml](.github/merge-guard.toml)
 are eligible for automatic merge. The list covers the guides, the contract, the
 examples and the synthetic test backend. It does not cover the code that starts,
-selects and runs a backend, the MCP server, or the tests of these parts. A pattern
-covers one directory, and a new file in `internal/adapter` is not on the list.
+selects and runs a backend, the MCP server and its tool inputs, or the tests of these
+parts. A pattern covers one directory, and a new file in `internal/adapter` is not on
+the list. The contract is program code: it checks requests and replies. The owner
+accepts its automatic merge after an App approval of the exact head and green checks.
 Keep security changes, identity and permission checks of the program outside these
 paths. The ownership rules in `internal/sandbox` are on the list because they are
 test code: `scripts/check_policy.py` fails if the program imports that package.
