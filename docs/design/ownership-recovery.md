@@ -3,8 +3,10 @@
 Status: accepted by the maintainer on 2026-12-22 for
 [#40](https://github.com/mikomiel/pr-guard/issues/40). The
 [contract](../contract.md#workspace-operations-contract-only) defines `claim`,
-`release` and leases, but no backend implements them yet. The parts for #17 to
-#20 do not exist yet.
+`release` and leases. Only the synthetic
+[test backend](../../internal/sandbox/ownership.go) implements them, and its
+`publish` does not check the holder yet. The parts for #17 to #20 do not exist
+yet.
 
 ## Problem
 

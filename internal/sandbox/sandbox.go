@@ -4,36 +4,30 @@ package sandbox
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/mikomiel/pr-guard/internal/contract"
 )
 
-// Owner labels the session that prepared a workspace.
-type Owner = [sha256.Size]byte
-
 // Sandbox owns an entire disposable directory, including the repository, and
 // serializes its operations. Only its caller may also write there.
 type Sandbox struct {
+	Lease time.Duration    // Whole seconds. Change it only between calls.
+	Now   func() time.Time // The clock. Change it only between calls.
+
 	mu      sync.Mutex
 	root    string
 	parent  os.FileInfo
 	source  os.FileInfo
-	allowed map[Owner]bool
-	lanes   map[string]reservation
-}
-
-type reservation struct {
-	base  string
-	owner Owner
-	dir   os.FileInfo
-	link  string
+	allowed map[string]bool // By principal.
+	records *Records
+	dirs    map[string]os.FileInfo // Workspace directories by handle.
 }
 
 // Git builds a command that ignores the user's and the system's configuration.
@@ -45,8 +39,9 @@ func Git(ctx context.Context, dir string, args ...string) *exec.Cmd {
 }
 
 // New creates the bare repository sample.git with two commits on main in dir,
-// an empty directory with an absolute path. Only the given owners can use it.
-func New(ctx context.Context, dir string, owners ...Owner) (*Sandbox, error) {
+// an empty directory with an absolute path. Only the given principals can
+// use it.
+func New(ctx context.Context, dir string, principals ...string) (*Sandbox, error) {
 	parent, err := os.Lstat(dir)
 	if err != nil {
 		return nil, err
@@ -87,9 +82,10 @@ done
 	if err != nil {
 		return nil, err
 	}
-	s := &Sandbox{root: dir, parent: parent, source: source, allowed: map[Owner]bool{}, lanes: map[string]reservation{}}
-	for _, owner := range owners {
-		s.allowed[owner] = true
+	s := &Sandbox{Lease: DefaultLease, Now: time.Now, root: dir, parent: parent, source: source,
+		allowed: map[string]bool{}, records: &Records{JSON: []byte("{}")}, dirs: map[string]os.FileInfo{}}
+	for _, principal := range principals {
+		s.allowed[principal] = true
 	}
 	return s, nil
 }
@@ -98,7 +94,8 @@ done
 func (s *Sandbox) Workspaces() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.lanes)
+	lanes, _ := s.records.load()
+	return len(lanes)
 }
 
 func sameDir(path string, want os.FileInfo) bool {
@@ -107,11 +104,15 @@ func sameDir(path string, want os.FileInfo) bool {
 }
 
 // Prepare adds a detached worktree at the current tip of main.
-func (s *Sandbox) Prepare(ctx context.Context, id Owner, req contract.PrepareRequest) contract.Response {
+func (s *Sandbox) Prepare(ctx context.Context, by Caller, req contract.PrepareRequest) contract.Response {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	lanes, ok := s.lanesLocked(by)
+	if !ok || by.Label == (Label{}) {
+		return refuse(req.Version, contract.BackendUnavailable)
+	}
 	refused := contract.Response{Version: req.Version, Outcome: contract.Refused}
-	if !s.allowed[id] || req.Repository != "sample" || !sameDir(s.root, s.parent) {
+	if req.Repository != "sample" || !sameDir(s.root, s.parent) {
 		return refused
 	}
 	repo := filepath.Join(s.root, "sample.git")
@@ -122,7 +123,13 @@ func (s *Sandbox) Prepare(ctx context.Context, id Owner, req contract.PrepareReq
 	if err != nil || strings.TrimSpace(string(tip)) != req.Base {
 		return refused
 	}
-	handle := fmt.Sprintf("work-%d", len(s.lanes)+1)
+	// The number reveals that other workspaces exist. A real backend must not do
+	// that. Never reuse a handle that has a record.
+	handle := ""
+	for n, taken := len(lanes)+1, true; taken; n++ {
+		handle = fmt.Sprintf("work-%d", n)
+		_, taken = lanes[handle]
+	}
 	path := filepath.Join(s.root, handle)
 	// Git accepts an existing empty directory. Reserve the name first.
 	if os.Mkdir(path, 0700) != nil {
@@ -137,27 +144,31 @@ func (s *Sandbox) Prepare(ctx context.Context, id Owner, req contract.PrepareReq
 	if err != nil || !sameDir(path, dir) {
 		return unknown
 	}
-	s.lanes[handle] = reservation{req.Base, id, dir, string(link)}
+	s.dirs[handle] = dir
+	now := s.Now()
+	s.saveLocked(handle, record{Principal: by.Principal, Base: req.Base, Created: now, Holder: by.label(), LeaseEnd: now.Add(s.Lease), Link: string(link)})
 	return contract.Response{Version: req.Version, Outcome: contract.OK, Data: contract.Workspace{
 		Repository: req.Repository, Base: req.Base, Handle: handle,
 	}}
 }
 
-// Resolve returns the directory of an owned, unchanged workspace, or "".
-func (s *Sandbox) Resolve(id Owner, handle string) string {
+// Resolve returns the directory of an unchanged workspace of the principal, or "".
+func (s *Sandbox) Resolve(by Caller, handle string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.resolveLocked(id, handle)
+	lane, reason := s.findLocked(by, handle)
+	if reason != "" {
+		return ""
+	}
+	return s.pathLocked(handle, lane)
 }
 
-func (s *Sandbox) resolveLocked(id Owner, handle string) string {
-	w, ok := s.lanes[handle]
-	if !ok || !s.allowed[id] || w.owner != id || !sameDir(s.root, s.parent) ||
-		!sameDir(filepath.Join(s.root, "sample.git"), s.source) {
+func (s *Sandbox) pathLocked(handle string, lane record) string {
+	if !sameDir(s.root, s.parent) || !sameDir(filepath.Join(s.root, "sample.git"), s.source) {
 		return ""
 	}
 	path := filepath.Join(s.root, handle)
-	if !sameDir(path, w.dir) {
+	if !sameDir(path, s.dirs[handle]) {
 		return ""
 	}
 	file := filepath.Join(path, ".git")
@@ -165,7 +176,7 @@ func (s *Sandbox) resolveLocked(id Owner, handle string) string {
 	if err != nil || !info.Mode().IsRegular() {
 		return ""
 	}
-	if link, err := os.ReadFile(file); err != nil || string(link) != w.link {
+	if link, err := os.ReadFile(file); err != nil || string(link) != lane.Link {
 		return ""
 	}
 	return path
