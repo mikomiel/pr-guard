@@ -18,6 +18,8 @@ type Publisher struct {
 	Checked         string            // Snapshot that Checks belongs to.
 	Checks          map[string]string // Evidence by requirement name.
 	Lose            string            // Drop the reply after "commit" or "push".
+	BeforeCommit    func()            // Runs after the checks, before the first effect.
+	BeforePush      func()            // Runs after the commit, during the write.
 	Commits, Pushes int               // Commits created and pushes attempted.
 }
 
@@ -73,10 +75,14 @@ func revision(ctx context.Context, dir, ref string) string {
 
 // Publish commits the staged change and pushes it once.
 func (p *Publisher) Publish(ctx context.Context, by Caller, req contract.PublishRequest) contract.Response {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	end, reason := p.begin(by, req.Handle)
+	if reason != "" {
+		return refuse(req.Version, reason)
+	}
+	accepted := false
+	defer func() { end(accepted) }()
 	refused := contract.Response{Version: req.Version, Outcome: contract.Refused}
-	observed := p.previewLocked(ctx, by, contract.PreviewRequest{Version: req.Version, Handle: req.Handle})
+	observed := p.report(ctx, by, contract.PreviewRequest{Version: req.Version, Handle: req.Handle})
 	r, ok := observed.Data.(contract.Report)
 	if !ok || observed.Outcome != contract.OK || r.Base != req.Base || r.Snapshot != req.Snapshot ||
 		p.Checked != r.Snapshot || !matchesScope(r.Changes, req.Paths) {
@@ -99,6 +105,13 @@ func (p *Publisher) Publish(ctx context.Context, by Caller, req contract.Publish
 	if !ok || exit.ExitCode() != 1 || ctx.Err() != nil {
 		return refused
 	}
+	if p.BeforeCommit != nil {
+		p.BeforeCommit()
+	}
+	if !p.mark(req.Handle, true) {
+		return refuse(req.Version, contract.BackendUnavailable)
+	}
+	accepted = true
 	unknown := contract.Response{Version: req.Version, Outcome: contract.Uncertain}
 	tree, err := Git(ctx, path, "write-tree").Output()
 	if err != nil {
@@ -122,6 +135,9 @@ func (p *Publisher) Publish(ctx context.Context, by Caller, req contract.Publish
 	if p.Lose == "commit" {
 		return unknown
 	}
+	if p.BeforePush != nil {
+		p.BeforePush()
+	}
 	p.Pushes++
 	err = Git(ctx, path, "push", p.Remote, commit+":"+p.Ref).Run()
 	if revision(ctx, p.Remote, p.Ref) != commit {
@@ -132,5 +148,6 @@ func (p *Publisher) Publish(ctx context.Context, by Caller, req contract.Publish
 		unknown.Data = evidence
 		return unknown
 	}
+	p.mark(req.Handle, false) // If this fails, the publication is still confirmed.
 	return contract.Response{Version: req.Version, Outcome: contract.OK, Data: evidence}
 }
