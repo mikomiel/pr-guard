@@ -106,13 +106,12 @@ func TestConformance(t *testing.T) {
 	} {
 		t.Run("unknown "+name, func(t *testing.T) {
 			res := askRead(t, path, "status", args)
-			switch {
-			case res.Reason == contract.BackendUnavailable && !supported["status"]:
+			if res.Reason == contract.BackendUnavailable && !supported["status"] {
 				t.Skip("the program does not support status")
-			case res.Outcome == contract.Refused && res.Reason == contract.NotFound:
-			case name == "pull_request" && res.Outcome == contract.Invalid && res.Reason == contract.InvalidValue:
-			default:
-				t.Errorf("got %+v, want refused with not_found", res)
+			}
+			limited := name == "pull_request" && res.Reason == contract.InvalidValue
+			if res.Reason != contract.NotFound && !limited || res.Field != name {
+				t.Errorf("got %+v, want refused with not_found for %s", res, name)
 			}
 		})
 	}

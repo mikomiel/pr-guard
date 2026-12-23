@@ -41,9 +41,10 @@ Results always name their repository. The built-in example has one, `example`.
 
 ### Limits
 
-Integers outside these bounds are invalid. A backend can allow less, but always
-allows the minimum. It rejects other values with `invalid_value` and the name of
-the argument in `field`, and never changes a value.
+Integers outside these bounds are invalid. A backend can set a lower maximum. It
+rejects a number above it with `invalid_value` and the name of the argument in
+`field`, and never changes a value. If a number is within the bounds, but the
+target does not exist, the answer is `not_found`, also with the argument in `field`.
 
 | Argument | Contract | Built-in example |
 | --- | --- | --- |
