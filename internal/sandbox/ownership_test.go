@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sync"
 	"testing"
 	"time"
@@ -38,6 +39,8 @@ func newOwnership(t *testing.T) *ownership {
 	}
 	o := &ownership{s, t, revision(t.Context(), filepath.Join(dir, "sample.git"), "refs/heads/main"), time.Unix(1<<30, 0)}
 	s.Now = func() time.Time { return o.now }
+	n := 0
+	s.NewHandle = func() string { n++; return fmt.Sprintf("work-%d", n) }
 	if res := o.prepare(alice); res.Outcome != contract.OK {
 		t.Fatalf("prepare: %+v", res)
 	}
@@ -265,7 +268,25 @@ func TestOwnershipPrincipal(t *testing.T) {
 	}
 }
 
-// A gap in the numbers must not give away the handle of another workspace.
+// A handle must not show how many workspaces other principals have.
+func TestOwnershipHandles(t *testing.T) {
+	o := newOwnership(t)
+	s, err := New(t.Context(), t.TempDir(), "alice", "bob") // With the default names.
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Sandbox = s
+	seen := map[string]bool{}
+	for _, by := range []Caller{alice, copied, alice} {
+		got, ok := o.prepare(by).Data.(contract.Workspace)
+		if !ok || !regexp.MustCompile(`^work-[a-z2-7]{26}$`).MatchString(got.Handle) || seen[got.Handle] {
+			t.Fatalf("got %+v", got)
+		}
+		seen[got.Handle] = true
+	}
+}
+
+// A handle that has a record must not be used again.
 func TestOwnershipNumbering(t *testing.T) {
 	o := newOwnership(t)
 	foreign := record{Principal: "bob", Base: o.base}
