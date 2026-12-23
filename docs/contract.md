@@ -41,8 +41,9 @@ Results always name their repository. The built-in example has one, `example`.
 
 ### Limits
 
-Integers outside these bounds are invalid. A backend can allow less. It then
-rejects the value with `invalid_value` and never changes it.
+Integers outside these bounds are invalid. A backend can allow less, but always
+allows the minimum. It rejects other values with `invalid_value` and the name of
+the argument in `field`, and never changes a value.
 
 | Argument | Contract | Built-in example |
 | --- | --- | --- |
@@ -81,7 +82,7 @@ connection.
   confirmed end). `pull_request` and `head` are both absent if the workspace has
   no pull request. A backend without workspaces returns an empty list.
 - **`status`:** the backend decides how it combines all checks into one
-  `conclusion`.
+  `conclusion`. Without any check, it is `pending`, never `success`.
 - **`publish_requirements`:** different required checks can have the same `name`.
 - **`ci_status`:** `checks` has only the current result of each check. Superseded
   attempts and statuses are left out. Entries with the same `name` are different
@@ -226,10 +227,10 @@ and simulate a mutation. No write operation is exposed.
 
 ## Backend programs
 
-A backend program is one executable on Linux or macOS. The operator chooses it
-with [`--backend`](cli.md#backend) when starting the adapter. A client cannot
-choose it, or pass it arguments or environment variables. The adapter starts it
-once for each valid request and never retries.
+A backend program is one executable, supported on Linux and macOS. The operator
+chooses it with [`--backend`](cli.md#backend) when starting the adapter. A client
+cannot choose it, or pass it arguments or environment variables. The adapter
+starts it once for each valid request and never retries.
 
 The program reads one JSON object from stdin, up to the end of the stream:
 
@@ -261,8 +262,12 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
   forge as untrusted.
 - A program that does not support the version or the operation does nothing and
   answers `refused` with `backend_unavailable`. It may support only some reads.
+- Leave out `reason`, `field` and `data` if they have no value, and add no other
+  names.
 - If `after` does not fit the current head, also when the head changes during
-  the wait, `wait_event` answers `refused` and never a timeout.
+  the wait, `wait_event` answers `refused` without a reason and never a timeout.
+  The request does not name the head. Make cursors from which the program can
+  tell the head that they belong to, for example from its own records.
 
 | What happens | Outcome |
 | --- | --- |
@@ -292,6 +297,27 @@ must outlive the program must leave the group and not keep its stdout.
 If the client disconnects, or the adapter gets SIGINT, SIGTERM or SIGHUP, the
 adapter stops running reads in this way and then exits. Their results can be
 lost. A second signal ends the adapter at once and can leave programs running.
+
+### Write and check a program
+
+Start from the [example program](../examples/backend/main.go), which answers from
+fixed data. Go closes files in child processes: if a child must keep a lock, pass
+the locked file in `cmd.ExtraFiles`.
+
+To check your program, run this in a source checkout of the same version as your
+adapter. Name a repository and a pull request that the program can read. Choose
+one that gets no push during the test, because a push can make a cursor invalid:
+
+```sh
+go test ./internal/adapter -run TestConformance -v -args \
+  -backend=/usr/local/bin/my-backend -repository=sample -pull-request=7
+```
+
+The test sends only reads. It skips those that the program does not support.
+It checks the format and the refusals, but cannot tell whether an answer is true
+or a list is complete. A failure shows what is wrong, often with the program's
+reply. It shows stderr only if the program itself fails, for example with another
+exit status. Both can contain private data.
 
 ## Workspace operations (contract only)
 
