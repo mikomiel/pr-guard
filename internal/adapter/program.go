@@ -1,0 +1,294 @@
+package adapter
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"time"
+
+	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// Limits for one request to a backend program. docs/contract.md repeats them.
+const (
+	maxMessage  = 1 << 20 // Request and reply, each.
+	maxStderr   = 64 << 10
+	readLimit   = 60 * time.Second
+	waitMargin  = 10 * time.Second // Beyond the timeout of a wait_event.
+	stopGrace   = 2 * time.Second  // Between SIGTERM and SIGKILL.
+	maxPrograms = 16
+	maxWaits    = 8 // Less than maxPrograms, so that waits never block a read.
+)
+
+// Program starts one executable, chosen by the operator, for each request.
+type Program struct {
+	// Stderr receives the start of the program's own diagnostics, which can hold
+	// private data. By default they are discarded.
+	Stderr io.Writer
+
+	path         string
+	stop         context.Context
+	slots, waits chan struct{}
+}
+
+// NewProgram takes the absolute path of a regular file. Canceling stop ends
+// running reads and refuses new ones.
+func NewProgram(stop context.Context, path string) (*Program, error) {
+	if !programsSupported {
+		return nil, errors.New("a backend program needs Linux or macOS")
+	}
+	info, err := os.Stat(path)
+	if err != nil || !filepath.IsAbs(path) || !info.Mode().IsRegular() {
+		return nil, errors.New("a backend program needs the absolute path of a regular file")
+	}
+	return &Program{path: path, stop: stop, slots: make(chan struct{}, maxPrograms), waits: make(chan struct{}, maxWaits)}, nil
+}
+
+// NewProgramServer serves the same catalog as NewServer from a program.
+func NewProgramServer(p *Program) *mcp.Server {
+	return resolvedServer(func(id Identity) Target {
+		return Target{Version: contract.Version, Backend: func(ctx context.Context, r contract.Request) contract.Response {
+			return p.read(ctx, hex.EncodeToString(id[:]), r)
+		}}
+	})
+}
+
+// Read is a backend for a caller without a connection. The program gets no
+// session label, so it cannot treat this caller as the holder of a workspace.
+func (p *Program) Read(ctx context.Context, r contract.Request) contract.Response {
+	return p.read(ctx, "", r)
+}
+
+// Drain waits until all running reads have ended and refuses new ones. Cancel
+// the stop context first.
+func (p *Program) Drain() {
+	for range cap(p.slots) {
+		p.slots <- struct{}{}
+	}
+}
+
+type programRequest struct {
+	Version   int                `json:"version"`
+	Session   string             `json:"session,omitempty"`
+	Operation contract.Operation `json:"operation"`
+	Arguments any                `json:"arguments"`
+}
+
+func (p *Program) read(ctx context.Context, session string, r contract.Request) contract.Response {
+	unavailable := contract.Response{Version: r.Version, Outcome: contract.Refused, Reason: contract.BackendUnavailable}
+	pull := pullInput{Repository: r.Repository, PullRequest: r.PullRequest}
+	req, limit := programRequest{r.Version, session, r.Operation, pull}, readLimit
+	switch r.Operation {
+	case contract.Lanes:
+		req.Arguments = lanesInput{Repository: r.Repository}
+	case contract.WaitEvent:
+		req.Arguments = waitInput{pullInput: pull, After: r.After, TimeoutMS: r.TimeoutMS}
+		limit = time.Duration(r.TimeoutMS)*time.Millisecond + waitMargin
+		if !acquire(p.waits) {
+			return unavailable
+		}
+		defer release(p.waits)
+	}
+	if !acquire(p.slots) {
+		return unavailable
+	}
+	defer release(p.slots)
+
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	defer context.AfterFunc(p.stop, cancel)()
+	if p.stop.Err() != nil {
+		return unavailable
+	}
+	return p.run(ctx, req)
+}
+
+func acquire(slots chan struct{}) bool {
+	select {
+	case slots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func release(slots chan struct{}) { <-slots }
+
+// run starts the program once. After a start it may have acted, so from then on
+// only its own valid reply can say that it did not. The contract checks what a
+// decoded reply claims.
+func (p *Program) run(ctx context.Context, req programRequest) contract.Response {
+	res := contract.Response{Version: req.Version, Outcome: contract.Refused, Reason: contract.BackendUnavailable}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return res
+	}
+	if len(body) > maxMessage {
+		res.Outcome, res.Reason = contract.Invalid, contract.ArgumentsTooLarge
+		return res
+	}
+
+	cmd := exec.CommandContext(ctx, p.path)
+	// The adapter's own environment and directory come from the client.
+	cmd.Env, cmd.Dir = []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, "/"
+	newGroup(cmd)
+	var deadline time.Time // Of a stop that the adapter requested.
+	cmd.Cancel = func() error {
+		deadline = time.Now().Add(stopGrace)
+		return stopGroup(cmd)
+	}
+	cmd.WaitDelay = stopGrace
+
+	// Wait must end with the main process. It would also wait for a leftover
+	// child if it copied the streams itself.
+	stdout, err := newStream(maxMessage)
+	if err != nil {
+		return res
+	}
+	cmd.Stdout = stdout.w
+	var stderr *stream
+	if p.Stderr != nil {
+		if stderr, err = newStream(maxStderr); err != nil {
+			stdout.finish()
+			return res
+		}
+		cmd.Stderr = stderr.w
+	}
+	stdin, err := cmd.StdinPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
+	started := err == nil
+	if started {
+		// A program can answer without reading everything, so a failed write is
+		// no failure. Wait closes the pipe.
+		go func() {
+			stdin.Write(body)
+			stdin.Close()
+		}()
+		err = cmd.Wait()
+		// After a requested stop, the rest of the group gets the same time as the
+		// main process, which can be a wrapper that ends at once.
+		for time.Now().Before(deadline) && groupRuns(cmd) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		killGroup(cmd)
+	}
+	reply, whole := stdout.finish()
+	if stderr != nil {
+		text, _ := stderr.finish()
+		p.Stderr.Write(text)
+	}
+	switch {
+	case err != nil && errors.Is(ctx.Err(), context.Canceled):
+		return contract.Response{Version: req.Version, Outcome: contract.Canceled}
+	case !started:
+		return res
+	case err != nil || !whole:
+		return contract.Response{Version: req.Version, Outcome: contract.Uncertain}
+	}
+	return decodeReply(req, reply)
+}
+
+// stream keeps the first bytes of an output and drains the rest, so that a
+// program never blocks on its output.
+type stream struct {
+	r, w *os.File
+	max  int64
+	done chan []byte
+}
+
+func newStream(max int64) (*stream, error) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	c := &stream{r, w, max, make(chan []byte, 1)}
+	go func() {
+		b, _ := io.ReadAll(io.LimitReader(r, max+1))
+		io.Copy(io.Discard, r)
+		c.done <- b
+	}()
+	return c, nil
+}
+
+// finish returns the kept bytes and whether they are the whole stream. The main
+// process has ended, so its output is already in the pipe. Only a child that
+// left the group can still hold the other end, and the deadline cuts it off.
+func (c *stream) finish() ([]byte, bool) {
+	c.w.Close()
+	c.r.SetReadDeadline(time.Now().Add(stopGrace))
+	b := <-c.done
+	c.r.Close()
+	if int64(len(b)) > c.max {
+		return b[:c.max], false
+	}
+	return b, true
+}
+
+// decodeReply uses version 2 of encoding/json. Version 1 accepts a repeated name
+// and ignores its case, so the schema could check one value and the client get
+// another.
+func decodeReply(req programRequest, raw []byte) contract.Response {
+	uncertain := contract.Response{Version: req.Version, Outcome: contract.Uncertain}
+	var reply struct {
+		contract.Response
+		Data *json.RawMessage `json:"data"`
+	}
+	// Only the adapter knows whether the client canceled.
+	if jsonv2.Unmarshal(raw, &reply) != nil || reply.Outcome == contract.Canceled {
+		return uncertain
+	}
+	res := reply.Response
+	if reply.Data != nil {
+		var err error
+		if res.Data, err = decodePayload(req.Operation, *reply.Data); err != nil {
+			return uncertain
+		}
+	}
+	return res
+}
+
+func decodePayload(op contract.Operation, raw json.RawMessage) (contract.Payload, error) {
+	switch op {
+	case contract.Status:
+		return decode[contract.CheckSummary](raw)
+	case contract.Lanes:
+		return decode[contract.LaneList](raw)
+	case contract.PublishRequirements:
+		return decode[contract.RequiredChecks](raw)
+	case contract.WorkflowStatus:
+		return decode[contract.PullState](raw)
+	case contract.CIStatus:
+		return decode[contract.CheckList](raw)
+	case contract.WaitEvent:
+		return decode[contract.Event](raw)
+	}
+	return nil, errors.New("no result type")
+}
+
+// decode checks the published schema first. A missing field would otherwise
+// become a zero value, such as a pull request that is not a draft.
+func decode[Out contract.Payload](raw json.RawMessage) (contract.Payload, error) {
+	schema, err := outputSchema[Out]().Resolve(nil)
+	if err != nil {
+		return nil, err
+	}
+	var value any
+	if err := jsonv2.Unmarshal(raw, &value); err != nil {
+		return nil, err
+	}
+	if err := schema.Validate(value); err != nil {
+		return nil, err
+	}
+	var out Out
+	err = jsonv2.Unmarshal(raw, &out)
+	return out, err
+}

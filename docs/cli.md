@@ -5,12 +5,14 @@
 
 | Command | Result |
 | --- | --- |
-| `pr-guard help` | Prints usage as text. `--help` and `-h` do the same, also after `read` or `doctor`. |
+| `pr-guard help` | Prints usage as text. `--help` and `-h` do the same, also after another command. |
 | `pr-guard version` | Reports the program and read contract versions. |
 | `pr-guard doctor` | [Checks the MCP server and the backend](#doctor). Starts no listener. |
 | `pr-guard tools` | Lists the available reads with their schemas, as the MCP server publishes them. |
 | `pr-guard read [--version N] NAME` | Runs one [read operation](contract.md#read-operations). |
 | `pr-guard mcp` | Serves one [MCP client](../README.md#connect-an-mcp-client) over stdio. |
+
+`mcp`, `read` and `doctor` also accept [`--backend PATH`](#backend).
 
 `version` prints:
 
@@ -20,6 +22,22 @@
 
 A build from a checkout reports the version that Go derives from Git, or `dev`
 without one.
+
+## Backend
+
+By default, a synthetic example answers every read. To use your own
+[backend program](contract.md#backend-programs), put `--backend` and its path
+after the command:
+
+```sh
+printf '%s\n' '{}' | ./pr-guard read --backend /usr/local/bin/my-backend lanes
+```
+
+This option works only on Linux and macOS. The path must be absolute and lead to
+a regular file. Otherwise the command fails before it reads any input. No
+environment variable or request can set the path. Anyone who can edit the
+configuration of your MCP client can change it, so protect that file from the
+clients that use it.
 
 ## Doctor
 
@@ -46,6 +64,11 @@ If a check fails, `checks` shows its outcome, `data` is omitted and the exit
 code is not 0. A refused backend read also has a
 [`reason`](contract.md#reasons). `backend` is `none` without a backend and
 `unknown` if the read does not identify it.
+
+With `--backend`, `doctor` reads `lanes` instead, which covers all visible
+repositories. `backend` is `program` and there is no `note`. `doctor` copies up to
+64 KiB of the program's stderr to its own. The other commands discard it, because
+it can contain private data.
 
 ## Read input and output
 
@@ -75,8 +98,8 @@ printf '%s\n' '{"pull_request":2}' | ./pr-guard read status
 {"version":1,"outcome":"refused","reason":"not_found","field":"pull_request"}
 ```
 
-The diagnostic on stderr names the outcome. For a missing or unknown command
-or an unknown operation, it points to `pr-guard help` instead.
+The diagnostic on stderr names the outcome. For a wrong command line, it also
+points to `pr-guard help`.
 
 ## Exit codes
 
@@ -89,4 +112,4 @@ Check the process exit code before using the output.
 | 2 | Invalid command, arguments or version |
 | 3 | Refused by the backend or no backend available |
 | 4 | Uncertain outcome or I/O failure |
-| 130 | Canceled read, including Ctrl+C during a wait |
+| 130 | Canceled read, including Ctrl+C, SIGTERM or SIGHUP during a wait |

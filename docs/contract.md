@@ -5,8 +5,8 @@ MCP tools and the [command line](cli.md) share one
 
 ## Read operations
 
-All six operations are read-only and use the same fixed example. Every
-successful result has `synthetic: true`. Except for `lanes`, results include
+All six operations are read-only. The values below are those of the built-in
+example. Its results have `synthetic: true`. Except for `lanes`, results include
 `repository`, `pull_request` and the full commit ID in `head`. The operations
 report observations, not permission to publish or merge.
 
@@ -37,14 +37,14 @@ invalid.
   Otherwise the result is `invalid_request` with `missing_field`. The backend
   never chooses one.
 
-Results always name their repository. The example has one, `example`.
+Results always name their repository. The built-in example has one, `example`.
 
 ### Limits
 
 Integers outside these bounds are invalid. A backend can allow less. It then
 rejects the value with `invalid_value` and never changes it.
 
-| Argument | Contract | Example backend |
+| Argument | Contract | Built-in example |
 | --- | --- | --- |
 | `pull_request` | 1 to 9007199254740991 | Only 1. Others are `not_found`. |
 | `after` | 0 to 9007199254740991 | 0 or 1 |
@@ -74,7 +74,8 @@ connection.
 - **`lanes`:** it lists all workspaces of the caller's
   [principal](#holder-and-lease), including unfinished preparations, and no
   others. A `handle` identifies one workspace and appears only once in a
-  result, also across repositories. Each entry also has `repository`, `base` (the
+  result, also across repositories. It has the same form as a
+  [repository alias](#repositories). Each entry also has `repository`, `base` (the
   commit that the workspace started from), `created_at` (UTC, in the form
   `2026-01-01T00:00:00Z`), `holder` and `unresolved` (an earlier write has no
   confirmed end). `pull_request` and `head` are both absent if the workspace has
@@ -120,8 +121,8 @@ then pass the `cursor` of the last result. Reads do not consume events.
 If your client has a shorter timeout of its own, use a smaller `timeout_ms`.
 After a lost reply, repeat the wait with the same cursor.
 
-The example has one event, `ci_completed`, with cursor, run and attempt 1. A wait
-with `after: 1` always ends in a timeout.
+The built-in example has one event, `ci_completed`, with cursor, run and attempt 1.
+A wait with `after: 1` always ends in a timeout.
 
 ## Outcomes
 
@@ -161,7 +162,7 @@ For `invalid_request`:
 | `unsupported_version` | The contract version is not supported. | | Send version 1 or omit the version. |
 | `unknown_operation` | No read operation has this name. | | Use a name from [Read operations](#read-operations). |
 | `malformed_arguments` | The arguments are not exactly one valid JSON object. | | Correct the JSON. |
-| `arguments_too_large` | The input is larger than 64 KiB. Command line only. | | Send a smaller input. |
+| `arguments_too_large` | The input is larger than 64 KiB on the command line, or the request is larger than 1 MiB for a [backend program](#backend-programs). | | Send a smaller input. |
 | `unknown_field` | An argument is not defined for this operation. | | Remove it. The response does not repeat its name, which could be a misplaced secret. |
 | `duplicate_field` | An argument appears more than once. | yes | Send it once. |
 | `missing_field` | A required argument is absent. | yes | Add it. |
@@ -218,9 +219,79 @@ A missing or incompatible target is refused before the backend can act.
 
 The resolver receives a hash of a random value generated for each connection.
 This label grants no permissions. The client cannot choose it or select the
-backend. The executable always uses the built-in synthetic example. Only
+backend. The executable uses the built-in synthetic example or the one
+[program](#backend-programs) that the operator selected. Only
 the [upgrade tests](../internal/adapter/resolver_test.go) substitute backends
 and simulate a mutation. No write operation is exposed.
+
+## Backend programs
+
+A backend program is one executable on Linux or macOS. The operator chooses it
+with [`--backend`](cli.md#backend) when starting the adapter. A client cannot
+choose it, or pass it arguments or environment variables. The adapter starts it
+once for each valid request and never retries.
+
+The program reads one JSON object from stdin, up to the end of the stream:
+
+```json
+{"version":1,"session":"4d7a…","operation":"status","arguments":{"repository":"sample","pull_request":7}}
+```
+
+- `arguments` has only the validated [arguments](#read-operations) of the operation.
+- `session` labels the connection with 64 hex digits. It is absent for the
+  command line. It identifies no user and grants nothing: the program authorizes
+  every request from its own configuration.
+- Later versions of the adapter can add fields. Ignore unknown ones.
+
+It writes one JSON object to stdout and exits with status 0, whatever the outcome:
+
+```json
+{"version":1,"outcome":"ok","data":{"synthetic":false,"repository":"sample","pull_request":7,"head":"0123456789abcdef0123456789abcdef01234567","conclusion":"success"}}
+```
+
+```json
+{"version":1,"outcome":"refused","reason":"not_found","field":"pull_request"}
+```
+
+- `version` repeats the version of the request.
+- Names are case-sensitive. A repeated name makes the reply invalid.
+- `data` has all [fields](#read-operations) of the result with the allowed
+  [values](#results), and `synthetic: false` for real data. Its text reaches the
+  model. Never put error or log text there, and treat names that come from a
+  forge as untrusted.
+- A program that does not support the version or the operation does nothing and
+  answers `refused` with `backend_unavailable`. It may support only some reads.
+- If `after` does not fit the current head, also when the head changes during
+  the wait, `wait_event` answers `refused` and never a timeout.
+
+| What happens | Outcome |
+| --- | --- |
+| The program cannot start, or too many are running | `refused` with `backend_unavailable` |
+| The request is too large. The program does not start. | `invalid_request` with `arguments_too_large` |
+| The client cancels a read | `canceled` |
+| After the start: a crash, another exit status, the time limit, or a missing, invalid or oversized reply. Also a reply that claims `canceled`. | `uncertain` |
+
+| Limit | Value |
+| --- | --- |
+| Run time of a read | 60 seconds |
+| Run time of `wait_event` | `timeout_ms` plus 10 seconds |
+| Request and reply | 1 MiB each |
+| Programs at the same time | 16 for each adapter, at most 8 of them `wait_event` |
+
+The program starts in `/` with only `PATH=/usr/local/bin:/usr/bin:/bin` in its
+environment and without a terminal. To set anything else, use a wrapper script
+that ends with `exec`. Stderr never enters a result.
+
+The program runs in its own process group. To stop it, the adapter sends SIGTERM
+to the group and, 2 seconds later, SIGKILL to what is left. When the main process
+ends by itself, the adapter kills the rest of the group at once. It cannot stop a
+process that left the group or runs as another user, and it stops nothing if the
+adapter itself is killed. Choose shorter time limits of your own. A helper that
+must outlive the program must leave the group and not keep its stdout.
+
+If the client disconnects, or the adapter gets SIGINT, SIGTERM or SIGHUP, the
+adapter stops running reads in this way and then exits. Their results can be
+lost. A second signal ends the adapter at once and can leave programs running.
 
 ## Workspace operations (contract only)
 

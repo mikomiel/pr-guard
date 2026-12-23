@@ -1,4 +1,4 @@
-// Command pr-guard serves synthetic reads over MCP stdio or the command line.
+// Command pr-guard serves pull request reads over MCP stdio or the command line.
 package main
 
 import (
@@ -26,13 +26,25 @@ func main() {
 		}
 		return
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
+	context.AfterFunc(ctx, stop) // A second signal ends the adapter at once.
+	if args, program, err := backendOption(ctx, os.Args[1:]); err == nil && program != nil && len(args) == 1 && args[0] == "mcp" {
+		if err := serveProgram(ctx, program); err != nil {
+			fmt.Fprintln(os.Stderr, "MCP session failed")
+			os.Exit(1)
+		}
+		return
+	}
 	code := runCLI(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, adapter.Example)
 	stop()
 	os.Exit(code)
 }
 
 func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer, backend contract.Backend) int {
+	args, program, badBackend := backendOption(ctx, args)
+	if program != nil {
+		backend = program.Read
+	}
 	if wantsHelp(args) {
 		if _, err := io.WriteString(out, usage); err != nil {
 			fmt.Fprintln(stderr, "pr-guard: output failed")
@@ -44,11 +56,16 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 	var problem string
 	res := contract.Response{Outcome: contract.Invalid}
 	switch {
+	case badBackend != nil:
+		problem = badBackend.Error() + helpHint
 	case len(args) == 1 && args[0] == "version":
 		result = map[string]any{"name": "pr-guard", "version": adapter.BuildVersion(), "contract_version": contract.Version}
 		res.Outcome = contract.OK
 	case len(args) == 1 && args[0] == "doctor":
-		d := doctor(ctx, adapter.NewServer(), backend)
+		if program != nil {
+			program.Stderr = stderr
+		}
+		d := doctor(ctx, adapter.NewServer(), backend, program != nil)
 		res, result = d.Response, d
 	case len(args) == 1 && args[0] == "tools":
 		c, err := inspect(ctx, adapter.NewServer())
@@ -87,6 +104,12 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 	if result == nil {
 		// A malformed command has no parsed request version to report.
 		result = map[string]contract.Outcome{"outcome": contract.Invalid}
+		if problem == "" {
+			problem = string(contract.Invalid) + helpHint
+		}
+	}
+	if len(args) > 0 && args[0] == "mcp" {
+		out = io.Discard // The client expects only the protocol there.
 	}
 	if err := json.NewEncoder(out).Encode(result); err != nil {
 		fmt.Fprintln(stderr, "pr-guard: output failed")

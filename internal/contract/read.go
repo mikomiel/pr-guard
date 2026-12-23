@@ -10,7 +10,7 @@ import (
 // Revision identifies the repository, pull request and commit that a read
 // describes. Synthetic marks example data that no real forge produced.
 type Revision struct {
-	Synthetic   bool   `json:"synthetic"`
+	Synthetic   bool   `json:"synthetic" jsonschema:"true: example data, not a real repository or forge."`
 	Repository  string `json:"repository"`
 	PullRequest int64  `json:"pull_request"`
 	Head        string `json:"head"`
@@ -67,7 +67,7 @@ type Lane struct {
 // LaneList names every repository that the caller can see, or only the one it
 // asked for. A repository can have no lane.
 type LaneList struct {
-	Synthetic    bool     `json:"synthetic"`
+	Synthetic    bool     `json:"synthetic" jsonschema:"true: example data, not a real repository or forge."`
 	Repositories []string `json:"repositories"`
 	Lanes        []Lane   `json:"lanes"`
 }
