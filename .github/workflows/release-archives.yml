@@ -38,8 +38,11 @@ jobs:
           go-version: '1.27.5'
           cache: false
       - name: Check that the path filter names each package of the program
+        # This shell sets pipefail, so a failed `go list` fails the step.
+        shell: bash
         run: |
-          go list -deps ./cmd/pr-guard | sed -n "s#^$(go list -m)/##p" |
+          module=$(go list -m)
+          go list -deps ./cmd/pr-guard | sed -n "s#^$module/##p" |
             while read -r package; do
               grep -F -e "- \"$package/**\"" .github/workflows/release-archives.yml ||
                 { echo "Add $package to the path filter"; exit 1; }
