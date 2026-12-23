@@ -43,7 +43,7 @@ func (p *publisher) call(t *testing.T, id Identity, req contract.PublishRequest)
 	args, err := json.Marshal(req)
 	must(t, err)
 	return contract.Publish(t.Context(), func(ctx context.Context, validated contract.PublishRequest) contract.Response {
-		return p.Publish(ctx, id, validated)
+		return p.Publish(ctx, caller(id), validated)
 	}, req.Version, args)
 }
 

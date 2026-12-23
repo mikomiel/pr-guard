@@ -67,19 +67,26 @@ func fingerprint(path, base string, index, status []byte) (string, error) {
 }
 
 // Preview reports the changes and the checks they need, always as missing.
-func (s *Sandbox) Preview(ctx context.Context, id Owner, req contract.PreviewRequest) contract.Response {
+func (s *Sandbox) Preview(ctx context.Context, by Caller, req contract.PreviewRequest) contract.Response {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.previewLocked(ctx, id, req)
+	res := s.previewLocked(ctx, by, req)
+	if res.Outcome == contract.OK {
+		s.renewLocked(by, req.Handle)
+	}
+	return res
 }
 
-func (s *Sandbox) previewLocked(ctx context.Context, id Owner, req contract.PreviewRequest) contract.Response {
-	path := s.resolveLocked(id, req.Handle)
+func (s *Sandbox) previewLocked(ctx context.Context, by Caller, req contract.PreviewRequest) contract.Response {
+	lane, reason := s.findLocked(by, req.Handle)
+	if reason != "" {
+		return refuse(req.Version, reason)
+	}
 	refused := contract.Response{Version: req.Version, Outcome: contract.Refused}
+	path, base := s.pathLocked(req.Handle, lane), lane.Base
 	if path == "" {
 		return refused
 	}
-	base := s.lanes[req.Handle].base
 	head, err := Git(ctx, path, "rev-parse", "--verify", "HEAD").Output()
 	if err != nil || strings.TrimSpace(string(head)) != base {
 		return refused
