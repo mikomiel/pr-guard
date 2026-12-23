@@ -16,7 +16,7 @@ import (
 
 func (s *fixture) preview(ctx context.Context, id Identity, handle string) contract.Response {
 	return contract.Preview(ctx, func(ctx context.Context, req contract.PreviewRequest) contract.Response {
-		return s.Preview(ctx, id, req)
+		return s.Preview(ctx, caller(id), req)
 	}, 1, fmt.Appendf(nil, `{"handle":%q}`, handle))
 }
 

@@ -293,14 +293,14 @@ must outlive the program must leave the group and not keep its stdout.
 ## Workspace operations (contract only)
 
 Neither the CLI nor the MCP server exposes workspace operations. Only test
-backends implement these contracts, and none implements `claim` or `release` yet.
-The [ownership design](design/ownership-recovery.md) explains why the rules below
+backends implement these contracts. The
+[ownership design](design/ownership-recovery.md) explains why the rules below
 exist. A backend must check these conditions in this order, before those of the
 operation itself:
 
 | Condition | Reason |
 | --- | --- |
-| The backend uses principals but finds none for the call, or it cannot read its records. | `backend_unavailable` |
+| All requests, reads included: the backend cannot read its records, or it uses principals and the call has no principal that it knows. A missing connection label is not this case. | `backend_unavailable` |
 | `claim` and writes: the call has no connection label. `claim`: the backend has no principals. | `backend_unavailable` |
 | The handle is unknown or belongs to another principal. The reply must be the same for both. | `unknown_workspace` |
 | `claim` and writes: a write to the workspace is running. | `busy` |
@@ -357,6 +357,11 @@ that the write started have also ended. `prepare` and `publish` record the
 intended write before its first effect, and its end only when every effect is
 confirmed. Without that end, and with no write running, the workspace is
 `unresolved`.
+
+Run `go test -race ./internal/sandbox -run TestOwnership` to exercise two
+principals, several connections, a changed clock, a restarted backend and
+requests during a push. The [test backend](../internal/sandbox/ownership.go)
+keeps its records in memory.
 
 ### Preparation
 

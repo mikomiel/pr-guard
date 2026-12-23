@@ -35,14 +35,24 @@ type fixture struct {
 	root string
 }
 
+// caller gives each connection a principal of its own, so that two connections
+// share nothing.
+func caller(id Identity) sandbox.Caller {
+	return sandbox.Caller{Principal: fmt.Sprintf("owner-%x", id), Label: id}
+}
+
+func (s *fixture) Resolve(id Identity, handle string) string {
+	return s.Sandbox.Resolve(caller(id), handle)
+}
+
 func newSandbox(t *testing.T, owners ...Identity) *fixture {
 	t.Helper()
 	root := t.TempDir()
-	labels := make([]sandbox.Owner, len(owners))
+	principals := make([]string, len(owners))
 	for i, owner := range owners {
-		labels[i] = owner
+		principals[i] = caller(owner).Principal
 	}
-	s, err := sandbox.New(t.Context(), root, labels...)
+	s, err := sandbox.New(t.Context(), root, principals...)
 	must(t, err)
 	return &fixture{s, root}
 }
@@ -50,7 +60,7 @@ func newSandbox(t *testing.T, owners ...Identity) *fixture {
 func (s *fixture) prepare(ctx context.Context, id Identity, repository, base string) contract.Response {
 	args := fmt.Appendf(nil, `{"repository":%q,"base":%q}`, repository, base)
 	return contract.Prepare(ctx, func(ctx context.Context, req contract.PrepareRequest) contract.Response {
-		return s.Prepare(ctx, id, req)
+		return s.Prepare(ctx, caller(id), req)
 	}, 1, args)
 }
 
@@ -125,6 +135,7 @@ func TestPrepareRefusals(t *testing.T) {
 	check(owner, "../sample", base, contract.Invalid)
 	check(owner, "sample", stale, contract.Refused)
 	// Lose the response after creation. Inspect the backend without replay.
+	s.NewHandle = func() string { return "work-1" }
 	s.prepare(t.Context(), owner, "sample", base)
 	first := s.Resolve(owner, "work-1")
 	if first == "" || s.Workspaces() != 1 || s.Resolve(owner, "../work-1") != "" {
@@ -140,6 +151,7 @@ func TestPrepareRefusals(t *testing.T) {
 	must(t, os.Remove(repo)) // Only the symlink created above.
 	must(t, os.Rename(repo+".saved", repo))
 	next := filepath.Join(s.root, "work-2")
+	s.NewHandle = func() string { return "work-2" }
 	must(t, os.Mkdir(next, 0700))
 	check(owner, "sample", base, contract.Refused)
 	if entries, err := os.ReadDir(next); err != nil || len(entries) != 0 {
