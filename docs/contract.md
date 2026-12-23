@@ -227,10 +227,10 @@ and simulate a mutation.
 
 ## Backend programs
 
-A backend program is one executable on Linux or macOS. The operator chooses it
-with [`--backend`](cli.md#backend) when starting the adapter. A client cannot
-choose it, or pass it arguments or environment variables. The adapter starts it
-once for each valid request and never retries.
+A backend program is one executable, supported on Linux and macOS. The operator
+chooses it with [`--backend`](cli.md#backend) when starting the adapter. A client
+cannot choose it, or pass it arguments or environment variables. The adapter
+starts it once for each valid request and never retries.
 
 The program reads one JSON object from stdin, up to the end of the stream:
 
