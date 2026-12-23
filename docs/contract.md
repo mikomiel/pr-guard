@@ -37,14 +37,14 @@ invalid.
   Otherwise the result is `invalid_request` with `missing_field`. The backend
   never chooses one.
 
-Results always name their repository. The example has one, `example`.
+Results always name their repository. The built-in example has one, `example`.
 
 ### Limits
 
 Integers outside these bounds are invalid. A backend can allow less. It then
 rejects the value with `invalid_value` and never changes it.
 
-| Argument | Contract | Example backend |
+| Argument | Contract | Built-in example |
 | --- | --- | --- |
 | `pull_request` | 1 to 9007199254740991 | Only 1. Others are `not_found`. |
 | `after` | 0 to 9007199254740991 | 0 or 1 |
@@ -121,8 +121,8 @@ then pass the `cursor` of the last result. Reads do not consume events.
 If your client has a shorter timeout of its own, use a smaller `timeout_ms`.
 After a lost reply, repeat the wait with the same cursor.
 
-The example has one event, `ci_completed`, with cursor, run and attempt 1. A wait
-with `after: 1` always ends in a timeout.
+The built-in example has one event, `ci_completed`, with cursor, run and attempt 1.
+A wait with `after: 1` always ends in a timeout.
 
 ## Outcomes
 

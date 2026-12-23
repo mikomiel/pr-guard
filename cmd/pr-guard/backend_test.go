@@ -49,6 +49,8 @@ func TestBackendOption(t *testing.T) {
 		{"read", "--backend", path, "--backend", path, "lanes"},
 		{"read", "--version", "--backend", path, "lanes"},
 		{"read", "--backend"},
+		{"read", "--backend=" + path, "lanes"},
+		{"mcp", "--backend=" + path},
 		{"mcp", "--backend", "synthetic-marker"},
 		{"mcp", "--backend", path, "extra"},
 		{"tools", "--backend", path},
@@ -58,7 +60,7 @@ func TestBackendOption(t *testing.T) {
 		if args[0] == "mcp" { // Its stdout is only for the protocol.
 			want = ""
 		}
-		if code, out, diag := run(args...); code != 2 || out != want || diag == "" || strings.Contains(diag, "synthetic-marker") {
+		if code, out, diag := run(args...); code != 2 || out != want || !strings.HasSuffix(diag, helpHint+"\n") || strings.Contains(diag, "synthetic-marker") {
 			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out, diag)
 		}
 	}

@@ -98,8 +98,8 @@ printf '%s\n' '{"pull_request":2}' | ./pr-guard read status
 {"version":1,"outcome":"refused","reason":"not_found","field":"pull_request"}
 ```
 
-The diagnostic on stderr names the outcome. For a missing or unknown command
-or an unknown operation, it points to `pr-guard help` instead.
+The diagnostic on stderr names the outcome. For a wrong command line, it also
+points to `pr-guard help`.
 
 ## Exit codes
 

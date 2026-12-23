@@ -24,6 +24,15 @@ func TestHelp(t *testing.T) {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q", arg, code, out.String(), diag.String())
 		}
 	}
+	server, err := inspect(t.Context(), adapter.NewServer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range server.tools {
+		if !strings.Contains(usage, tool.Name) {
+			t.Errorf("usage omits the read %s", tool.Name)
+		}
+	}
 	if !strings.Contains(usage, "1 MCP session failed (mcp only)") {
 		t.Error("usage omits the exit code of a failed MCP session")
 	}
@@ -43,7 +52,7 @@ func TestUnknownCommand(t *testing.T) {
 	}
 	diag.Reset()
 	// A known command with extra arguments is a different problem.
-	if code := runCLI(t.Context(), []string{"mcp", "extra"}, nil, io.Discard, &diag, nil); code != 2 || diag.String() != "pr-guard: invalid_request\n" {
+	if code := runCLI(t.Context(), []string{"mcp", "extra"}, nil, io.Discard, &diag, nil); code != 2 || diag.String() != "pr-guard: invalid_request"+helpHint+"\n" {
 		t.Errorf("exit %d, stderr %q", code, diag.String())
 	}
 }
