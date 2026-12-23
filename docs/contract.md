@@ -37,14 +37,14 @@ invalid.
   Otherwise the result is `invalid_request` with `missing_field`. The backend
   never chooses one.
 
-Results always name their repository. The example has one, `example`.
+Results always name their repository. The built-in example has one, `example`.
 
 ### Limits
 
 Integers outside these bounds are invalid. A backend can allow less. It then
 rejects the value with `invalid_value` and never changes it.
 
-| Argument | Contract | Example backend |
+| Argument | Contract | Built-in example |
 | --- | --- | --- |
 | `pull_request` | 1 to 9007199254740991 | Only 1. Others are `not_found`. |
 | `after` | 0 to 9007199254740991 | 0 or 1 |
@@ -81,7 +81,7 @@ connection.
   confirmed end). `pull_request` and `head` are both absent if the workspace has
   no pull request. A backend without workspaces returns an empty list.
 - **`status`:** the backend decides how it combines all checks into one
-  `conclusion`.
+  `conclusion`. Without any check, it is `pending`, never `success`.
 - **`publish_requirements`:** different required checks can have the same `name`.
 - **`ci_status`:** `checks` has only the current result of each check. Superseded
   attempts and statuses are left out. Entries with the same `name` are different
@@ -121,8 +121,8 @@ then pass the `cursor` of the last result. Reads do not consume events.
 If your client has a shorter timeout of its own, use a smaller `timeout_ms`.
 After a lost reply, repeat the wait with the same cursor.
 
-The example has one event, `ci_completed`, with cursor, run and attempt 1. A wait
-with `after: 1` always ends in a timeout.
+The built-in example has one event, `ci_completed`, with cursor, run and attempt 1.
+A wait with `after: 1` always ends in a timeout.
 
 ## Outcomes
 
@@ -264,8 +264,12 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
 - A program that does not support the version or the operation does nothing and
   answers `refused` with `backend_unavailable`. It may support only some reads
   and no workspace operation.
+- Leave out `reason`, `field` and `data` if they have no value, and add no other
+  names.
 - If `after` does not fit the current head, also when the head changes during
-  the wait, `wait_event` answers `refused` and never a timeout.
+  the wait, `wait_event` answers `refused` without a reason and never a timeout.
+  The request does not name the head. Make cursors from which the program can
+  tell the head that they belong to, for example from its own records.
 
 | What happens | Outcome |
 | --- | --- |
@@ -332,8 +336,8 @@ go test ./internal/adapter -run TestConformance -v -args \
 
 The test sends only reads. It skips those that the program does not support.
 It checks the format and the refusals, but cannot tell whether an answer is true
-or a list is complete. On a failure it prints the program's reply and stderr,
-which can contain private data.
+or a list is complete. On a failure it prints the first broken rule and the
+program's reply and stderr, which can contain private data.
 
 ## Workspace operations
 

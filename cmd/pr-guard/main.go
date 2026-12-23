@@ -106,6 +106,9 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 	if result == nil {
 		// A malformed command has no parsed request version to report.
 		result = map[string]contract.Outcome{"outcome": contract.Invalid}
+		if problem == "" {
+			problem = string(contract.Invalid) + helpHint
+		}
 	}
 	if len(args) > 0 && args[0] == "mcp" {
 		out = io.Discard // The client expects only the protocol there.

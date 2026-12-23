@@ -72,7 +72,9 @@ code is not 0. A refused backend read also has a
 With `--backend`, `doctor` reads `lanes` instead, which covers all visible
 repositories. `backend` is `program` and there is no `note`. `doctor` copies up to
 64 KiB of the program's stderr to its own. The other commands discard it, because
-it can contain private data.
+it can contain private data. `doctor` does not check the other reads. If one of
+them is `uncertain`, run the [conformance test](contract.md#write-and-check-a-program)
+to see why.
 
 ## Read input and output
 
@@ -102,8 +104,8 @@ printf '%s\n' '{"pull_request":2}' | ./pr-guard read status
 {"version":1,"outcome":"refused","reason":"not_found","field":"pull_request"}
 ```
 
-The diagnostic on stderr names the outcome. For a missing or unknown command
-or an unknown operation, it points to `pr-guard help` instead.
+The diagnostic on stderr names the outcome. For a wrong command line, it also
+points to `pr-guard help`.
 
 ## Exit codes
 

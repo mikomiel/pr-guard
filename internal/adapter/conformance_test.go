@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"maps"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -43,14 +45,14 @@ func TestConformance(t *testing.T) {
 	}
 
 	pr := fmt.Sprintf(`{"repository":%q,"pull_request":%d`, repo, pull)
-	supported := 0
+	supported, single := 0, false
 	for _, tc := range []struct{ name, op, args string }{
+		{"lanes", "lanes", "{}"},
 		{"status", "status", pr + "}"},
 		{"publish_requirements", "publish_requirements", pr + "}"},
 		{"workflow_status", "workflow_status", pr + "}"},
 		{"ci_status", "ci_status", pr + "}"},
 		{"wait_event", "wait_event", pr + `,"after":0,"timeout_ms":1000}`},
-		{"lanes", "lanes", "{}"},
 		{"lanes of one repository", "lanes", fmt.Sprintf(`{"repository":%q}`, repo)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -67,10 +69,21 @@ func TestConformance(t *testing.T) {
 				if !slices.Contains(data.Repositories, repo) {
 					t.Errorf("%q is not in %q", repo, data.Repositories)
 				}
+				single = single || (tc.args == "{}" && len(data.Repositories) == 1)
 			case contract.Event: // The new cursor must be good for the next wait.
 				next := fmt.Sprintf(`%s,"after":%d,"timeout_ms":1000}`, pr, data.Cursor)
 				if res := askRead(t, path, tc.op, next); res.Outcome != contract.OK {
 					t.Errorf("wait after cursor %d: got %+v, want ok", data.Cursor, res)
+				}
+				// A program can also limit the size of a cursor.
+				res := askRead(t, path, tc.op, pr+`,"after":9007199254740991,"timeout_ms":1000}`)
+				if res.Outcome != contract.Refused && (res.Outcome != contract.Invalid || res.Reason != contract.InvalidValue) {
+					t.Errorf("wait after a cursor that does not fit the head: got %+v, want refused", res)
+				}
+			}
+			if args := strings.Replace(tc.args, fmt.Sprintf(`"repository":%q,`, repo), "", 1); single && args != tc.args {
+				if res := askRead(t, path, tc.op, args); res.Outcome != contract.OK {
+					t.Errorf("without repository, although only one is visible: got %+v, want ok", res)
 				}
 			}
 			// The same read through the adapter itself.
@@ -79,7 +92,7 @@ func TestConformance(t *testing.T) {
 			}
 		})
 	}
-	if supported == 0 {
+	if supported == 0 && !t.Failed() {
 		t.Error("the program supports no read")
 	}
 
@@ -127,7 +140,7 @@ func askRead(t *testing.T, path, op, args string) contract.Response {
 		return decodeReply(programRequest{Version: contract.Version, Operation: contract.Operation(op)}, raw)
 	}, contract.Version, contract.Operation(op), []byte(args))
 	if res.Outcome == contract.Uncertain {
-		t.Fatalf("the adapter does not accept this reply to %s %s: %s", op, args, raw)
+		t.Fatalf("the adapter does not accept this reply to %s %s: %s\n%s", op, args, whyRejected(contract.Operation(op), raw), raw)
 	}
 	known, err := json.Marshal(res)
 	if err != nil {
@@ -137,6 +150,55 @@ func askRead(t *testing.T, path, op, args string) contract.Response {
 		t.Errorf("the reply to %s %s has unknown or empty fields: got %s, the adapter uses %s", op, args, raw, known)
 	}
 	return res
+}
+
+// formats has the values that the adapter accepts in a field of any result.
+var formats = map[string]string{
+	"outcome":    `^(ok|refused|invalid_request)$`,
+	"state":      `^(open|closed|merged)$`,
+	"conclusion": `^(pending|success|failure|canceled|skipped)$`,
+	"event":      `^(ci_completed|timeout)$`,
+	"holder":     `^(self|other|none)$`,
+	"head":       `^([0-9a-f]{40}|[0-9a-f]{64})$`,
+	"base":       `^([0-9a-f]{40}|[0-9a-f]{64})$`,
+	"repository": `^[a-z0-9][a-z0-9_-]{0,63}$`,
+	"handle":     `^[a-z0-9][a-z0-9_-]{0,63}$`,
+	"created_at": `^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$`,
+}
+
+// whyRejected names the first failed check, for the author of the program only.
+func whyRejected(op contract.Operation, raw []byte) string {
+	if _, err := parseReply(op, raw); err != nil {
+		return err.Error()
+	}
+	var reply any
+	json.Unmarshal(raw, &reply)
+	if why := wrongValue("", reply); why != "" {
+		return why
+	}
+	return "the values do not fit the request or each other, see Results in docs/contract.md"
+}
+
+func wrongValue(path string, value any) string {
+	switch v := value.(type) {
+	case map[string]any:
+		for _, name := range slices.Sorted(maps.Keys(v)) {
+			s, ok := v[name].(string)
+			if format := formats[name]; ok && format != "" && !regexp.MustCompile(format).MatchString(s) {
+				return fmt.Sprintf("%s/%s: %q does not match %s", path, name, s, format)
+			}
+			if why := wrongValue(path+"/"+name, v[name]); why != "" {
+				return why
+			}
+		}
+	case []any:
+		for i, item := range v {
+			if why := wrongValue(fmt.Sprintf("%s/%d", path, i), item); why != "" {
+				return why
+			}
+		}
+	}
+	return ""
 }
 
 // ask runs the program like the adapter, but shows what went wrong.

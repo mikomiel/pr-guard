@@ -91,7 +91,7 @@ func ci(ctx context.Context, in pullInput) (contract.CheckList, error) {
 
 type waitInput struct {
 	pullInput
-	After     int64 `json:"after" jsonschema:"Last cursor received for this repository, pull request and head, or 0 to start. Start from 0 again when head changes."`
+	After     int64 `json:"after" jsonschema:"Last cursor received for this repository, pull request and head, or 0 to start. Start from 0 again when head changes. A wait refused without a reason can mean that the cursor no longer fits: read status and start from 0."`
 	TimeoutMS int   `json:"timeout_ms" jsonschema:"Maximum wait in milliseconds (1 to 600000). A backend can allow less."`
 }
 
