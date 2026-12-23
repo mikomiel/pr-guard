@@ -33,10 +33,11 @@ after the command:
 printf '%s\n' '{}' | ./pr-guard read --backend /usr/local/bin/my-backend lanes
 ```
 
-The path must be absolute and lead to a regular file. Otherwise the command
-fails before it reads any input. No environment variable or request can set the
-path. Anyone who can edit the configuration of your MCP client can change it,
-so protect that file from the clients that use it.
+This option works only on Linux and macOS. The path must be absolute and lead to
+a regular file. Otherwise the command fails before it reads any input. No
+environment variable or request can set the path. Anyone who can edit the
+configuration of your MCP client can change it, so protect that file from the
+clients that use it.
 
 ## Doctor
 
@@ -64,9 +65,10 @@ code is not 0. A refused backend read also has a
 [`reason`](contract.md#reasons). `backend` is `none` without a backend and
 `unknown` if the read does not identify it.
 
-With `--backend`, `doctor` reads `lanes` instead, `backend` is `program` and there
-is no `note`. It copies up to 64 KiB of the program's stderr to its own. The other
-commands discard it, because it can contain private data.
+With `--backend`, `doctor` reads `lanes` instead, which covers all visible
+repositories. `backend` is `program` and there is no `note`. `doctor` copies up to
+64 KiB of the program's stderr to its own. The other commands discard it, because
+it can contain private data.
 
 ## Read input and output
 
