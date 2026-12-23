@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -198,20 +199,40 @@ func checkWorkspace(t *testing.T, path, repo, base string) {
 	}
 	unchanged()
 
+	res = askSession(t, path, testSession, "prepare", fmt.Sprintf(`{"repository":%q}`, repo))
+	if res.Outcome != contract.OK || res.Data.(contract.Prepared).Base != base {
+		t.Fatalf("without a base: got %+v, want ok with the tip", res)
+	}
+	t.Logf("created the workspace %s", res.Data.(contract.Prepared).Handle)
 	res = prepare(testSession, repo, base)
 	if res.Outcome != contract.OK {
 		t.Fatalf("got %+v, want ok", res)
 	}
-	created := res.Data.(contract.Workspace)
+	created := res.Data.(contract.Prepared)
 	t.Logf("created the workspace %s", created.Handle)
 	if after := lanes(); before != nil && !slices.ContainsFunc(after, func(l contract.Lane) bool {
-		return l.Handle == created.Handle && l.Repository == repo && l.Base == base
+		return l.Handle == created.Handle && l.Repository == repo && l.Base == base && l.Path == created.Path
 	}) {
 		t.Errorf("lanes does not show the workspace: %+v", after)
 	}
-	res = askSession(t, path, testSession, "preview", fmt.Sprintf(`{"handle":%q}`, created.Handle))
-	if report, _ := res.Data.(contract.Report); res.Reason != contract.BackendUnavailable && report.Workspace != created {
-		t.Errorf("preview: got %+v, want a report for %+v", res, created)
+	preview := func() contract.Report {
+		res := askSession(t, path, testSession, "preview", fmt.Sprintf(`{"handle":%q}`, created.Handle))
+		report, _ := res.Data.(contract.Report)
+		if res.Reason != contract.BackendUnavailable && report.Workspace != created.Workspace {
+			t.Errorf("preview: got %+v, want a report for %+v", res, created)
+		}
+		return report
+	}
+	first := preview()
+	if first.Handle == "" || created.Path == "" {
+		return
+	}
+	const name = "pr-guard-conformance"
+	if err := os.WriteFile(filepath.Join(created.Path, name), nil, 0o600); err != nil {
+		t.Fatalf("the path of the workspace: %v", err)
+	}
+	if second := preview(); second.Snapshot == first.Snapshot || !slices.Contains(second.Changes, contract.Change{Status: "??", Path: name}) {
+		t.Errorf("preview after adding %s: got %+v, want this change and another snapshot", name, second)
 	}
 }
 
@@ -261,6 +282,9 @@ var formats = map[string]string{
 	"base":       `^([0-9a-f]{40}|[0-9a-f]{64})$`,
 	"repository": `^[a-z0-9][a-z0-9_-]{0,63}$`,
 	"handle":     `^[a-z0-9][a-z0-9_-]{0,63}$`,
+	"snapshot":   `^[0-9a-f]{64}$`,
+	"evidence":   `^(missing|passed|failed)$`,
+	"status":     `^( [MTADRC]|[MTARC][ MTD]|D |DD|AU|UD|UA|DU|AA|UU|\?\?)$`,
 	"created_at": `^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$`,
 }
 
@@ -274,7 +298,7 @@ func whyRejected(op contract.Operation, raw []byte) string {
 	if why := wrongValue("", reply); why != "" {
 		return why
 	}
-	return "the values do not fit the request or each other, see Results in docs/contract.md"
+	return "the values do not fit the request or each other, see docs/contract.md"
 }
 
 func wrongValue(path string, value any) string {

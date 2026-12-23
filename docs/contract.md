@@ -337,7 +337,9 @@ go test ./internal/adapter -run TestConformance -v -args \
 
 With these flags, the test creates nothing. To also check `prepare`, add `-base`
 with the full commit ID of the repository's current tip. The test then creates
-one workspace, which you must remove yourself. It skips operations that the
+two workspaces, which you must remove yourself. If the program returns their
+`path`, the test also adds a file to one and previews it. Otherwise, check the
+preview of a changed workspace yourself. The test skips operations that the
 program does not support.
 
 It checks the format and the refusals, but cannot tell whether an answer is true

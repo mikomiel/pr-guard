@@ -124,14 +124,14 @@ func answer(r request) reply {
 }
 
 // prepare always answers with the same workspace. A real program creates a new
-// one, makes the session its holder and records both.
+// one, makes the session its holder and records both. It can add the path.
 func prepare(session string, args arguments) reply {
 	switch {
 	case session == "":
 		return reply{Outcome: "refused", Reason: "backend_unavailable"}
 	case args.Repository != repository:
 		return reply{Outcome: "refused", Reason: "not_found", Field: "repository"}
-	case args.Base != base:
+	case args.Base != "" && args.Base != base:
 		return reply{Outcome: "refused", Reason: "stale_revision", Field: "base"}
 	}
 	return reply{Outcome: "ok", Data: object{"repository": repository, "base": base, "handle": workspace}}
