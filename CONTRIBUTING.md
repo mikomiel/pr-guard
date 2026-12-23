@@ -67,11 +67,12 @@ cannot authorize a merge.
 
 Only paths explicitly listed in [.github/merge-guard.toml](.github/merge-guard.toml)
 are eligible for automatic merge. The list covers the guides, the contract, the
-examples, the synthetic test backend and most of their tests. It does not cover the
-code that starts, selects and runs a backend, the MCP server, or the tests of these
-parts. A pattern covers one directory, and a new file in `internal/adapter` is not
-on the list.
-Keep security changes, identity and permission checks outside these paths.
+examples and the synthetic test backend. It does not cover the code that starts,
+selects and runs a backend, the MCP server, or the tests of these parts. A pattern
+covers one directory, and a new file in `internal/adapter` is not on the list.
+Keep security changes, identity and permission checks of the program outside these
+paths. The ownership rules in `internal/sandbox` are on the list because they are
+test code: `scripts/check_policy.py` fails if the program imports that package.
 The owner can merge manually after the same checks. Changes to dependencies,
 workflows, scripts, instructions, permissions, security, licensing or any
 unlisted file require a human merge. So does a release pull request.

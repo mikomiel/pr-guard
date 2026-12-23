@@ -17,7 +17,8 @@ require_reviewed_head = true
 
 [paths]
 # An allowlist. A person merges everything else: how the program starts, selects
-# and runs a backend, its MCP server, and the tests of these parts.
+# and runs a backend, its MCP server, and the tests of these parts. The rules in
+# internal/sandbox are synthetic: scripts/check_policy.py keeps them out of the program.
 ordinary = [
     "README.md",
     "CHANGELOG.md",
@@ -26,7 +27,6 @@ ordinary = [
     "docs/benchmarks.md",
     "docs/cli.md",
     "docs/contract.md",
-    "docs/design/ownership-recovery.md",
     "examples/backend/main.go",
     "cmd/pr-guard-bench/main.go",
     "cmd/pr-guard-bench/latency_*_bench.go",
@@ -35,12 +35,6 @@ ordinary = [
     "internal/sandbox/forge/*.go",
     "internal/adapter/backend.go",
     "internal/adapter/example.go",
-    "internal/adapter/conformance_test.go",
-    "internal/adapter/contract_test.go",
     "internal/adapter/example_test.go",
-    "internal/adapter/prepare_test.go",
-    "internal/adapter/preview_test.go",
-    "internal/adapter/publish_test.go",
-    "internal/adapter/reason_test.go",
 ]
 dependency_update_exemption = false
