@@ -91,6 +91,54 @@ func (s *Sandbox) renewLocked(by Caller, handle string) {
 	}
 }
 
+// begin lets the holder start a write. The caller must call end once, when the
+// write is over, and say whether it was accepted. Until then nobody can claim the
+// workspace or start another write. A killed backend forgets that a write was
+// running, so mark one with several effects before the first of them.
+func (s *Sandbox) begin(by Caller, handle string) (end func(accepted bool), reason contract.Reason) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if by.Label == (Label{}) {
+		return nil, contract.BackendUnavailable
+	}
+	lane, reason := s.findLocked(by, handle)
+	switch {
+	case reason != "":
+		return nil, reason
+	case s.busy[handle]:
+		return nil, contract.Busy
+	case lane.Holder != by.label():
+		return nil, contract.NotHolder
+	case lane.Unresolved:
+		return nil, contract.Unresolved
+	}
+	s.busy[handle] = true
+	return func(accepted bool) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.busy, handle)
+		if accepted {
+			s.renewLocked(by, handle)
+		}
+	}, ""
+}
+
+// mark records whether the running write still lacks a confirmed effect. It does
+// not authorize the caller again, because a write that has started runs to its
+// end. Without a readable record it changes nothing and returns false.
+func (s *Sandbox) mark(handle string, unresolved bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lanes, ok := s.records.load()
+	lane, found := lanes[handle]
+	if !ok || !found {
+		return false
+	}
+	lane.Unresolved = unresolved
+	s.saveLocked(handle, lane)
+	return true
+}
+
 func (s *Sandbox) saveLocked(handle string, lane record) {
 	lanes, _ := s.records.load()
 	lanes[handle] = lane
@@ -126,7 +174,7 @@ func (s *Sandbox) Read(_ context.Context, by Caller, req contract.Request) contr
 		}
 		lanes[handle] = lane
 		list.Lanes = append(list.Lanes, contract.Lane{Handle: handle, Repository: "sample", Base: lane.Base,
-			CreatedAt: lane.Created.UTC().Format(time.RFC3339), Holder: holder, Unresolved: lane.Unresolved})
+			CreatedAt: lane.Created.UTC().Format(time.RFC3339), Holder: holder, Unresolved: lane.Unresolved && !s.busy[handle]})
 	}
 	s.records.save(lanes)
 	return contract.Response{Version: req.Version, Outcome: contract.OK, Data: list}
@@ -143,6 +191,9 @@ func (s *Sandbox) Claim(_ context.Context, by Caller, req contract.ClaimRequest)
 	if reason != "" {
 		return refuse(req.Version, reason)
 	}
+	if s.busy[req.Handle] {
+		return refuse(req.Version, contract.Busy)
+	}
 	res := refuse(req.Version, contract.Held)
 	held := s.heldLocked(&lane)
 	if lane.Holder == by.label() || !held {
@@ -157,7 +208,8 @@ func (s *Sandbox) Claim(_ context.Context, by Caller, req contract.ClaimRequest)
 	return res
 }
 
-// Release ends the leases that the caller's label still holds.
+// Release ends the leases that the caller's label still holds, except where a
+// write is running.
 func (s *Sandbox) Release(_ context.Context, by Caller, req contract.ReleaseLeasesRequest) contract.Response {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -166,7 +218,7 @@ func (s *Sandbox) Release(_ context.Context, by Caller, req contract.ReleaseLeas
 		return refuse(req.Version, contract.BackendUnavailable)
 	}
 	for handle, lane := range lanes {
-		if lane.Principal == by.Principal && lane.Holder == by.label() {
+		if lane.Principal == by.Principal && lane.Holder == by.label() && !s.busy[handle] {
 			lane.Holder = ""
 			lanes[handle] = lane
 		}

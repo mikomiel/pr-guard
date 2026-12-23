@@ -291,10 +291,9 @@ confirmed. Without that end, and with no write running, the workspace is
 `unresolved`.
 
 Run `go test -race ./internal/sandbox -run TestOwnership` to exercise two
-principals, several connections and a changed clock. The
-[test backend](../internal/sandbox/ownership.go) keeps its records in memory. Its
-`publish` does not check the holder yet, so it never refuses with `busy`,
-`not_holder` or `unresolved`.
+principals, several connections, a changed clock, a restarted backend and
+requests during a push. The [test backend](../internal/sandbox/ownership.go)
+keeps its records in memory.
 
 ### Preparation
 
