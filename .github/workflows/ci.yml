@@ -45,6 +45,12 @@ jobs:
           go vet ./...
           go test -race ./...
           go build ./...
+      - name: Build the release archives and run the program
+        if: hashFiles('go.mod') != ''
+        run: |
+          bash scripts/build_release.sh 0.0.0 "$RUNNER_TEMP/archives"
+          tar --extract --gzip --file "$RUNNER_TEMP/archives/pr-guard_0.0.0_linux_amd64.tar.gz" --directory "$RUNNER_TEMP"
+          "$RUNNER_TEMP/pr-guard_0.0.0_linux_amd64/pr-guard" doctor
 
   shared-scan:
     permissions:

@@ -3,8 +3,10 @@ package adapter
 
 import (
 	"context"
+	"runtime/debug"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -17,6 +19,23 @@ const (
 	reasonKey  = "io.github.mikomiel/pr-guard-reason"
 	fieldKey   = "io.github.mikomiel/pr-guard-field"
 )
+
+// BuildVersion is the release that Go recorded in this program. It is the tag
+// for `go install` and for a build of a tagged commit, and "dev" without a record.
+func BuildVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "dev"
+	}
+	return releaseVersion(info.Main.Version)
+}
+
+func releaseVersion(module string) string {
+	if module == "" || module == "(devel)" {
+		return "dev"
+	}
+	return strings.TrimPrefix(module, "v")
+}
 
 // NewServer creates a separate catalog for one connection. There is no live backend.
 func NewServer() *mcp.Server {
@@ -31,7 +50,7 @@ func newServer(backend contract.Backend) *mcp.Server {
 
 func resolvedServer(resolve Resolver) *mcp.Server {
 	backend := resolve.sessions()
-	s := mcp.NewServer(&mcp.Implementation{Name: "pr-guard", Version: "dev"}, &mcp.ServerOptions{
+	s := mcp.NewServer(&mcp.Implementation{Name: "pr-guard", Version: BuildVersion()}, &mcp.ServerOptions{
 		Capabilities: &mcp.ServerCapabilities{},
 	})
 	reads := []string{
