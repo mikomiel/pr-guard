@@ -10,7 +10,6 @@ import (
 	"os/signal"
 	"slices"
 	"strconv"
-	"syscall"
 
 	"github.com/mikomiel/pr-guard/internal/adapter"
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -27,14 +26,8 @@ func main() {
 		}
 		return
 	}
-	// A backend program has its own process group, so a signal must not end the
-	// adapter before that program has stopped. A second signal does.
-	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
-	if !signal.Ignored(syscall.SIGHUP) { // nohup ignores it.
-		signals = append(signals, syscall.SIGHUP)
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), signals...)
-	context.AfterFunc(ctx, stop)
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
+	context.AfterFunc(ctx, stop) // A second signal ends the adapter at once.
 	if args, program, err := backendOption(ctx, os.Args[1:]); err == nil && program != nil && len(args) == 1 && args[0] == "mcp" {
 		if err := serveProgram(ctx, program); err != nil {
 			fmt.Fprintln(os.Stderr, "MCP session failed")
@@ -64,7 +57,7 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 	res := contract.Response{Outcome: contract.Invalid}
 	switch {
 	case badBackend != nil:
-		problem = "--backend needs the absolute path of a regular file" + helpHint
+		problem = badBackend.Error() + helpHint
 	case len(args) == 1 && args[0] == "version":
 		result = map[string]any{"name": "pr-guard", "version": adapter.BuildVersion(), "contract_version": contract.Version}
 		res.Outcome = contract.OK

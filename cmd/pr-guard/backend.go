@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/signal"
 	"slices"
-	"syscall"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/adapter"
@@ -21,7 +19,7 @@ func backendOption(ctx context.Context, args []string) ([]string, *adapter.Progr
 		return args, nil, nil
 	}
 	if i+1 == len(args) {
-		return args, nil, errors.New("missing path")
+		return args, nil, errors.New("--backend needs a path")
 	}
 	program, err := adapter.NewProgram(ctx, args[i+1])
 	return slices.Concat(args[:i], args[i+2:]), program, err
@@ -30,9 +28,7 @@ func backendOption(ctx context.Context, args []string) ([]string, *adapter.Progr
 // serveProgram ends when the client disconnects or ctx is canceled, after the
 // running programs have ended.
 func serveProgram(ctx context.Context, program *adapter.Program) error {
-	// A client that closes only our stdout must cause a write error here. By
-	// default the signal ends the adapter and leaves the programs running.
-	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	catchPipeSignal()
 	// The session must not end before the reads that ctx cancels.
 	session, err := adapter.NewProgramServer(program).Connect(context.WithoutCancel(ctx), &mcp.StdioTransport{}, nil)
 	if err != nil {
