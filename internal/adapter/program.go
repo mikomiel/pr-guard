@@ -71,7 +71,7 @@ func NewProgramServer(p *Program) *mcp.Server {
 
 type prepareInput struct {
 	Repository string `json:"repository" jsonschema:"One of the repositories that lanes returns."`
-	Base       string `json:"base" jsonschema:"Full lowercase commit ID that the workspace starts from. It must be the current tip."`
+	Base       string `json:"base,omitempty" jsonschema:"Omit it to start from the current tip, which the result names. Otherwise a full lowercase commit ID that must be the current tip."`
 }
 
 type previewInput struct {
@@ -369,7 +369,7 @@ func decodePayload(op contract.Operation, raw json.RawMessage) (contract.Payload
 	case contract.WaitEvent:
 		return decode[contract.Event](raw)
 	case contract.OpPrepare:
-		return decode[contract.Workspace](raw)
+		return decode[contract.Prepared](raw)
 	case contract.OpPreview:
 		return decode[contract.Report](raw)
 	}

@@ -21,7 +21,7 @@ func publicationFixture(t *testing.T) (*publisher, contract.PublishRequest) {
 	s := newSandbox(t, Identity{1}, Identity{2})
 	repo := filepath.Join(s.root, "sample.git")
 	base := gitOutput(t, repo, "rev-parse", "main")
-	w := s.prepare(t.Context(), Identity{1}, "sample", base).Data.(contract.Workspace)
+	w := s.prepare(t.Context(), Identity{1}, "sample", base).Data.(contract.Prepared)
 	path := s.Resolve(Identity{1}, w.Handle)
 	if path == "" {
 		t.Fatal("missing workspace")

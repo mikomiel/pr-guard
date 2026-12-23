@@ -112,6 +112,9 @@ func TestWorkspaceFields(t *testing.T) {
 			for _, bad := range []any{nil, 1, "../synthetic-marker", []string{"../synthetic-marker"}, "missing"} {
 				args, want := maps.Clone(op.args), InvalidValue
 				if args[name] = bad; bad == "missing" {
+					if name == "base" && len(op.args) == 2 {
+						continue // Only prepare can omit it.
+					}
 					delete(args, name)
 					want = MissingField
 				}

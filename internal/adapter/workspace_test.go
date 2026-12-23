@@ -19,8 +19,9 @@ import (
 
 const (
 	workspaceData = `{"repository":"alpha","base":"` + exampleHead + `","handle":"work-1"}`
+	locatedData   = `{"repository":"alpha","base":"` + exampleHead + `","handle":"work-1","path":"/srv/work-1"}`
 	prepareArgs   = `{"repository":"alpha","base":"` + exampleHead + `"}`
-	prepareReply  = `{"version":1,"outcome":"ok","data":` + workspaceData + `}`
+	prepareReply  = `{"version":1,"outcome":"ok","data":` + locatedData + `}`
 )
 
 func callTool(t *testing.T, ctx context.Context, cs *mcp.ClientSession, name, args string) (text, data string) {
@@ -64,7 +65,8 @@ func TestWorkspaceTools(t *testing.T) {
 	var sessions []string
 	for _, tc := range []struct{ name, args, want string }{
 		{"status", `{"pull_request":1}`, ""},
-		{"prepare", prepareArgs, workspaceData},
+		{"prepare", prepareArgs, locatedData},
+		{"prepare", `{"repository":"alpha"}`, locatedData},
 		{"preview", `{"handle":"work-1"}`, report},
 	} {
 		_, data := callTool(t, ctx, cs, tc.name, tc.args)
@@ -89,7 +91,7 @@ func TestWorkspaceTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ name, args, want string }{
-		{"prepare", `{"repository":"alpha"}`, "invalid_request: missing_field (base)"},
+		{"prepare", `{"base":"` + exampleHead + `"}`, "invalid_request: missing_field (repository)"},
 		{"prepare", strings.Replace(prepareArgs, "{", `{"path":"synthetic-marker",`, 1), "invalid_request: unknown_field"},
 		{"prepare", `{"repository":"alpha","base":"main"}`, "invalid_request: invalid_value (base)"},
 		{"preview", `{"handle":"../work-1"}`, "invalid_request: invalid_value (handle)"},

@@ -138,9 +138,10 @@ func (s *Sandbox) Prepare(ctx context.Context, by Caller, req contract.PrepareRe
 		return refused
 	}
 	tip, err := Git(ctx, repo, "rev-parse", "--verify", "refs/heads/main^{commit}").Output()
-	if err != nil || strings.TrimSpace(string(tip)) != req.Base {
+	if err != nil || (req.Base != "" && strings.TrimSpace(string(tip)) != req.Base) {
 		return refused
 	}
+	req.Base = strings.TrimSpace(string(tip))
 	handle := s.NewHandle()
 	for lanes[handle] != (record{}) {
 		handle = s.NewHandle() // Never reuse a handle that has a record.
@@ -167,8 +168,8 @@ func (s *Sandbox) Prepare(ctx context.Context, by Caller, req contract.PrepareRe
 	s.dirs[handle] = dir
 	lane.Link, lane.Unresolved, lane.LeaseEnd = string(link), false, s.Now().Add(s.Lease)
 	s.saveLocked(handle, lane)
-	return contract.Response{Version: req.Version, Outcome: contract.OK, Data: contract.Workspace{
-		Repository: req.Repository, Base: req.Base, Handle: handle,
+	return contract.Response{Version: req.Version, Outcome: contract.OK, Data: contract.Prepared{
+		Workspace: contract.Workspace{Repository: req.Repository, Base: req.Base, Handle: handle},
 	}}
 }
 

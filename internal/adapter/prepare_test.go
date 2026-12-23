@@ -90,7 +90,7 @@ func TestPrepareIsolation(t *testing.T) {
 	var paths [2]string
 	for i, owner := range owners {
 		res := s.prepare(t.Context(), owner, "sample", base)
-		w, ok := res.Data.(contract.Workspace)
+		w, ok := res.Data.(contract.Prepared)
 		if !ok || res.Outcome != contract.OK || s.Resolve(owners[1-i], w.Handle) != "" {
 			t.Fatalf("unexpected result or shared ownership: %+v", res)
 		}

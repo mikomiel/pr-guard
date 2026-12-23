@@ -73,7 +73,7 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 	addRead[pullInput, contract.CheckList](s, tools, backend, contract.CIStatus, "Read every current check with its conclusion, run and attempt.")
 	addRead[waitInput, contract.Event](s, tools, backend, contract.WaitEvent, "Wait for a CI completion after a cursor or return a timeout.")
 	if p != nil {
-		addTool[prepareInput, contract.Workspace](s, tools, contract.OpPrepare,
+		addTool[prepareInput, contract.Prepared](s, tools, contract.OpPrepare,
 			"Create a new workspace at the current tip of a repository. Do not repeat a call with an uncertain result.",
 			&mcp.ToolAnnotations{DestructiveHint: new(false), OpenWorldHint: new(true)},
 			func(ctx context.Context, ss *mcp.ServerSession, version int, args json.RawMessage) contract.Response {

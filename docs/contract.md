@@ -78,8 +78,9 @@ connection.
   [repository alias](#repositories). Each entry also has `repository`, `base` (the
   commit that the workspace started from), `created_at` (UTC, in the form
   `2026-01-01T00:00:00Z`), `holder` and `unresolved` (an earlier write has no
-  confirmed end). `pull_request` and `head` are both absent if the workspace has
-  no pull request. A backend without workspaces returns an empty list.
+  confirmed end). An optional [`path`](#preparation) says where its files are.
+  `pull_request` and `head` are both absent if the workspace has no pull request.
+  A backend without workspaces returns an empty list.
 - **`status`:** the backend decides how it combines all checks into one
   `conclusion`. Without any check, it is `pending`, never `success`.
 - **`publish_requirements`:** different required checks can have the same `name`.
@@ -416,21 +417,31 @@ keeps its records in memory.
 
 ### Preparation
 
-The [prepare contract](../internal/contract/prepare.go) version 1 accepts
-exactly two arguments, for example:
+The [prepare contract](../internal/contract/prepare.go) version 1 needs a
+repository alias, not a path, and accepts a `base`, for example:
 
 ```json
 {"repository":"sample","base":"0123456789abcdef0123456789abcdef01234567"}
 ```
 
-Use a repository alias, not a path, and the full lowercase commit ID
-(40 or 64 hex digits). The backend checks the session's access and compares
-that ID with the current authorized tip before reserving a new workspace.
-On success it returns `repository`, `base` and a backend-assigned `handle`.
-A handle has the same form as a [repository alias](#repositories). It is not
-proof of ownership and must not reveal other workspaces. After a lost or
-uncertain reply, look for the workspace in `lanes` by its `base` and
-`created_at` rather than repeating the request.
+Without `base`, the workspace starts from the current authorized tip. No read
+returns that tip. With `base`, a full lowercase commit ID (40 or 64 hex digits),
+the backend refuses the request if the tip is another commit.
+
+The backend checks the session's access before reserving a new workspace. On
+success it returns `repository`, the `base` that it used and a backend-assigned
+`handle`. A handle has the same form as a [repository alias](#repositories). It
+is not proof of ownership and must not reveal other workspaces.
+
+If the client can reach the files, the backend can also return their absolute
+directory in `path`, here and in `lanes`. It is information only: no request
+accepts it, and the adapter checks only its form. Without `path`, the operator
+must tell the client where the files are, for example in its instructions.
+
+After a lost or uncertain reply, do not repeat the request. Look in `lanes` for a
+workspace of this repository with a handle that no earlier reply named. Its
+`holder` is `self` if you still have the same connection. If several match, ask
+the operator.
 
 Run `go test -race ./internal/... -run TestPrepare` to exercise two sessions
 and real linked Git worktrees. Only the [test backend](../internal/sandbox/sandbox.go)
@@ -448,10 +459,15 @@ A program answers, for example:
 {"version":1,"outcome":"ok","data":{"repository":"sample","base":"0123456789abcdef0123456789abcdef01234567","handle":"work-1","snapshot":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff","changes":[{"status":" M","path":"main.go"},{"status":"R ","path":"docs/new.md","from":"docs/old.md"}],"requirements":[{"name":"CI / test","evidence":"missing"}]}}
 ```
 
-- `snapshot` is 64 lowercase hex digits.
+- `snapshot` is 64 lowercase hex digits. It must change with everything that a
+  publication would send: content, file mode and the target of a symbolic link.
 - `changes` and `requirements` are always present, also when empty.
-- A path is relative and clean: no leading `/`, no `.` or `..` element and no
-  empty element.
+- `status` is one of Git's pairs for an ordinary change, a conflict or an untracked
+  file: a space and one of `MTADRC`; one of `MTARC` and a space, `M`, `T` or `D`;
+  or `D `, `DD`, `AU`, `UD`, `UA`, `DU`, `AA`, `UU` or `??`.
+- A path is relative and clean: valid UTF-8, no leading or trailing `/`, no `.` or
+  `..` element and no empty element. Git lists an untracked nested repository as
+  `dir/`. If the program cannot express a change, it answers `refused`.
 - `from` is present only for a rename or a copy, and differs from `path`.
 - The `name` of a requirement is any text that is not empty, like the name of a
   check. Each name appears only once.
