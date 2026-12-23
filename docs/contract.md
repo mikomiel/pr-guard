@@ -81,7 +81,7 @@ connection.
   confirmed end). `pull_request` and `head` are both absent if the workspace has
   no pull request. A backend without workspaces returns an empty list.
 - **`status`:** the backend decides how it combines all checks into one
-  `conclusion`.
+  `conclusion`. Without any check, it is `pending`, never `success`.
 - **`publish_requirements`:** different required checks can have the same `name`.
 - **`ci_status`:** `checks` has only the current result of each check. Superseded
   attempts and statuses are left out. Entries with the same `name` are different
@@ -261,8 +261,12 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
   forge as untrusted.
 - A program that does not support the version or the operation does nothing and
   answers `refused` with `backend_unavailable`. It may support only some reads.
+- Leave out `reason`, `field` and `data` if they have no value, and add no other
+  names.
 - If `after` does not fit the current head, also when the head changes during
-  the wait, `wait_event` answers `refused` and never a timeout.
+  the wait, `wait_event` answers `refused` without a reason and never a timeout.
+  The request does not name the head. Make cursors from which the program can
+  tell the head that they belong to, for example from its own records.
 
 | What happens | Outcome |
 | --- | --- |
@@ -309,8 +313,8 @@ go test ./internal/adapter -run TestConformance -v -args \
 
 The test sends only reads. It skips those that the program does not support.
 It checks the format and the refusals, but cannot tell whether an answer is true
-or a list is complete. On a failure it prints the program's reply and stderr,
-which can contain private data.
+or a list is complete. On a failure it prints the first broken rule and the
+program's reply and stderr, which can contain private data.
 
 ## Workspace operations (contract only)
 

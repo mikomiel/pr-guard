@@ -68,7 +68,9 @@ code is not 0. A refused backend read also has a
 With `--backend`, `doctor` reads `lanes` instead, which covers all visible
 repositories. `backend` is `program` and there is no `note`. `doctor` copies up to
 64 KiB of the program's stderr to its own. The other commands discard it, because
-it can contain private data.
+it can contain private data. `doctor` does not check the other reads. If one of
+them is `uncertain`, run the [conformance test](contract.md#write-and-check-a-program)
+to see why.
 
 ## Read input and output
 
