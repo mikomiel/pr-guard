@@ -66,7 +66,7 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 	case badBackend != nil:
 		problem = "--backend needs the absolute path of a regular file" + helpHint
 	case len(args) == 1 && args[0] == "version":
-		result = map[string]any{"name": "pr-guard", "version": "dev", "contract_version": contract.Version}
+		result = map[string]any{"name": "pr-guard", "version": adapter.BuildVersion(), "contract_version": contract.Version}
 		res.Outcome = contract.OK
 	case len(args) == 1 && args[0] == "doctor":
 		if program != nil {

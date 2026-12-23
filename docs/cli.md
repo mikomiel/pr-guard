@@ -1,11 +1,11 @@
 # Command line
 
-[Build the executable](../README.md#build) first. `version`, `doctor`, `tools` and
-`read` write JSON to stdout and diagnostics to stderr.
+[Install](../README.md#install) or [build](../README.md#build) the executable first.
+`version`, `doctor`, `tools` and `read` write JSON to stdout and diagnostics to stderr.
 
 | Command | Result |
 | --- | --- |
-| `pr-guard help` | Prints usage as text. `--help` and `-h` do the same, also after `read` or `doctor`. |
+| `pr-guard help` | Prints usage as text. `--help` and `-h` do the same, also after another command. |
 | `pr-guard version` | Reports the program and read contract versions. |
 | `pr-guard doctor` | [Checks the MCP server and the backend](#doctor). Starts no listener. |
 | `pr-guard tools` | Lists the available reads with their schemas, as the MCP server publishes them. |
@@ -17,8 +17,11 @@
 `version` prints:
 
 ```json
-{"contract_version":1,"name":"pr-guard","version":"dev"}
+{"contract_version":1,"name":"pr-guard","version":"0.1.0"}
 ```
+
+A build from a checkout reports the version that Go derives from Git, or `dev`
+without one.
 
 ## Backend
 
@@ -46,7 +49,7 @@ wrapped here:
   "version": 1,
   "outcome": "ok",
   "data": {"synthetic": true, "repository": "example", "pull_request": 1, "head": "0123456789abcdef0123456789abcdef01234567", "conclusion": "success"},
-  "build_version": "dev",
+  "build_version": "0.1.0",
   "go_version": "go1.27.5",
   "contract_version": 1,
   "mcp_protocol_versions": ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"],
@@ -57,8 +60,9 @@ wrapped here:
 ```
 
 If a check fails, `checks` shows its outcome, `data` is omitted and the exit
-code is not 0. `backend` is `none` without a backend and `unknown` if the
-read does not identify it.
+code is not 0. A refused backend read also has a
+[`reason`](contract.md#reasons). `backend` is `none` without a backend and
+`unknown` if the read does not identify it.
 
 With `--backend`, `doctor` reads `lanes` instead, `backend` is `program` and there
 is no `note`. It copies up to 64 KiB of the program's stderr to its own. The other
@@ -92,7 +96,8 @@ printf '%s\n' '{"pull_request":2}' | ./pr-guard read status
 {"version":1,"outcome":"refused","reason":"not_found","field":"pull_request"}
 ```
 
-The diagnostic on stderr names only the outcome.
+The diagnostic on stderr names the outcome. For a missing or unknown command
+or an unknown operation, it points to `pr-guard help` instead.
 
 ## Exit codes
 

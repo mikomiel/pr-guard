@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"slices"
 
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -33,7 +34,7 @@ Exit codes: 0 success, 1 MCP session failed (mcp only), 2 invalid request,
 const helpHint = `. Run "pr-guard help" for usage.`
 
 func wantsHelp(args []string) bool {
-	if len(args) == 2 && (args[0] == "read" || args[0] == "doctor") {
+	if len(args) == 2 && slices.Contains([]string{"version", "doctor", "tools", "read", "mcp"}, args[0]) {
 		return args[1] == "--help" || args[1] == "-h"
 	}
 	return len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h")
