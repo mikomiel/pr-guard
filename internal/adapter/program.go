@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -42,9 +41,12 @@ type Program struct {
 // NewProgram takes the absolute path of a regular file. Canceling stop ends
 // running reads and refuses new ones.
 func NewProgram(stop context.Context, path string) (*Program, error) {
+	if !programsSupported {
+		return nil, errors.New("a backend program needs Linux or macOS")
+	}
 	info, err := os.Stat(path)
 	if err != nil || !filepath.IsAbs(path) || !info.Mode().IsRegular() {
-		return nil, errors.New("not the absolute path of a regular file")
+		return nil, errors.New("a backend program needs the absolute path of a regular file")
 	}
 	return &Program{path: path, stop: stop, slots: make(chan struct{}, maxPrograms), waits: make(chan struct{}, maxWaits)}, nil
 }
@@ -136,18 +138,11 @@ func (p *Program) run(ctx context.Context, req programRequest) contract.Response
 	cmd := exec.CommandContext(ctx, p.path)
 	// The adapter's own environment and directory come from the client.
 	cmd.Env, cmd.Dir = []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, "/"
-	// Without a terminal, a tool that wants to ask for a password fails instead of
-	// waiting. The new session also has a new group with the ID of the process.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	// The kernel does not reuse a process ID while a group has that ID. Once the
-	// group is empty, a wrong target would need a new group leader with the same
-	// ID right after the exit. IDs are given out in order, so the whole range
-	// would have to pass in that moment.
-	signal := func(s syscall.Signal) error { return syscall.Kill(-cmd.Process.Pid, s) }
+	newGroup(cmd)
 	var deadline time.Time // Of a stop that the adapter requested.
 	cmd.Cancel = func() error {
 		deadline = time.Now().Add(stopGrace)
-		return signal(syscall.SIGTERM)
+		return stopGroup(cmd)
 	}
 	cmd.WaitDelay = stopGrace
 
@@ -181,10 +176,10 @@ func (p *Program) run(ctx context.Context, req programRequest) contract.Response
 		err = cmd.Wait()
 		// After a requested stop, the rest of the group gets the same time as the
 		// main process, which can be a wrapper that ends at once.
-		for time.Now().Before(deadline) && signal(0) == nil {
+		for time.Now().Before(deadline) && groupRuns(cmd) {
 			time.Sleep(10 * time.Millisecond)
 		}
-		signal(syscall.SIGKILL)
+		killGroup(cmd)
 	}
 	reply, whole := stdout.finish()
 	if stderr != nil {
