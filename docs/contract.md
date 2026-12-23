@@ -41,8 +41,9 @@ Results always name their repository. The built-in example has one, `example`.
 
 ### Limits
 
-Integers outside these bounds are invalid. A backend can allow less. It then
-rejects the value with `invalid_value` and never changes it.
+Integers outside these bounds are invalid. A backend can allow less, but always
+allows the minimum. It rejects other values with `invalid_value` and the name of
+the argument in `field`, and never changes a value.
 
 | Argument | Contract | Built-in example |
 | --- | --- | --- |
@@ -328,7 +329,8 @@ fixed data. Go closes files in child processes: if a child must keep a lock, pas
 the locked file in `cmd.ExtraFiles`.
 
 To check your program, run this in a source checkout of the same version as your
-adapter. Name a repository and a pull request that the program can read:
+adapter. Name a repository and a pull request that the program can read. Choose
+one that gets no push during the test, because a push can make a cursor invalid:
 
 ```sh
 go test ./internal/adapter -run TestConformance -v -args \
@@ -343,8 +345,9 @@ preview of a changed workspace yourself. The test skips operations that the
 program does not support.
 
 It checks the format and the refusals, but cannot tell whether an answer is true
-or a list is complete. On a failure it prints the first broken rule and the
-program's reply and stderr, which can contain private data.
+or a list is complete. A failure shows what is wrong, often with the program's
+reply. It shows stderr only if the program itself fails, for example with another
+exit status. Both can contain private data.
 
 ## Workspace operations
 

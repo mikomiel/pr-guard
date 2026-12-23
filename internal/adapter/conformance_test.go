@@ -47,25 +47,26 @@ func TestConformance(t *testing.T) {
 	}
 
 	pr := fmt.Sprintf(`{"repository":%q,"pull_request":%d`, repo, pull)
-	supported, single := 0, false
+	supported, single := map[string]bool{}, false
 	for _, tc := range []struct{ name, op, args string }{
 		{"lanes", "lanes", "{}"},
 		{"status", "status", pr + "}"},
 		{"publish_requirements", "publish_requirements", pr + "}"},
 		{"workflow_status", "workflow_status", pr + "}"},
 		{"ci_status", "ci_status", pr + "}"},
-		{"wait_event", "wait_event", pr + `,"after":0,"timeout_ms":1000}`},
+		// A program can limit timeout_ms, but must accept the minimum.
+		{"wait_event", "wait_event", pr + `,"after":0,"timeout_ms":1}`},
 		{"lanes of one repository", "lanes", fmt.Sprintf(`{"repository":%q}`, repo)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := askRead(t, path, tc.op, tc.args)
-			if res.Outcome == contract.Refused && res.Reason == contract.BackendUnavailable {
+			if res.Reason == contract.BackendUnavailable && !supported[tc.op] {
 				t.Skip("the program does not support this read")
 			}
 			if res.Outcome != contract.OK {
 				t.Fatalf("got %+v, want ok", res)
 			}
-			supported++
+			supported[tc.op] = true
 			switch data := res.Data.(type) {
 			case contract.LaneList:
 				if !slices.Contains(data.Repositories, repo) {
@@ -73,14 +74,15 @@ func TestConformance(t *testing.T) {
 				}
 				single = single || (tc.args == "{}" && len(data.Repositories) == 1)
 			case contract.Event: // The new cursor must be good for the next wait.
-				next := fmt.Sprintf(`%s,"after":%d,"timeout_ms":1000}`, pr, data.Cursor)
+				next := fmt.Sprintf(`%s,"after":%d,"timeout_ms":1}`, pr, data.Cursor)
 				if res := askRead(t, path, tc.op, next); res.Outcome != contract.OK {
 					t.Errorf("wait after cursor %d: got %+v, want ok", data.Cursor, res)
 				}
 				// A program can also limit the size of a cursor.
-				res := askRead(t, path, tc.op, pr+`,"after":9007199254740991,"timeout_ms":1000}`)
-				if res.Outcome != contract.Refused && (res.Outcome != contract.Invalid || res.Reason != contract.InvalidValue) {
-					t.Errorf("wait after a cursor that does not fit the head: got %+v, want refused", res)
+				res := askRead(t, path, tc.op, pr+`,"after":9007199254740991,"timeout_ms":1}`)
+				if res != (contract.Response{Version: 1, Outcome: contract.Refused}) &&
+					res != (contract.Response{Version: 1, Outcome: contract.Invalid, Reason: contract.InvalidValue, Field: "after"}) {
+					t.Errorf("wait after a cursor that does not fit the head: got %+v, want refused without a reason, or invalid_value for after", res)
 				}
 			}
 			if args := strings.Replace(tc.args, fmt.Sprintf(`"repository":%q,`, repo), "", 1); single && args != tc.args {
@@ -94,7 +96,7 @@ func TestConformance(t *testing.T) {
 			}
 		})
 	}
-	if supported == 0 && !t.Failed() {
+	if len(supported) == 0 && !t.Failed() {
 		t.Error("the program supports no read")
 	}
 
@@ -105,7 +107,7 @@ func TestConformance(t *testing.T) {
 		t.Run("unknown "+name, func(t *testing.T) {
 			res := askRead(t, path, "status", args)
 			switch {
-			case res.Outcome == contract.Refused && res.Reason == contract.BackendUnavailable:
+			case res.Reason == contract.BackendUnavailable && !supported["status"]:
 				t.Skip("the program does not support status")
 			case res.Outcome == contract.Refused && res.Reason == contract.NotFound:
 			case name == "pull_request" && res.Outcome == contract.Invalid && res.Reason == contract.InvalidValue:
