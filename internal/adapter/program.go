@@ -66,6 +66,14 @@ func (p *Program) Read(ctx context.Context, r contract.Request) contract.Respons
 	return p.read(ctx, "", r)
 }
 
+// Drain waits until all running reads have ended and refuses new ones. Cancel
+// the stop context first.
+func (p *Program) Drain() {
+	for range cap(p.slots) {
+		p.slots <- struct{}{}
+	}
+}
+
 type programRequest struct {
 	Version   int                `json:"version"`
 	Session   string             `json:"session,omitempty"`

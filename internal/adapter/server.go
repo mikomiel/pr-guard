@@ -1,4 +1,4 @@
-// Package adapter exposes the read-only example through MCP.
+// Package adapter exposes reads from an example or a program through MCP.
 package adapter
 
 import (
@@ -37,7 +37,7 @@ func releaseVersion(module string) string {
 	return strings.TrimPrefix(module, "v")
 }
 
-// NewServer creates a separate catalog for one connection. There is no live backend.
+// NewServer serves the built-in example. It creates a separate catalog for one connection.
 func NewServer() *mcp.Server {
 	return newServer(Example)
 }
@@ -54,12 +54,12 @@ func resolvedServer(resolve Resolver) *mcp.Server {
 		Capabilities: &mcp.ServerCapabilities{},
 	})
 	reads := []string{
-		addRead[pullInput, contract.CheckSummary](s, backend, contract.Status, "Read the overall synthetic check conclusion at a fixed commit. Not merge authorization."),
-		addRead[lanesInput, contract.LaneList](s, backend, contract.Lanes, "List the visible repositories and the synthetic workspaces with their PR heads."),
-		addRead[pullInput, contract.RequiredChecks](s, backend, contract.PublishRequirements, "List checks required for the synthetic change. Does not publish."),
-		addRead[pullInput, contract.PullState](s, backend, contract.WorkflowStatus, "Read the synthetic PR state and draft flag."),
-		addRead[pullInput, contract.CheckList](s, backend, contract.CIStatus, "Read every synthetic check with its conclusion, run and attempt."),
-		addRead[waitInput, contract.Event](s, backend, contract.WaitEvent, "Wait for the synthetic CI completion after a cursor or return a timeout."),
+		addRead[pullInput, contract.CheckSummary](s, backend, contract.Status, "Read one conclusion for all checks of a pull request at its head commit. Not merge authorization."),
+		addRead[lanesInput, contract.LaneList](s, backend, contract.Lanes, "List the visible repositories and the workspaces with their PR heads."),
+		addRead[pullInput, contract.RequiredChecks](s, backend, contract.PublishRequirements, "List checks required for a pull request. Does not publish."),
+		addRead[pullInput, contract.PullState](s, backend, contract.WorkflowStatus, "Read the PR state and draft flag."),
+		addRead[pullInput, contract.CheckList](s, backend, contract.CIStatus, "Read every current check with its conclusion, run and attempt."),
+		addRead[waitInput, contract.Event](s, backend, contract.WaitEvent, "Wait for a CI completion after a cursor or return a timeout."),
 	}
 	s.AddReceivingMiddleware(inputErrors(reads))
 	return s
@@ -150,7 +150,7 @@ func outputSchema[Out any]() *jsonschema.Schema {
 func addRead[In any, Out contract.Payload](s *mcp.Server, backend func(*mcp.ServerSession) contract.Backend, op contract.Operation, description string) string {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: string(op), Description: description, OutputSchema: outputSchema[Out](),
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)},
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(true)},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, _ In) (*mcp.CallToolResult, Out, error) {
 		var zero Out
 		r := read(ctx, backend(req.Session), req)

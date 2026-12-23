@@ -17,10 +17,20 @@ import (
 )
 
 func TestHelp(t *testing.T) {
-	for _, arg := range []string{"help", "--help", "-h", "read --help", "read -h", "doctor --help", "doctor -h"} {
+	for _, arg := range []string{"help", "--help", "-h", "read --help", "read -h", "doctor --help", "doctor -h",
+		"version --help", "tools --help", "mcp --help", "mcp -h"} {
 		var out, diag bytes.Buffer
 		if code := runCLI(t.Context(), strings.Fields(arg), nil, &out, &diag, nil); code != 0 || out.String() != usage || diag.Len() != 0 {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q", arg, code, out.String(), diag.String())
+		}
+	}
+	server, err := inspect(t.Context(), adapter.NewServer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range server.tools {
+		if !strings.Contains(usage, tool.Name) {
+			t.Errorf("usage omits the read %s", tool.Name)
 		}
 	}
 	if !strings.Contains(usage, "1 MCP session failed (mcp only)") {
@@ -42,7 +52,7 @@ func TestUnknownCommand(t *testing.T) {
 	}
 	diag.Reset()
 	// A known command with extra arguments is a different problem.
-	if code := runCLI(t.Context(), []string{"mcp", "extra"}, nil, io.Discard, &diag, nil); code != 2 || diag.String() != "pr-guard: invalid_request\n" {
+	if code := runCLI(t.Context(), []string{"mcp", "extra"}, nil, io.Discard, &diag, nil); code != 2 || diag.String() != "pr-guard: invalid_request"+helpHint+"\n" {
 		t.Errorf("exit %d, stderr %q", code, diag.String())
 	}
 }
@@ -84,13 +94,13 @@ func TestDoctorReport(t *testing.T) {
 }
 
 func TestDoctorFailures(t *testing.T) {
-	d := doctor(t.Context(), adapter.NewServer(), nil)
+	d := doctor(t.Context(), adapter.NewServer(), nil, false)
 	if d.Outcome != contract.Refused || d.Backend != "none" || d.Note != "" ||
 		d.Checks["mcp_server"] != contract.OK || d.Checks["backend_read"] != contract.Refused {
 		t.Errorf("no backend: %+v", d)
 	}
 	empty := mcp.NewServer(&mcp.Implementation{Name: "example", Version: "1"}, nil)
-	d = doctor(t.Context(), empty, adapter.Example)
+	d = doctor(t.Context(), empty, adapter.Example, false)
 	if d.Outcome != contract.Uncertain || d.Data != nil ||
 		d.Checks["mcp_server"] != contract.Uncertain || d.Checks["backend_read"] != contract.OK {
 		t.Errorf("empty server: %+v", d)

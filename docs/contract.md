@@ -5,8 +5,8 @@ MCP tools and the [command line](cli.md) share one
 
 ## Read operations
 
-All six operations are read-only and use the same fixed example. Every
-successful result has `synthetic: true`. Except for `lanes`, results include
+All six operations are read-only. The values below are those of the built-in
+example. Its results have `synthetic: true`. Except for `lanes`, results include
 `repository`, `pull_request` and the full commit ID in `head`. The operations
 report observations, not permission to publish or merge.
 
@@ -37,14 +37,14 @@ invalid.
   Otherwise the result is `invalid_request` with `missing_field`. The backend
   never chooses one.
 
-Results always name their repository. The example has one, `example`.
+Results always name their repository. The built-in example has one, `example`.
 
 ### Limits
 
 Integers outside these bounds are invalid. A backend can allow less. It then
 rejects the value with `invalid_value` and never changes it.
 
-| Argument | Contract | Example backend |
+| Argument | Contract | Built-in example |
 | --- | --- | --- |
 | `pull_request` | 1 to 9007199254740991 | Only 1. Others are `not_found`. |
 | `after` | 0 to 9007199254740991 | 0 or 1 |
@@ -121,8 +121,8 @@ then pass the `cursor` of the last result. Reads do not consume events.
 If your client has a shorter timeout of its own, use a smaller `timeout_ms`.
 After a lost reply, repeat the wait with the same cursor.
 
-The example has one event, `ci_completed`, with cursor, run and attempt 1. A wait
-with `after: 1` always ends in a timeout.
+The built-in example has one event, `ci_completed`, with cursor, run and attempt 1.
+A wait with `after: 1` always ends in a timeout.
 
 ## Outcomes
 
@@ -219,18 +219,17 @@ A missing or incompatible target is refused before the backend can act.
 
 The resolver receives a hash of a random value generated for each connection.
 This label grants no permissions. The client cannot choose it or select the
-backend. The executable always uses the built-in synthetic example. Only
+backend. The executable uses the built-in synthetic example or the one
+[program](#backend-programs) that the operator selected. Only
 the [upgrade tests](../internal/adapter/resolver_test.go) substitute backends
 and simulate a mutation. No write operation is exposed.
 
 ## Backend programs
 
-No command can select a backend program yet. The [runner](../internal/adapter/program.go)
-is tested, but only the built-in example answers requests.
-
-A backend program is one executable on Linux or macOS that the operator chooses.
-A client cannot choose it, or pass it arguments or environment variables. The
-adapter starts it once for each valid request and never retries.
+A backend program is one executable on Linux or macOS. The operator chooses it
+with [`--backend`](cli.md#backend) when starting the adapter. A client cannot
+choose it, or pass it arguments or environment variables. The adapter starts it
+once for each valid request and never retries.
 
 The program reads one JSON object from stdin, up to the end of the stream:
 
@@ -289,6 +288,10 @@ ends by itself, the adapter kills the rest of the group at once. It cannot stop 
 process that left the group or runs as another user, and it stops nothing if the
 adapter itself is killed. Choose shorter time limits of your own. A helper that
 must outlive the program must leave the group and not keep its stdout.
+
+If the client disconnects, or the adapter gets SIGINT, SIGTERM or SIGHUP, the
+adapter stops running reads in this way and then exits. Their results can be
+lost. A second signal ends the adapter at once and can leave programs running.
 
 ## Workspace operations (contract only)
 

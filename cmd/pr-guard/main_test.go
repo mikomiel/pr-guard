@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -15,7 +16,7 @@ func TestMain(m *testing.M) {
 		runObserved()
 		return
 	}
-	if len(os.Args) == 2 && os.Args[1] == "mcp" {
+	if len(os.Args) > 1 && slices.Contains([]string{"mcp", "read", "doctor"}, os.Args[1]) {
 		main()
 		return
 	}
@@ -74,7 +75,7 @@ func TestStdio(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for _, tool := range tools {
-		if _, ok := cases[tool.Name]; !ok || seen[tool.Name] || !tool.Annotations.ReadOnly || tool.Annotations.OpenWorld == nil || *tool.Annotations.OpenWorld {
+		if _, ok := cases[tool.Name]; !ok || seen[tool.Name] || !tool.Annotations.ReadOnly || tool.Annotations.OpenWorld == nil || !*tool.Annotations.OpenWorld {
 			t.Fatalf("unexpected tool: %+v", tool)
 		}
 		seen[tool.Name] = true
