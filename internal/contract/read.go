@@ -29,6 +29,13 @@ const (
 	ConclusionCanceled = "canceled"
 	ConclusionSkipped  = "skipped"
 
+	NextRefresh       = "refresh"
+	NextFixChecks     = "fix_checks"
+	NextAddressReview = "address_review"
+	NextReleaseHold   = "release_hold"
+	NextWait          = "wait"
+	NextAskMaintainer = "ask_maintainer"
+
 	EventCompleted = "ci_completed"
 	// EventTimeout reports that the full wait passed without a later event.
 	EventTimeout = "timeout"
@@ -41,6 +48,7 @@ const (
 var (
 	states      = []string{StateOpen, StateClosed, StateMerged}
 	conclusions = []string{ConclusionPending, ConclusionSuccess, ConclusionFailure, ConclusionCanceled, ConclusionSkipped}
+	nextSteps   = []string{NextRefresh, NextFixChecks, NextAddressReview, NextReleaseHold, NextWait, NextAskMaintainer}
 	holders     = []string{HolderSelf, HolderOther, HolderNone}
 )
 
@@ -83,10 +91,13 @@ type RequiredChecks struct {
 	Checks []RequiredCheck `json:"required_checks"`
 }
 
+// PullState can say what an open pull request needs next. If several steps apply,
+// the backend gives the first one in the order of the constants.
 type PullState struct {
 	Revision
-	State string `json:"state" jsonschema:"open, closed or merged. A later version can add values."`
-	Draft bool   `json:"draft"`
+	State    string `json:"state" jsonschema:"open, closed or merged. A later version can add values."`
+	Draft    bool   `json:"draft"`
+	NextStep string `json:"next_step,omitempty" jsonschema:"What an open pull request needs from its author now: refresh, fix_checks, address_review, release_hold, wait (nothing yet) or ask_maintainer. Absent if the backend does not say. A later version can add values. Treat an unknown one as ask_maintainer."`
 }
 
 // Check is one reported check. Not every check belongs to a run.
@@ -164,7 +175,8 @@ func (r Request) matches(data Payload) bool {
 	case RequiredChecks:
 		rev, valid = d.Revision, d.Checks != nil && !slices.ContainsFunc(d.Checks, func(c RequiredCheck) bool { return !isName(c.Name) })
 	case PullState:
-		rev, valid = d.Revision, slices.Contains(states, d.State)
+		rev, valid = d.Revision, slices.Contains(states, d.State) &&
+			(d.NextStep == "" || d.State == StateOpen && slices.Contains(nextSteps, d.NextStep))
 	case CheckList:
 		rev, valid = d.Revision, d.Checks != nil && !slices.ContainsFunc(d.Checks, func(c Check) bool { return !c.valid() })
 	case Event:

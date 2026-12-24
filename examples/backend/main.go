@@ -93,7 +93,7 @@ func answer(r request) reply {
 	case "publish_requirements":
 		data["required_checks"] = []object{{"name": "test"}, {"name": "lint"}}
 	case "workflow_status":
-		data["state"], data["draft"] = "open", true
+		data["state"], data["draft"], data["next_step"] = "open", true, "fix_checks"
 	case "ci_status":
 		data["checks"] = []object{
 			{"name": "test", "run": 1, "attempt": 2, "conclusion": "failure"},

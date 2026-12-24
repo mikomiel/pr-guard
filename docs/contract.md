@@ -15,7 +15,7 @@ report observations, not permission to publish or merge.
 | `lanes` | `{}` | `repositories`: `["example"]`, and `lanes`: one [workspace](#results) with `handle` `example` |
 | `status` | `{"pull_request":1}` | `conclusion`: one result for all checks together (`success`) |
 | `publish_requirements` | `{"pull_request":1}` | `required_checks`: `[{"name":"test"}]` |
-| `workflow_status` | `{"pull_request":1}` | `state` (`open`) and `draft` (`false`) |
+| `workflow_status` | `{"pull_request":1}` | `state` (`open`) and `draft` (`false`). A backend can add [`next_step`](#next-step). |
 | `ci_status` | `{"pull_request":1}` | `checks`: one entry with `name` (`test`), `run` and `attempt` (both 1) and `conclusion` (`success`) |
 | `wait_event` | `{"pull_request":1,"after":0,"timeout_ms":100}` | `cursor` and `event`. Except for a timeout, also `run` and `attempt`. |
 
@@ -58,11 +58,12 @@ represent exactly. Every number in a result has the same limit.
 ### Results
 
 Clients ignore result fields that they do not know, because a later version can
-add fields. Four fields have a set of values that can also grow:
+add fields. Five fields have a set of values that can also grow:
 
 | Field | Values |
 | --- | --- |
 | `state` | `open`, `closed`, `merged` |
+| `next_step` | See [Next step](#next-step). |
 | `conclusion` | `pending`, `success`, `failure`, `canceled`, `skipped`. Only `success` means passed. |
 | `event` | `ci_completed`: one run attempt ended, with any conclusion. Other checks can still be pending. Read `ci_status` for results. |
 | | `timeout`: no later event. |
@@ -105,6 +106,28 @@ A backend must also follow these rules:
 The adapter checks the format, the allowed values and that the result matches the
 request. If one of these checks fails, the outcome is `uncertain`, never `ok`. It
 cannot detect an incomplete list or a wrong mapping.
+
+### Next step
+
+For an open pull request, `workflow_status` can say in `next_step` what it needs
+from its author. If several steps apply, the value is the first one in this table:
+
+| `next_step` | Meaning |
+| --- | --- |
+| `refresh` | The branch must take in its base branch, for example because of a conflict. |
+| `fix_checks` | A check failed. Read `ci_status`. |
+| `address_review` | A review asks for changes. |
+| `release_hold` | Your own hold stops the merge. |
+| `wait` | Something still runs without you, such as checks, a review or a merge. Read the state again later. |
+| `ask_maintainer` | Only another person can continue, for example because of a hold that is not yours. |
+
+Treat an unknown value as `ask_maintainer`. Without `next_step`, the backend does
+not say what to do, which is not the same as `wait`. The step describes the moment
+of the read and gives no permission to merge.
+
+A backend gives `ask_maintainer`, never `wait`, for a state that it does not know.
+If it cannot read everything that the step depends on, it leaves `next_step` out.
+A closed or merged pull request has none.
 
 ### Waiting for events
 
