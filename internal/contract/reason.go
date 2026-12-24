@@ -82,7 +82,7 @@ var argumentNames = map[string]bool{
 	"pull_request": true, "after": true, "timeout_ms": true,
 	"repository": true, "base": true, "handle": true,
 	"expected_tip": true, "snapshot": true, "paths": true,
-	"head": true, "hold": true, "discard": true,
+	"head": true, "hold": true, "discard": true, "step": true,
 	"title": true, "body": true, "inputs": true,
 }
 
