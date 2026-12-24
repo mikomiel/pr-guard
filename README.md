@@ -110,6 +110,103 @@ In the Codex file, write `args = ["mcp", "--backend", "/absolute/path/to/example
 The client now also gets the workspace tools. The example answers from fixed data
 for the repository `sample` and its pull request 7, and it changes nothing.
 
+To see the built programs work together, run this on Linux or macOS:
+
+```sh
+go test -count=1 -run TestBuiltWorkflow -v ./cmd/pr-guard
+```
+
+It first compares the six reads over MCP with the same reads on the command line.
+Only the holder in `lanes` differs, because a command line call has no session. Then
+it runs `prepare`, `preview`, a `publish` whose reply is lost and its repeat, `claim`
+from a new connection, a `refresh` with a conflict, `resolve`, `hold` and `retire`.
+The example keeps no state, so the test shows which requests reach the backend and
+what the client gets, not the effect of a write. The conflict and the hold are on
+fixed workspaces, not on the published one. The test has no check that gets fixed
+and no rerun.
+
+## Compatibility
+
+| What | Supported | Tested by CI |
+| --- | --- | --- |
+| Go, to build | 1.27.5 or later | 1.27.5 |
+| Read contract version | 1 | 1 |
+| MCP revisions | `2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25`, `2026-07-28` | Connections with `2025-06-18` and `2026-07-28` only |
+| Linux, amd64 | Release archive, backend program | Tests with the race detector; the program from the archive starts |
+| Linux, arm64 | Release archive, backend program | Build only |
+| macOS, amd64 | Release archive, backend program | Tests with the race detector, except Linux-only ones; the program from the archive starts (release pull requests and build changes) |
+| macOS, arm64 | Release archive, backend program | The program from the archive starts (release pull requests and build changes) |
+| Windows, amd64 | `go install` or your own build; no backend program | Build only |
+| MCP client applications | Examples for Claude Code and Codex | None. Tests use the Go SDK client or send protocol messages |
+
+### Race-test results
+
+CI runs `go test -race ./...` with Go 1.27.5 in two places:
+
+- job `checks` of
+  [CI](https://github.com/mikomiel/pr-guard/actions/workflows/ci.yml?query=branch%3Amain),
+  on `ubuntu-24.04`, for every pull request, and for a push to `main` that is not
+  an automatic merge;
+- job `macos` of
+  [Extended checks](https://github.com/mikomiel/pr-guard/actions/workflows/extended-checks.yml?query=branch%3Amain),
+  on `macos-15-intel`, when Go files, modules, fuzz inputs or that workflow change.
+
+An automatic merge starts no run on `main`. Its results are on its pull request.
+The release workflow runs no tests. A release commit changes no Go code, so for
+macOS use the last commit before it that changed Go code, or that commit's pull
+request if the commit has no run. The race detector does not check the programs
+that `TestConformance` and `TestBuiltWorkflow` build.
+
+Recorded for revision `2c0739faf646cf98a671235c7a23df08d1d01a93` (2026-12-24),
+which does not have `TestBuiltWorkflow` yet:
+
+| Platform | Result of the step with the race tests |
+| --- | --- |
+| `ubuntu-24.04` | [success](https://github.com/mikomiel/pr-guard/actions/runs/51678612358/job/159748281505) |
+| `macos-15-intel` | [success](https://github.com/mikomiel/pr-guard/actions/runs/51678611885/job/159748280354) |
+
+## Verify a release
+
+The inputs of a release build are the tagged commit, the Go version, the modules in
+`go.mod` with their checksums in `go.sum`, and the flags in
+[scripts/build_release.sh](https://github.com/mikomiel/pr-guard/blob/main/scripts/build_release.sh).
+Replace `X.Y.Z` with the release, and check the checksums and the provenance:
+
+```sh
+gh release download vX.Y.Z --repo mikomiel/pr-guard
+sha256sum --check --ignore-missing SHA256SUMS    # macOS: shasum -a 256 in place of sha256sum
+gh attestation verify pr-guard_X.Y.Z_linux_amd64.tar.gz --repo mikomiel/pr-guard \
+  --signer-workflow mikomiel/pr-guard/.github/workflows/release.yml \
+  --source-ref refs/tags/vX.Y.Z
+tar -xzf pr-guard_X.Y.Z_linux_amd64.tar.gz
+go version -m pr-guard_X.Y.Z_linux_amd64/pr-guard
+git ls-remote https://github.com/mikomiel/pr-guard refs/tags/vX.Y.Z
+```
+
+`go version -m` shows the Go version in its first line, the release in the `mod`
+line and each module with its checksum in a `dep` line. In the `build` lines,
+`GOOS` and `GOARCH` are the platform, `vcs.revision` must be the commit that
+`git ls-remote` prints, and `vcs.modified` must be `false`.
+
+To rebuild, use Linux with GNU tar, the Go version that the program shows and
+default Go settings:
+
+```sh
+git clone https://github.com/mikomiel/pr-guard.git pr-guard-source
+cd pr-guard-source
+git checkout vX.Y.Z
+go mod download
+go mod verify
+bash scripts/build_release.sh X.Y.Z ../rebuilt
+cd ../rebuilt
+sha256sum pr-guard_*.tar.gz
+```
+
+Compare the lines with `SHA256SUMS`. The script says that the same clean checkout,
+tag and Go version give the same bytes. No CI job compares a rebuild with a
+published release. The archive bytes can also depend on your `tar` and `gzip`. If
+only the archives differ, compare the programs inside them.
+
 ## Learn more
 
 - [Contract](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md):
