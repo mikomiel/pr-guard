@@ -142,7 +142,7 @@ func (p *Program) Drain() {
 // The leases end by themselves, so a failure changes nothing.
 func (p *Program) End(ss *mcp.ServerSession) {
 	p.Drain()
-	ctx, cancel := context.WithTimeout(context.Background(), endLimit)
+	ctx, cancel := context.WithTimeout(context.Background(), timeLimit(contract.OpRelease, 0))
 	defer cancel()
 	id := p.label(ss)
 	contract.ReleaseLeases(ctx, func(ctx context.Context, r contract.ReleaseLeasesRequest) contract.Response {
@@ -194,15 +194,27 @@ type programRequest struct {
 
 func (p *Program) read(ctx context.Context, session string, r contract.Request) contract.Response {
 	pull := pullInput{Repository: r.Repository, PullRequest: r.PullRequest}
-	req, limit := programRequest{r.Version, session, r.Operation, pull}, readLimit
+	req := programRequest{r.Version, session, r.Operation, pull}
 	switch r.Operation {
 	case contract.Lanes:
 		req.Arguments = lanesInput{Repository: r.Repository}
 	case contract.WaitEvent:
 		req.Arguments = waitInput{pullInput: pull, After: r.After, TimeoutMS: r.TimeoutMS, Until: r.Until}
-		limit = time.Duration(r.TimeoutMS)*time.Millisecond + waitMargin
 	}
-	return p.call(ctx, req, limit)
+	return p.call(ctx, req, timeLimit(r.Operation, time.Duration(r.TimeoutMS)*time.Millisecond))
+}
+
+// timeLimit is the time for one request. wait is the timeout of a wait_event.
+func timeLimit(op contract.Operation, wait time.Duration) time.Duration {
+	switch {
+	case op == contract.WaitEvent:
+		return wait + waitMargin
+	case op == contract.OpRelease:
+		return endLimit
+	case slices.Contains(stoppable, op):
+		return readLimit
+	}
+	return writeLimit
 }
 
 // The adapter can stop these at any time. Any other operation is a write.
