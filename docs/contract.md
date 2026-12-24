@@ -615,7 +615,8 @@ remote before each claim, preview and write:
 Without a record, empty `paths` can only confirm a pull request that already exists.
 Otherwise the answer is `requirements_not_met`.
 
-Run `go test -race ./internal/... -run TestPublish`. The [test backend](../internal/sandbox/publish.go)
-owns a temporary worktree and a local bare remote. It accepts one fully staged
-change from a detached HEAD onto a branch already at the prepared base. It
-rechecks ownership, revisions, scope, snapshot and simulated checks before writing.
+Run `go test -race ./internal/... -run 'TestPublish|TestOwnership'`. The
+[test backend](../internal/sandbox/publish.go) owns a temporary worktree and a local
+bare remote. It accepts one fully staged change from a detached HEAD, and simulates the
+checks and the pull request. It drops replies after the commit, the push and the pull
+request to show that each publication has one effect.

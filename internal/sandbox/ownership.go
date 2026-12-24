@@ -39,6 +39,9 @@ type record struct {
 	TakenOver  bool
 	Unresolved bool
 	Link       string // Content of the worktree's .git file.
+
+	// The last publication. Its commit was made only if HEAD is that commit.
+	Request, Parent, Commit string
 }
 
 func (r *Records) load() (map[string]record, bool) {
@@ -94,8 +97,9 @@ func (s *Sandbox) renewLocked(by Caller, handle string) {
 // begin lets the holder start a write. The caller must call end once, when the
 // write is over, and say whether it was accepted. Until then nobody can claim the
 // workspace or start another write. A killed backend forgets that a write was
-// running, so mark one with several effects before the first of them.
-func (s *Sandbox) begin(by Caller, handle string) (end func(accepted bool), reason contract.Reason) {
+// running, so mark one with several effects before the first of them. With local,
+// an unresolved publication does not prevent the write.
+func (s *Sandbox) begin(by Caller, handle string, local bool) (end func(accepted bool), reason contract.Reason) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if by.Label == (Label{}) {
@@ -109,7 +113,7 @@ func (s *Sandbox) begin(by Caller, handle string) (end func(accepted bool), reas
 		return nil, contract.Busy
 	case lane.Holder != by.label():
 		return nil, contract.NotHolder
-	case lane.Unresolved:
+	case lane.Unresolved && !local:
 		return nil, contract.Unresolved
 	}
 	s.busy[handle] = true
@@ -123,10 +127,10 @@ func (s *Sandbox) begin(by Caller, handle string) (end func(accepted bool), reas
 	}, ""
 }
 
-// mark records whether the running write still lacks a confirmed effect. It does
-// not authorize the caller again, because a write that has started runs to its
-// end. Without a readable record it changes nothing and returns false.
-func (s *Sandbox) mark(handle string, unresolved bool) bool {
+// mark changes the record of the running write. It does not authorize the caller
+// again, because a write that has started runs to its end. Without a readable
+// record it changes nothing and returns false.
+func (s *Sandbox) mark(handle string, change func(*record)) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	lanes, ok := s.records.load()
@@ -134,7 +138,7 @@ func (s *Sandbox) mark(handle string, unresolved bool) bool {
 	if !ok || !found {
 		return false
 	}
-	lane.Unresolved = unresolved
+	change(&lane)
 	s.saveLocked(handle, lane)
 	return true
 }

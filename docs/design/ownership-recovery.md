@@ -6,7 +6,9 @@ Status: accepted by the maintainer on 2026-12-22 for
 leases. Only the synthetic [test backend](../../internal/sandbox/ownership.go)
 implements all of them. The adapter sends `release` to a
 [backend program](../contract.md#backend-programs), but no client can use `claim`
-yet. No live backend exists. The parts for #17 to #20 do not exist yet.
+yet. No live backend exists. The test backend also implements the part for #18, as
+[decided on 2026-12-24](#decided-on-2026-12-24). The parts for #17, #19 and #20 do not
+exist yet.
 
 ## Problem
 
@@ -58,7 +60,7 @@ nothing in the adapter. The label only narrows what a principal may do.
 How it works:
 
 1. `prepare` records the principal and makes the calling connection the holder.
-2. Any connection of the principal may read: list, preview, reconcile, watch.
+2. Any connection of the principal may read: list, preview, watch.
 3. Only the holder may write. The backend checks the principal, the holder and
    the current revisions under one lock per workspace, held for the whole write.
    The lock ends when the backend process and every process it started have ended.
@@ -74,7 +76,7 @@ A backend that has no principals must refuse `claim`. Ownership then ends with
 the connection, as it does today. A backend that uses principals but finds none
 for a call refuses the call.
 
-Writes and `claim` are available only over MCP for now. A command line read has
+Workspace operations have no command line form for now. A command line read has
 no label, so it shows `holder` as `other` during a live lease and `none`
 otherwise, never `self`.
 
@@ -108,12 +110,11 @@ connection, its process and its lock are gone.
   other lost reply.
 - `prepare` and `publish` have several steps, so the backend keeps a record of
   them. It records the intended write before its first effect, and each step
-  before it starts. It records the end only when every intended effect is
-  confirmed or the client stops the write. Without an end, and with no process
-  still running, the write is *unresolved*.
+  before it starts. It records the end only when the evidence shows it. Without an
+  end, and with no process still running, the write is *unresolved*.
 - `claim` stays possible after the lease and reports an unresolved write. Until
-  it is resolved, every write to that workspace except `resume` is refused.
-  Reads, including `reconcile`, still work.
+  it is resolved, other writes to that workspace are refused, with the exceptions
+  below. Reads still work.
 - Every remote write depends on the tip that the client named, so a late push
   cannot overwrite a newer one. It is never forced.
 
@@ -125,32 +126,22 @@ it. After `uncertain`, the client repeats the same request. The backend first
 looks for the effect and acts only if it is missing. The pull request step of
 `publish` is not such a write: it stays part of the record of `publish`.
 
-`reconcile` is a read. It combines the record with what it observes now and
-reports one state. `resume` is a write by the holder. It names one step and the
-commit and remote tip that the client saw, and is refused if either changed.
+There is no separate operation to inspect or continue a publication. Before each
+claim, preview and write, the backend compares the record with the workspace and the
+remote, and closes the record if they prove the result. The
+[contract](../contract.md#an-unfinished-publication) lists the evidence. What is left is
+a commit that exists only in the workspace. The way out is one of these requests:
 
-The first matching row applies:
+- `publish`: the same request again, empty `paths`, or a new change on top;
+- `refresh`, which brings in the target branch;
+- `retire` with `discard`, which gives the commit up.
 
-| State | Evidence | Permitted next request |
-| --- | --- | --- |
-| `running` | The lock is still held. | `reconcile`, later |
-| `preparing` | The preparation has no end. What exists matches its record. | `resume` with `prepare` or `stop` |
-| `unknown` | The remote tip or the pull requests cannot be read. | `reconcile`, later |
-| `confirmed` | Every intended effect is observed. | Any write |
-| `pushed` | The commit is the remote tip or in the target branch. No matching pull request exists yet. | `resume` with `pull_request` or `stop` |
-| `conflict` | The tip is absent or another commit, the remote rejected the push, several pull requests match, or the workspace does not match its record. | `resume` with `stop` |
-| `not_started` | HEAD is still the base. | `resume` with `stop` |
-| `committed` | HEAD is the commit. No push has started. | `resume` with `push` or `stop` |
-| `push_unconfirmed` | A push has started. The tip is still the expected one. | `resume` with `push` |
+Only the client repeats a publication, and only an unchanged one: the rule that a
+write is never repeated automatically stays. If the remote cannot be read, the write
+stays unresolved, because neither an absent tip nor silence proves that a push failed.
 
-`stop` ends the record without another effect and keeps the files and the commit.
-It is the way out if a step can never succeed or is no longer wanted. It is
-refused in every state that does not list it. After a stopped preparation, the
-workspace can only be retired.
-
-The remote tip is reported as a commit, `absent` (the remote answered that there
-is no such branch) or `unknown` (it did not answer). Neither of the last two
-proves that a push failed.
+An unfinished `prepare` stays unresolved and visible in `lanes`. No request continues
+it, so the operator removes it.
 
 ## Who can do what
 
@@ -199,26 +190,32 @@ cursor of an older head, or one that it can no longer order, it refuses with
 `unknown_cursor`. The client then starts again from 0. Reuse of one watch is per
 workspace and connection.
 
-**#18, publication.** Implements the record, `reconcile` and `resume` as
+**#18, publication.** Implements the record and the evidence rules
 [above](#interrupted-writes).
 
-**#19, refresh.** Must define what `claim` does during an open conflict
-resolution.
+**#19, refresh.** A held conflict is an unresolved write. `claim` works as for every
+other one, and the new holder continues with the files as they are. Only `refresh` and
+`resolve` are accepted then: `refresh` returns the held merge, and `resolve` completes
+or aborts it. `refresh` is also the request after a lost reply.
 
-**#20, replacement and cleanup.** `supersede` and `retire` are separate writes
-and need the holder. The replacement belongs to the same principal. `retire`
-names the expected commit and remote tip. It is refused:
+**#20, cleanup.** `retire` is a write and needs the holder. It names no commit or remote
+tip. Without `discard`, it is accepted only if no work is lost. `discard` is the snapshot
+of a preview, which also covers the current commit and the remote tip. It confirms what
+the client gives up.
 
-- while a write is unresolved;
-- if the workspace has any uncommitted content. Untracked and ignored files
-  count, so the client must remove or commit them first;
-- unless HEAD and every commit in its write records are contained in the observed
-  remote tip or target branch, or are first kept under a named ref outside the
-  workspace. The result names that ref. An `absent` or `unknown` tip contains
-  nothing.
+- Uncommitted changes, and commits that exist nowhere else, prevent it without
+  `discard`.
+- An ignored file prevents it, also with `discard`, only if the backend can neither
+  keep it nor create it again.
+- An open pull request always prevents it. `retire` never closes one and never deletes
+  a remote branch.
+- An unresolved write prevents it, except for a publication whose commit exists only in
+  the workspace, with `discard`.
+- The result lists in `kept` the branches, commits and archives that still hold work of
+  the workspace, never a path on the host.
 
-An interrupted `supersede` or `retire` is also unresolved. #20 defines its states
-in the same way: `reconcile`, then one step with `resume`.
+After a lost reply, the client repeats the request. `unknown_workspace` then means that
+the workspace is gone.
 
 ## Tests
 
@@ -230,7 +227,7 @@ Use two principals and synthetic Git state.
 | Claim | Refused for a live lease, a running write and another principal. Of two concurrent claims, one succeeds. A takeover is reported, also when `claim` is repeated. |
 | Lease | An accepted call renews it, also after expiry. A refused call and a call without a handle do not. Moving the clock does not extend it. |
 | Release | A clean end allows an immediate claim. A lost release only delays it. A late release affects neither a new holder nor a running write. |
-| Disconnect during a push | The write runs to its end and no other write starts before it. If the backend process is killed, the remote tip can still move later: a claim reports the unresolved write, `publish` and `retire` are refused, and `reconcile` reports the new tip. |
+| Disconnect during a push | The write runs to its end and no other write starts before it. If the backend process is killed, the remote tip can still move later: the next claim, preview or write finds the commit there and closes the record. |
 | Stale holder | After a claim by another connection, its write has no effect. A write that started first finishes before the claim can succeed. |
 | Forged identity | A label sent in arguments or `_meta` changes nothing. A foreign handle and an unknown handle give equal replies. |
 | Missing principal | Every workspace request is refused, including `prepare`, and nothing changes. |
@@ -238,9 +235,9 @@ Use two principals and synthetic Git state.
 | Revocation or rename | The next call is refused. Files and records are kept. |
 | #15, #16 | After a lost reply, `claim` reports no unresolved write and `publish` is accepted. The same request again finds the effect and does not add a second one. While a `publish` is unresolved, these writes are refused. |
 | #17 | A reconnect continues from a cursor and never reports an older attempt as current. A cursor of an older head gives `unknown_cursor`. |
-| #18 | Replies dropped after commit, push and pull request creation reconcile to one effect. Each state permits only its listed requests. An absent tip and an unreachable remote differ. A claim or reconnect alone writes nothing. |
-| Way out | From each unresolved state except `unknown` and `push_unconfirmed`, `stop` frees the workspace without a new remote effect and keeps the files and the commit. After a stopped preparation, only `retire` is accepted. |
-| #20 | A different principal and a connection that is not the holder cannot retire. An untracked or an ignored file prevents it, even if a plain `git status` is clean. A commit that was never pushed prevents it, or is still reachable from the named ref afterwards. An interrupted cleanup loses no content. |
+| #18 | After a reply dropped after the commit, the push or the pull request, a repeat or empty `paths` lead to one effect. A repeat after an edit is refused and commits nothing. An absent tip and an unreachable remote differ. A claim or reconnect alone writes nothing. |
+| Way out | A commit that exists only in the workspace can be published, refreshed or discarded. A failed commit closes the record. |
+| #20 | A different principal and a connection that is not the holder cannot retire. An ignored file that can be neither kept nor created again prevents it, even if a plain `git status` is clean. A commit that was never pushed prevents it without `discard`. An interrupted cleanup loses no content that was not discarded. |
 
 Existing tests refuse every read from a second connection. With option C that
 changes for the same principal only.
@@ -255,3 +252,11 @@ changes for the same principal only.
 4. The default lease is 30 minutes. This is a judgment, not a measured value. A
    shorter lease risks two clients editing the same files. A longer one means
    more waiting after a crash, when no `release` is sent.
+
+## Decided on 2026-12-24
+
+5. `publish` commits, pushes and opens the pull request in one request. A client can
+   finish an interrupted publication with the same request in an unchanged workspace,
+   or with empty `paths` from another connection. This replaces `reconcile`, `resume`
+   and `stop`, which would have given the client a list of states to handle.
+6. An operator permission is never an input of a request.
