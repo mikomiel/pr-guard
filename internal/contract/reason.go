@@ -27,6 +27,10 @@ const (
 	AmbiguousMatch Reason = "ambiguous_match"
 	// PullRequestClosed means that the match is closed or merged.
 	PullRequestClosed Reason = "pull_request_closed"
+	// PullRequestOpen means that the workspace still has an open pull request.
+	PullRequestOpen Reason = "pull_request_open"
+	// LocalChanges means that the workspace has work that exists nowhere else.
+	LocalChanges Reason = "local_changes"
 
 	// UnknownWorkspace means that no workspace has this handle or that it belongs
 	// to another principal. A backend must not tell the two apart in its reply.
@@ -58,6 +62,8 @@ var reasons = map[Reason]struct {
 	StaleRevision:      {Refused, true},
 	AmbiguousMatch:     {Refused, true},
 	PullRequestClosed:  {Refused, true},
+	PullRequestOpen:    {Refused, false},
+	LocalChanges:       {Refused, false},
 	UnknownWorkspace:   {Refused, false},
 	NotHolder:          {Refused, false},
 	Held:               {Refused, false},
@@ -70,7 +76,7 @@ var argumentNames = map[string]bool{
 	"pull_request": true, "after": true, "timeout_ms": true,
 	"repository": true, "base": true, "handle": true,
 	"expected_tip": true, "snapshot": true, "paths": true,
-	"head": true, "hold": true,
+	"head": true, "hold": true, "discard": true,
 }
 
 // problem explains a rejected request. It never holds text from the caller:

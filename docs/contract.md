@@ -180,13 +180,15 @@ For `refused`:
 | `stale_revision` | A commit ID or snapshot in the request is no longer current, or the forge does not show it yet. Reads do not use it. | yes | Read the current state and decide again. Do not only replace the value. |
 | `ambiguous_match` | More than one open pull request matches the workspace. Reads do not use it. | yes | Ask a maintainer. Do not repeat the request. |
 | `pull_request_closed` | The pull request for this commit is closed or merged. Reads do not use it. | yes | Do not repeat the request. Read `lanes` and `workflow_status` to see which. |
+| `pull_request_open` | The workspace has an open pull request. | | Wait until the pull request is merged or closed. If nobody needs it, ask a maintainer to close it. |
+| `local_changes` | The workspace has work that exists nowhere else. | | Look at it with `preview`. Publish it, or give it up with [`retire`](#retire). |
 | `unknown_workspace` | No workspace has this handle, or the caller may not know that one does. | | Look for the workspace with `lanes`. Do not conclude that it does not exist. |
 | `not_holder` | Your connection does not [hold](#holder-and-lease) the workspace. | | Claim it, then look at its current state. |
 | `held` | Another connection holds the workspace and its lease has not ended. | | Leave the files alone. Claim again later. |
-| `busy` | A write to the workspace is running. | | Try again later. |
+| `busy` | A write to the workspace is running, or a program still uses its files. | | Try again later. |
 | `unresolved` | An earlier write to the workspace has no confirmed end. | | Find out what that write did. Do not repeat it. |
 
-The last five are only for [workspace operations](#workspace-operations).
+The last seven are only for [workspace operations](#workspace-operations).
 
 A response can omit the reason or the field. More reasons can be added, so
 treat an unknown or missing reason as the plain outcome. Do not repeat an
@@ -356,8 +358,8 @@ exit status. Both can contain private data.
 
 With a [backend program](#backend-programs), the MCP server also offers the tools
 `prepare` and `preview`. They have no command line form. The other operations here
-are only contracts so far, and only test backends implement them. Until `claim` is
-a tool, no other connection can take over a workspace. The
+are only contracts so far. Test backends implement `claim`, `publish` and `release`.
+Until `claim` is a tool, no other connection can take over a workspace. The
 [ownership design](design/ownership-recovery.md) explains why the rules below
 exist. A backend must check these conditions in this order, before those of the
 operation itself:
@@ -370,7 +372,7 @@ operation itself:
 | `claim` and writes: a write to the workspace is running. | `busy` |
 | `claim`: another connection has a current lease. | `held` |
 | Writes: the caller is not the holder. | `not_holder` |
-| Writes: an earlier write is unresolved. | `unresolved` |
+| Writes: an earlier write is unresolved. [`retire`](#retire) has one exception. | `unresolved` |
 
 A call without a label, such as one from the command line, can still read. `lanes`
 then never reports `self`, and `preview` works but does not renew a lease.
@@ -624,3 +626,62 @@ Known limits of version 1:
 - The backend keeps no record of an uncertain `release_hold`. It cannot refuse a
   `hold` that comes too early, and another connection of the same principal may
   not know about the release.
+
+### Retire
+
+[Retire](../internal/contract/retire.go) version 1 removes a workspace that is no
+longer needed. It takes the `handle` and, to give up unfinished work, `discard`:
+
+```json
+{"handle":"work-1"}
+{"handle":"work-1","discard":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"}
+```
+
+`discard` is the `snapshot` of a [preview](#preview). It confirms that the client has
+seen what it gives up. A program answers, for example:
+
+```json
+{"version":1,"outcome":"ok","data":{"repository":"sample","handle":"work-1","kept":[{"kind":"branch","name":"task/fix-parser"},{"kind":"archive","name":"work-1-20260101"}]}}
+```
+
+`kept` names the work of this workspace that still exists and is not in the target
+branch. It is always present, also when empty. Each entry appears once:
+
+| `kind` | `name` |
+| --- | --- |
+| `branch` | A Git branch, or the full name of another ref, that contains the commits |
+| `commit` | The full ID of a commit that can still be fetched, for example from a closed pull request |
+| `archive` | A label under which the operator finds the saved files. It has up to 255 ASCII letters, digits, `.`, `_` and `-` and starts with a letter or digit. |
+
+A name is never a path on the host. Treat an unknown `kind` as work that still exists.
+
+After the [conditions for every write](#workspace-operations), the backend checks
+these in this order:
+
+| Condition | Reason |
+| --- | --- |
+| The workspace has an open pull request, also with `discard`. | `pull_request_open` |
+| `discard` is not the current snapshot. | `stale_revision` for `discard` |
+| Without `discard`: there are uncommitted changes, or commits that are neither in the target branch nor in a closed or merged pull request. | `local_changes` |
+| There is an ignored file that the backend can neither keep nor create again, also with `discard`. | `local_changes` |
+| A program still uses the files. | `busy` |
+
+- **Without `discard`,** no work is lost. Without an entry in `kept`, the backend
+  deletes only what is in the target branch, and ignored files that can be created
+  again according to its own configuration, such as build output.
+- **With `discard`,** the backend can delete the work in the snapshot for good.
+  Whatever it keeps is in `kept`.
+- For this use, the snapshot must also change with the current commit of the
+  workspace and the tip of its remote branch, and a preview must also work without
+  changes.
+- `retire` never closes a pull request and never deletes a remote branch.
+- With `discard`, it is also accepted while a [publication](#publication) is
+  unresolved, if the backend sees that the commit exists only in the workspace.
+
+After `ok`, `lanes` no longer has the workspace. A backend must never use its handle
+again, so that a late repeat cannot remove another workspace.
+
+After an uncertain or lost reply, repeat the same request. `unknown_workspace` then
+means that the workspace is gone. An `uncertain` result can have a `kept` list, which
+can be incomplete. The repeat may not show the list again, so the backend records it
+for the operator before it removes anything.

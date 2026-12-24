@@ -34,6 +34,7 @@ const (
 	OpPublish     Operation = "publish"
 	OpHold        Operation = "hold"
 	OpReleaseHold Operation = "release_hold"
+	OpRetire      Operation = "retire"
 	OpClaim       Operation = "claim"
 	OpRelease     Operation = "release"
 )
