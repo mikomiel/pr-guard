@@ -440,13 +440,11 @@ adapter. Name a repository and a pull request that the program can read. Choose
 one that gets no push during the test, because a push can make a cursor invalid:
 
 ```sh
-go test ./internal/adapter -run TestConformance -timeout 10h -v -args \
+go test ./internal/adapter -run TestConformance -timeout 0 -v -args \
   -backend=/usr/local/bin/my-backend -repository=sample -pull-request=7
 ```
 
-Do not leave out `-timeout`. Otherwise `go test` ends the test after 10 minutes, and
-your program can then keep running. The time limits above for all requests of the
-test, also with `-base`, add up to less than 10 hours.
+Keep `-timeout 0`: each request has its own time limit, so the test process needs none.
 
 With these flags, the test creates nothing. To also check `prepare`, add `-base`
 with the full commit ID of the repository's current tip. The test then creates
