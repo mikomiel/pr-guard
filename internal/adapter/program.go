@@ -88,7 +88,7 @@ func (p *Program) prepare(ctx context.Context, id Identity, r contract.PrepareRe
 }
 
 func (p *Program) claim(ctx context.Context, id Identity, r contract.ClaimRequest) contract.Response {
-	return p.call(ctx, programRequest{r.Version, hex.EncodeToString(id[:]), contract.OpClaim, claimInput{r.Handle}}, writeLimit)
+	return p.call(ctx, programRequest{r.Version, hex.EncodeToString(id[:]), contract.OpClaim, claimInput{r.Handle}}, timeLimit(contract.OpClaim, 0))
 }
 
 func (p *Program) preview(ctx context.Context, id Identity, r contract.PreviewRequest) contract.Response {
@@ -184,15 +184,15 @@ func (p *Program) read(ctx context.Context, session string, r contract.Request) 
 
 // timeLimit is the time for one request. wait is the timeout of a wait_event.
 func timeLimit(op contract.Operation, wait time.Duration) time.Duration {
-	switch op {
-	case contract.WaitEvent:
+	switch {
+	case op == contract.WaitEvent:
 		return wait + waitMargin
-	case contract.OpRelease:
+	case op == contract.OpRelease:
 		return endLimit
-	case contract.OpPrepare:
-		return writeLimit
+	case slices.Contains(stoppable, op):
+		return readLimit
 	}
-	return readLimit
+	return writeLimit
 }
 
 // The adapter can stop these at any time. Any other operation is a write.
