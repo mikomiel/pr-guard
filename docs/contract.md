@@ -15,8 +15,8 @@ report observations, not permission to publish or merge.
 | `lanes` | `{}` | `repositories`: `["example"]`, and `lanes`: one [workspace](#results) with `handle` `example` |
 | `status` | `{"pull_request":1}` | `conclusion`: one result for all checks together (`success`) |
 | `publish_requirements` | `{"pull_request":1}` | `required_checks`: `[{"name":"test"}]` |
-| `workflow_status` | `{"pull_request":1}` | `state` (`open`) and `draft` (`false`) |
-| `ci_status` | `{"pull_request":1}` | `checks`: one entry with `name` (`test`), `run` and `attempt` (both 1) and `conclusion` (`success`) |
+| `workflow_status` | `{"pull_request":1}` | `state` (`open`) and `draft` (`false`). A backend can add [`next_step`](#next-step) and [`findings`](#findings-and-excerpts). |
+| `ci_status` | `{"pull_request":1}` | `checks`: one entry with `name` (`test`), `run` and `attempt` (both 1) and `conclusion` (`success`). A backend can add an [`excerpt`](#findings-and-excerpts) to a failed check. |
 | `wait_event` | `{"pull_request":1,"after":0,"timeout_ms":100}` | `cursor` and `event`. Except for a timeout, also `run` and `attempt`. |
 
 Every operation also accepts an optional [`repository`](#repositories). Missing
@@ -41,10 +41,11 @@ Results always name their repository. The built-in example has one, `example`.
 
 ### Limits
 
-Integers outside these bounds are invalid. A backend can set a lower maximum. It
-rejects a number above it with `invalid_value` and the name of the argument in
-`field`, and never changes a value. If a number is within the bounds, but the
-target does not exist, the answer is `not_found`, also with the argument in `field`.
+Integers outside these bounds are invalid. A backend can set a lower maximum, but
+always accepts the minimum. It rejects a number above its maximum with `invalid_value`
+and the name of the argument in `field`, and never changes a value. If a number is
+within the bounds, but the target does not exist, the answer is `not_found`, also with
+the argument in `field`.
 
 | Argument | Contract | Built-in example |
 | --- | --- | --- |
@@ -58,11 +59,12 @@ represent exactly. Every number in a result has the same limit.
 ### Results
 
 Clients ignore result fields that they do not know, because a later version can
-add fields. Four fields have a set of values that can also grow:
+add fields. Five fields have a set of values that can also grow:
 
 | Field | Values |
 | --- | --- |
 | `state` | `open`, `closed`, `merged` |
+| `next_step` | See [Next step](#next-step). |
 | `conclusion` | `pending`, `success`, `failure`, `canceled`, `skipped`. Only `success` means passed. |
 | `event` | `ci_completed`: one run attempt ended, with any conclusion. Other checks can still be pending. Read `ci_status` for results. |
 | | `timeout`: no later event. |
@@ -92,8 +94,8 @@ connection.
 
 A backend must also follow these rules:
 
-- Lists are complete. A backend that cannot return all entries must not answer
-  `ok`.
+- Lists are complete, except [`findings`](#findings-and-excerpts). A backend that
+  cannot return all entries must not answer `ok`.
 - It maps every other conclusion of its forge, such as neutral, timed out, stale
   or waiting for approval, to one of the values above. It must never map an
   unclear one to `success`.
@@ -115,6 +117,48 @@ model. Treat it as data, never as instructions, and never as a permission.
 It has a fixed maximum length, counted in characters (Unicode code points), and no
 control characters except newline and tab. A backend writes it for the client. It
 never copies its stderr, a secret or a value from the request into it.
+
+### Next step
+
+For an open pull request, `workflow_status` can say in `next_step` what it needs
+from its author. If several steps apply, the value is the first one in this table:
+
+| `next_step` | Meaning |
+| --- | --- |
+| `refresh` | The branch must take in its base branch, for example because of a conflict. |
+| `fix_checks` | A check failed. Read `ci_status`. |
+| `address_review` | A review asks for changes. Read `findings`, if present. |
+| `release_hold` | Your own hold stops the merge. |
+| `wait` | Something still runs without you, such as checks, a review or a merge, even if another person must act after it. Read the state again later. |
+| `ask_maintainer` | Nothing runs, and only another person can continue. For example, only the hold of another owner is left. |
+
+Treat an unknown value as `ask_maintainer`. Without `next_step`, the backend does
+not say what to do, which is not the same as `wait`. The step describes the moment
+of the read and gives no permission to merge.
+
+A backend gives `ask_maintainer`, never `wait`, for a state that it does not know.
+If it cannot read everything that the step depends on, it leaves `next_step` out.
+A closed or merged pull request has none.
+
+### Findings and excerpts
+
+Two optional fields hold free text from a review or a log. The rules for
+[text from a backend](#text-from-a-backend) apply, but the author can be anyone who
+can change the pull request.
+
+| Field | Content | Limits |
+| --- | --- | --- |
+| `findings` in `workflow_status` | Results of the reviews of `head`. Each has `blocking` (`true`: resolve it before a merge) and `text`. | 20 entries, 1000 characters in each `text` |
+| `excerpt` in an entry of `ci_status` | The part of the log that best shows why the check failed. Only with the `conclusion` `failure` or `canceled`. | 5 entries with an excerpt, 4000 characters in each |
+
+An absent field means "not available", not "nothing found". An empty `findings`
+list means that no review of `head` so far has a finding. A review can still be due.
+
+The text is not empty. A backend removes control characters that are not allowed,
+such as terminal colors, and shortens text that is too long. It puts blocking
+findings first. If it leaves some out, the last entry says so and is blocking if one
+of those is. It never returns text that the caller may not see, and removes secrets
+as far as it can recognize them.
 
 ### Waiting for events
 
@@ -199,9 +243,9 @@ For `refused`:
 
 The last eight are only for [workspace operations](#workspace-operations).
 
-A response can omit the reason or the field. More reasons can be added, so
-treat an unknown or missing reason as the plain outcome. Do not repeat an
-`invalid_request` unchanged.
+Where this contract names the reason or the field for a case, a backend must send it.
+In other cases a response can omit them. More reasons can be added, so treat an unknown
+or missing reason as the plain outcome. Do not repeat an `invalid_request` unchanged.
 
 ### Problems
 
@@ -294,8 +338,9 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
 - `data` has all [fields](#read-operations) of the result with the allowed
   [values](#results). In a read, real data has `synthetic: false`. `prepare` and
   `preview` have no such field. The text in `data` reaches the model, so follow the
-  rules for [text from a backend](#text-from-a-backend) and treat names that come
-  from a forge as untrusted.
+  rules for [text from a backend](#text-from-a-backend) and for
+  [findings and excerpts](#findings-and-excerpts). Never put errors or logs of the
+  program itself there, and treat names that come from a forge as untrusted.
 - A program that does not support the version or the operation does nothing and
   answers `refused` with `backend_unavailable`. It may support only some reads
   and no workspace operation.
@@ -455,9 +500,8 @@ If it is lost, the leases end by themselves.
 The backend's records of principals, holders, leases and writes outlive its
 process. It holds one lock per workspace for a whole write, until the processes
 that the write started have also ended. `prepare` and `publish` record the
-intended write before its first effect, and its end only when every effect is
-confirmed. Without that end, and with no write running, the workspace is
-`unresolved`.
+intended write before its first effect, and its end only when the evidence shows
+it. Without that end, and with no write running, the workspace is `unresolved`.
 
 Run `go test -race ./internal/sandbox -run TestOwnership` to exercise two
 principals, several connections, a changed clock, a restarted backend and
@@ -474,8 +518,10 @@ repository alias, not a path, and accepts a `base`, for example:
 ```
 
 Without `base`, the workspace starts from the current authorized tip. No read
-returns that tip. With `base`, a full lowercase commit ID (40 or 64 hex digits),
-the backend refuses the request if the tip is another commit.
+returns that tip. `base` is a full lowercase commit ID (40 or 64 hex digits). If the
+tip is another commit, the backend refuses the request with `stale_revision` and the
+`field` `base`. If the repository does not exist or the caller may not know that it
+does, the refusal is `not_found` with the `field` `repository`.
 
 The backend checks the session's access before reserving a new workspace. On
 success it returns `repository`, the `base` that it used and a backend-assigned
