@@ -551,7 +551,7 @@ its remote, it also reports the tip and the inputs.
 It reports missing evidence rather than running checks. It compares against
 the prepared commit, refuses a moved HEAD and uses Git's rename detection.
 A move Git does not pair appears as separate removal and addition entries.
-The snapshot covers the base, index entries, status and working files in
+The snapshot covers the base, `tip`, index entries, status and working files in
 this fixture. It grants no permission: a publisher must recheck the current
 state and evidence independently.
 
