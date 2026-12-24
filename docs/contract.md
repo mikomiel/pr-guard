@@ -436,6 +436,10 @@ Start from the [example program](../examples/backend/main.go), which answers fro
 fixed data. Go closes files in child processes: if a child must keep a lock, pass
 the locked file in `cmd.ExtraFiles`.
 
+The example cannot pass the test below with `-base`, because its `prepare` always
+returns the same workspace. Without `-base`, it passes with `-repository=sample` and
+`-pull-request=7`.
+
 To check your program, run this in a source checkout of the same version as your
 adapter. Name a repository and a pull request that the program can read. Choose
 one that gets no push during the test, because a push can make a cursor invalid:

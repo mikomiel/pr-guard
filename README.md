@@ -90,6 +90,26 @@ It waits for protocol messages, not shell input. Start one process per client.
 Restart the client and ask it to call the pr-guard `status` tool with
 `{"pull_request":1}`. The structured result is the `data` object shown above.
 
+## Try a backend program
+
+On Linux or macOS, build the
+[example backend](https://github.com/mikomiel/pr-guard/blob/main/examples/backend/main.go)
+in a source checkout, as under [Build](#build):
+
+```sh
+go build -o example-backend ./examples/backend
+```
+
+Then give the server its absolute path in your client configuration:
+
+```json
+"args": ["mcp", "--backend", "/absolute/path/to/example-backend"]
+```
+
+In the Codex file, write `args = ["mcp", "--backend", "/absolute/path/to/example-backend"]`.
+The client now also gets the workspace tools. The example answers from fixed data
+for the repository `sample` and its pull request 7, and it changes nothing.
+
 ## Learn more
 
 - [Contract](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md):
