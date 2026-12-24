@@ -200,7 +200,9 @@ func TestConformance(t *testing.T) {
 				// Only claim, refresh and resolve are possible during a merge.
 				{"claim", `{"handle":"sample-3"}`, "ok  "},
 				{"refresh", `{"handle":"sample-3"}`, "ok  "},
-				{"resolve", `{"handle":"sample-3","step":"complete"}`, "ok  "},
+				{"resolve", `{"handle":"sample-3","step":"complete","keep":["logo.png"]}`, "ok  "},
+				{"resolve", `{"handle":"sample-3","step":"complete"}`, "refused requirements_not_met "},
+				{"resolve", `{"handle":"sample-3","step":"complete","keep":["main.go","logo.png"]}`, "refused requirements_not_met "},
 				{"resolve", `{"handle":"sample-3","step":"abort"}`, "ok  "},
 				{"hold", strings.Replace(target, "sample-1", "sample-3", 1) + "}", "refused unresolved "},
 				{"retire", `{"handle":"sample-3","discard":"` + snapshot + `"}`, "refused unresolved "},
@@ -338,6 +340,7 @@ func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]
 		{"publish", fmt.Sprintf(`{"handle":%q,"base":%q,"expected_tip":"absent","snapshot":%q,"paths":["pr-guard-does-not-exist"]}`,
 			created.Handle, base, strings.Repeat("0", 64)), []string{"stale_revision snapshot", "stale_revision expected_tip"}},
 		{"resolve", fmt.Sprintf(`{"handle":%q,"step":"abort"}`, created.Handle), []string{"requirements_not_met "}},
+		{"resolve", fmt.Sprintf(`{"handle":%q,"step":"complete","keep":["pr-guard-does-not-exist"]}`, created.Handle), []string{"requirements_not_met "}},
 		{"retire", fmt.Sprintf(`{"handle":%q,"discard":%q}`, created.Handle, strings.Repeat("0", 64)), []string{"stale_revision discard"}},
 	} {
 		if supported[tc.op] {

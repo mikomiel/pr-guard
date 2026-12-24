@@ -205,7 +205,8 @@ workspace and connection.
 other one, and the new holder continues with the files as they are. Only `refresh` and
 `resolve` are accepted then: `refresh` returns the held merge, and `resolve` completes
 or aborts it. `refresh` is also the request after a lost reply, except to `abort`: the
-client repeats that one.
+client repeats that one. If a conflict leaves no markers, an unchanged file can be a
+decision or an oversight, so the client must say which in `keep`.
 
 **#20, cleanup.** `retire` is a write and needs the holder. It names no commit or remote
 tip. Without `discard`, it is accepted only if no work is lost. `discard` is the snapshot

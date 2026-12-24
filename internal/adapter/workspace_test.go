@@ -61,7 +61,7 @@ func TestWorkspaceTools(t *testing.T) {
 			}
 		}
 	}
-	if found != 3 || len(list.Tools) != 9+len(writeTools) {
+	if found != 3 || len(list.Tools) != 8+len(writeTools) { // resolve is there twice.
 		t.Errorf("%d tools, %d for workspaces", len(list.Tools), found)
 	}
 

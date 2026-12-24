@@ -73,16 +73,23 @@ func (r *PublishRequest) parse(args json.RawMessage) problem {
 		return problem{InvalidValue, "body"}
 	case inputs != nil && (len(r.Paths) == 0 || !r.parseInputs(inputs)):
 		return problem{InvalidValue, "inputs"}
+	case !validPaths(r.Paths):
+		return problem{InvalidValue, "paths"}
 	}
+	return problem{}
+}
+
+// validPaths checks a list from a caller.
+func validPaths(paths []string) bool {
 	seen := make(map[string]bool)
-	for _, path := range r.Paths {
+	for _, path := range paths {
 		// encoding/json substitutes the replacement rune for invalid text.
 		if !validPath(path) || strings.ContainsRune(path, utf8.RuneError) || seen[path] {
-			return problem{InvalidValue, "paths"}
+			return false
 		}
 		seen[path] = true
 	}
-	return problem{}
+	return true
 }
 
 func validTitle(title string) bool {

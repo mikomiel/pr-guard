@@ -99,7 +99,8 @@ type refreshInput struct {
 
 type resolveInput struct {
 	refreshInput
-	Step string `json:"step" jsonschema:"complete or abort."`
+	Step string   `json:"step" jsonschema:"complete or abort."`
+	Keep []string `json:"keep,omitempty" jsonschema:"Only with complete: files in conflict without conflict markers that you have looked at and want as they are now, or absent as they are now."`
 }
 
 type retireInput struct {
@@ -136,7 +137,7 @@ func (p *Program) refresh(ctx context.Context, id Identity, r contract.RefreshRe
 }
 
 func (p *Program) resolve(ctx context.Context, id Identity, r contract.ResolveRequest) contract.Response {
-	return p.workspace(ctx, id, r.Version, contract.OpResolve, resolveInput{refreshInput{r.Handle}, r.Step})
+	return p.workspace(ctx, id, r.Version, contract.OpResolve, resolveInput{refreshInput{r.Handle}, r.Step, r.Keep})
 }
 
 func (p *Program) retire(ctx context.Context, id Identity, r contract.RetireRequest) contract.Response {

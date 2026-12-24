@@ -33,6 +33,7 @@ var writeTools = []struct {
 		`{` + revisions + `,"commit":"` + otherHead[:40] + `","remote_tip":"` + otherHead[:40] + `","repository":"alpha","pull_request":7}`, uncertainPublish, false, true},
 	{"refresh", `{"handle":"work-1"}`, merged + `"state":"resolving","paths":["main.go"]}`, uncertainRefresh, false, true},
 	{"resolve", `{"handle":"work-1","step":"abort"}`, merged + `"state":"aborted"}`, uncertainResolve, true, false},
+	{"resolve", `{"handle":"work-1","step":"complete","keep":["logo.png"]}`, merged + `"state":"updated"}`, uncertainResolve, true, false},
 	{"retire", `{"handle":"work-1","discard":"` + exampleSnapshot + `"}`, `{"repository":"alpha","handle":"work-1","kept":[{"kind":"branch","name":"task/one"}]}`, uncertainRetire, true, true},
 }
 
@@ -44,6 +45,10 @@ func TestWriteTools(t *testing.T) {
 	hints := map[string]*mcp.ToolAnnotations{}
 	for _, tool := range list.Tools {
 		hints[tool.Name] = tool.Annotations
+		schema, _ := json.Marshal(tool.InputSchema)
+		if strings.Contains(string(schema), `"null"`) || !strings.Contains(string(schema), `"additionalProperties":false`) {
+			t.Errorf("%s allows null or unknown arguments: %s", tool.Name, schema)
+		}
 	}
 	for _, tc := range writeTools {
 		if h := hints[tc.name]; h == nil || h.ReadOnlyHint || h.IdempotentHint != tc.idempotent || h.DestructiveHint == nil || *h.DestructiveHint != tc.destructive || !*h.OpenWorldHint {
@@ -110,14 +115,6 @@ func TestWriteTools(t *testing.T) {
 func TestPublishWithoutPaths(t *testing.T) {
 	p, dir := testProgram(t, `cat > "$d/request"; echo '{"version":1,"outcome":"refused","reason":"requirements_not_met","problems":[{"field":"risk","message":"Say it."}]}'`)
 	ctx, cs := connect(t, NewProgramServer(p))
-	list, err := cs.ListTools(ctx, nil)
-	must(t, err)
-	for _, tool := range list.Tools {
-		schema, _ := json.Marshal(tool.InputSchema)
-		if strings.Contains(string(schema), `"null"`) || !strings.Contains(string(schema), `"additionalProperties":false`) {
-			t.Errorf("%s allows null or unknown arguments: %s", tool.Name, schema)
-		}
-	}
 	for paths, want := range map[string]string{
 		`[]`:   `[{"field":"risk","message":"Say it."}]`,
 		`null`: "", // Never reaches the program.
