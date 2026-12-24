@@ -471,6 +471,8 @@ lane() { echo '{"handle":"'$1'","repository":"sample","base":"'$base'","created_
 reply() { echo '{"version":1,"outcome":"'$1'",'$2'}'; exit; }
 request=$(cat)
 case $request in
+*'"retire"'*does-not-exist*) reply refused '"reason":"unknown_workspace"' ;;
+*'"retire"'*) echo "$request" >>"$d/retire" ;;
 *'"base":"0000'*) reply refused '"reason":"stale_revision","field":"base"' ;;
 *does-not-exist*) reply refused '"reason":"not_found","field":"repository"' ;;
 *'"session"'*'"prepare"'*)
@@ -484,7 +486,7 @@ case $request in
 	[ $lanes = no ] || reply ok '"data":{"synthetic":false,"repositories":["sample"],"lanes":['"$list"']}' ;;
 esac
 reply refused '"reason":"backend_unavailable"'`)
-			out, _ := exec.Command(exe, "-test.run=^TestConformance$/^workspace$", "-test.v",
+			out, _ := exec.Command(exe, "-test.run=^TestConformance$/^(workspace|retire_with_an_unknown_handle)$", "-test.v",
 				"-backend="+p.path, "-repository=sample", "-pull-request=7", "-base="+tip).CombinedOutput()
 			if !strings.Contains(string(out), tc.says) {
 				t.Errorf("want %q in the output:\n%s", tc.says, out)
@@ -499,6 +501,9 @@ reply refused '"reason":"backend_unavailable"'`)
 			}
 			if got != tc.file {
 				t.Errorf("got file content %q, want %q", got, tc.file)
+			}
+			if asked := exists(filepath.Join(dir, "retire")); asked != (tc.file != "") {
+				t.Errorf("asked to retire a workspace: %t, but only new workspaces can be removed", asked)
 			}
 		})
 	}
