@@ -466,7 +466,7 @@ func TestConformanceWritesOnlyToNewWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const tip = "1111111111111111111111111111111111111111"
+	const tip = "76543210fedcba9876543210fedcba9876543210" // Also the base of the example.
 	for name, tc := range map[string]struct{ fault, says, file string }{
 		"correct":               {"", "created the workspace w2", "changed"},
 		"no lanes":              {"lanes=no", "not checked, because this needs lanes", ""},
@@ -477,6 +477,7 @@ func TestConformanceWritesOnlyToNewWorkspace(t *testing.T) {
 		"link to an old lane":   {`new="$d/link"`, "the workspaces mine and w2 have the same path", ""},
 		"path used twice":       {`new="$d/first"`, "the workspaces w1 and w2 have the same path", ""},
 		"old handle":            {`handle=mine new="$d/mine"`, "prepare returned w1, then mine", ""},
+		"old handle, no flags":  {`handle=mine new="$d/mine"`, "prepare returned w1, then mine", ""},
 		"repeated handle":       {`handle=w1 new="$d/first"`, "prepare returned w1, then w1", ""},
 		"existing file":         {`f="$d/new/pr-guard-conformance"; [ -e "$f" ] || echo theirs >"$f"`, "file exists", "theirs\n"},
 	} {
@@ -504,8 +505,16 @@ case $request in
 	[ $lanes = no ] || reply ok '"data":{"synthetic":false,"repositories":["sample"],"lanes":['"$list"']}' ;;
 esac
 reply refused '"reason":"backend_unavailable"'`)
-			out, _ := exec.Command(exe, "-test.run=^TestConformance$/^(workspace|retire_with_an_unknown_handle)$", "-test.v",
-				"-backend="+p.path, "-repository=sample", "-pull-request=7", "-base="+tip).CombinedOutput()
+			flags := []string{"-backend=" + p.path, "-repository=sample", "-pull-request=7", "-base=" + tip}
+			if name == "old handle, no flags" {
+				// Without flags, the test builds the example. This go command gives it the program instead.
+				if err := os.WriteFile(filepath.Join(dir, "go"), []byte("#!/bin/sh\ncp '"+p.path+"' \"$3\"\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+				flags = nil
+			}
+			out, _ := exec.Command(exe, append([]string{"-test.run=^TestConformance$/^(workspace|retire_with_an_unknown_handle)$", "-test.v"}, flags...)...).CombinedOutput()
 			if !strings.Contains(string(out), tc.says) {
 				t.Errorf("want %q in the output:\n%s", tc.says, out)
 			}
