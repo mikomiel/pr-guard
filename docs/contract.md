@@ -951,6 +951,12 @@ delete the file, or name it in `keep`:
 - If such a file is unchanged and not in `keep`, the backend refuses `complete`.
   `problems` then names the file and says to edit it or to send it in `keep`.
 - A file that the client has edited can also be in `keep`, but it does not have to be.
+- A backend can be unable to publish the name of a file in conflict, for example
+  `f~HEAD`. Git writes such a file when the type of a file has changed on one side. The
+  backend then refuses `complete` with `requirements_not_met`, also if the file is in
+  `keep`, and `problems` names it. The client deletes this file. If it needs the content,
+  it first copies it into another file in conflict, or saves it outside the workspace and
+  publishes it after the merge.
 - A refused `complete` does not record `keep`. After a `refresh`, look at the files again
   and send the list again.
 
