@@ -720,7 +720,8 @@ write:
 | No commit was made. | The record is closed, and that of an unfinished publication below it applies again. Start again with a preview. |
 | The remote branch contains the commit, also below newer ones. | The push is confirmed and the record is closed. Empty `paths` open a missing pull request. |
 | The commit is only in the workspace, also below newer ones. | It stays `unresolved`, but `publish` finishes it with a repeat or with empty `paths`. [`refresh`](#refresh-and-resolve) and [`retire`](#retire) with `discard` are accepted too. A backend can also accept a new change on top of the commit. If it does not, it refuses that with `requirements_not_met` and says in [`problems`](#problems) what to do first. |
-| The remote cannot be read, the workspace's commit does not contain the recorded one, or the backend cannot prove which commit that is. | It stays `unresolved`, and writes are refused. |
+| The remote cannot be read. | It stays `unresolved`, and writes are refused. Try again later. |
+| The remote can be read, but the workspace's commit does not contain the recorded one, or the backend cannot prove which commit that is. | It stays `unresolved`, and writes are refused, except [`retire`](#retire) with `discard`. `preview` is accepted and returns the snapshot for it. |
 
 Before `publish` pushes or opens a pull request, the backend reads the matching ones,
 closed ones too. If one with the recorded commit as its head is closed or merged, it
@@ -978,9 +979,9 @@ these in this order:
   workspace and the tip of its remote branch, and a preview must also work without
   changes.
 - `retire` never closes a pull request and never deletes a remote branch.
-- With `discard`, it is also accepted while a [publication](#publication) is
-  unresolved, if the backend sees that the commit exists only in the workspace. A held
-  merge must be [completed or aborted](#refresh-and-resolve) first.
+- With `discard`, it is also accepted while a [publication](#an-unfinished-publication)
+  is unresolved, if the backend can read the remote. A held merge must be
+  [completed or aborted](#refresh-and-resolve) first.
 
 After `ok`, `lanes` no longer has the workspace. A backend must never use its handle
 again, so that a late repeat cannot remove another workspace.

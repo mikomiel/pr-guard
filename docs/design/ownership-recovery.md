@@ -143,7 +143,9 @@ a commit that exists only in the workspace. The way out is one of these requests
 Only the client repeats a publication, and only an unchanged one: the rule that a
 write is never repeated automatically stays. If the remote cannot be read, the write
 stays unresolved, because neither an absent tip nor silence proves that a push failed.
-It also stays unresolved if the backend cannot prove which commit is the recorded one.
+It also stays unresolved if the backend cannot prove which commit is the recorded one,
+or if the workspace's commit does not contain it. If the remote can be read, `preview`
+and then `retire` with `discard` are the way out. Other writes are refused.
 
 An unfinished `prepare` stays unresolved and visible in `lanes`. No request continues
 it, so the operator removes it.
@@ -215,8 +217,8 @@ the client gives up.
   keep it nor create it again.
 - An open pull request always prevents it. `retire` never closes one and never deletes
   a remote branch.
-- An unresolved write prevents it, except for a publication whose commit exists only in
-  the workspace, with `discard`.
+- An unresolved write prevents it, except for a publication, with `discard`, if the
+  backend can read the remote.
 - The result lists in `kept` the branches, commits and archives that still hold work of
   the workspace, never a path on the host.
 
@@ -242,7 +244,7 @@ Use two principals and synthetic Git state.
 | #15, #16 | After a lost reply, `claim` reports no unresolved write and `publish` is accepted. The same request again finds the effect and does not add a second one. While a `publish` is unresolved, these writes are refused. |
 | #17 | A reconnect continues from a cursor and never reports an older attempt as current. A cursor of an older head gives `unknown_cursor`. |
 | #18 | After a reply dropped after the commit, the push or the pull request, a repeat or empty `paths` lead to one effect. A repeat after an edit is refused and commits nothing. An absent tip and an unreachable remote differ. A claim or reconnect alone writes nothing. |
-| Way out | A commit that exists only in the workspace can be published, refreshed or discarded. A failed commit closes its own record, but not that of an unfinished publication below it. |
+| Way out | A commit that exists only in the workspace can be published, refreshed or discarded. If the backend cannot prove which commit is the recorded one, or the workspace's commit does not contain it, a readable remote still allows a preview and `retire` with `discard`. A failed commit closes its own record, but not that of an unfinished publication below it. |
 | #20 | A different principal and a connection that is not the holder cannot retire. An ignored file that can be neither kept nor created again prevents it, even if a plain `git status` is clean. A commit that was never pushed prevents it without `discard`. An interrupted cleanup loses no content that was not discarded. |
 
 Existing tests refuse every read from a second connection. With option C that
