@@ -102,6 +102,104 @@ func TestPublishOnLocalCommit(t *testing.T) {
 	}
 }
 
+// The second commit fails while the first one is only in the workspace.
+func TestPublishFailedCommitOnLocalCommit(t *testing.T) {
+	p := newPublisher(t)
+	p.Lose, p.req.Title = "commit", "First"
+	p.publish(alice)
+	first, commit := p.req, revision(t.Context(), p.ownership.Resolve(alice, "work-1"), "HEAD")
+
+	lock := filepath.Join(p.ownership.root, "sample.git", "worktrees", "work-1", "HEAD.lock")
+	if err := os.WriteFile(lock, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p.edit("more")
+	p.seen()
+	p.Lose, p.req.Title = "", "Second"
+	if got := p.publish(alice); got.Outcome != contract.Uncertain || p.Pushes != 0 {
+		t.Fatalf("got %+v", got)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	p.claimed(p.claim(alice, "work-1"), true, false)
+
+	p.edit("updated")
+	p.req = first
+	p.finished(p.publish(alice), commit)
+	if p.Commits != 1 || p.Pushes != 1 || p.Titles[0] != "First" {
+		t.Fatalf("%d commits, %d pushes, pull requests %q", p.Commits, p.Pushes, p.Titles)
+	}
+}
+
+// Someone else commits on top of the recorded commit.
+func TestPublishBelowNewerCommit(t *testing.T) {
+	for _, lose := range []string{"commit", "push"} {
+		p := newPublisher(t)
+		p.Lose = lose
+		p.publish(alice)
+		p.git(p.ownership.Resolve(alice, "work-1"), "-c", "user.name=Example", "-c", "user.email=example@example.com",
+			"commit", "--allow-empty", "-m", "Newer")
+		p.claimed(p.claim(alice, "work-1"), lose == "commit", false)
+	}
+}
+
+// The forge deleted the branch after the merge, so the commit looks unpublished.
+func TestPublishAfterClosedPullRequest(t *testing.T) {
+	for _, change := range []bool{false, true} {
+		p := newPublisher(t)
+		p.Lose = "pull"
+		p.publish(alice)
+		p.Lose, p.Closed = "", p.tip()
+		p.git(p.Remote, "update-ref", "-d", p.Ref)
+		if change {
+			p.edit("more")
+		} else {
+			p.req.Paths = []string{}
+		}
+		p.seen()
+		if got := p.publish(alice); got.Reason != contract.PullRequestClosed || got.Field != "handle" || p.Commits != 1 || p.Pushes != 1 || p.tip() != "" {
+			t.Fatalf("got %+v, %d commits, %d pushes", got, p.Commits, p.Pushes)
+		}
+		p.claimed(p.claim(alice, "work-1"), false, false)
+		if !change {
+			continue
+		}
+		// The record is closed, so the new change can have its own pull request.
+		if got, ok := p.publish(alice).Data.(contract.Publication); !ok || got.PullRequest != 2 || len(p.Titles) != 2 {
+			t.Fatalf("got %+v, pull requests %q", got, p.Titles)
+		}
+	}
+}
+
+func TestPublishOnDivergedBranch(t *testing.T) {
+	p := newPublisher(t)
+	p.Lose = "commit"
+	p.publish(alice)
+	p.Lose = ""
+	other := p.git(p.Remote, "-c", "user.name=Example", "-c", "user.email=example@example.com",
+		"commit-tree", p.base+"^{tree}", "-p", p.base, "-m", "Other")
+	p.git(p.Remote, "update-ref", p.Ref, other)
+	p.seen()
+	p.req.Paths = []string{}
+	if got := p.publish(alice); got.Reason != contract.RequirementsNotMet || got.Problems == nil || p.Pushes != 0 || p.tip() != other {
+		t.Fatalf("got %+v, %d pushes", got, p.Pushes)
+	}
+}
+
+// Only the owner can make the backend look at the record.
+func TestPublishRecordOfAnotherPrincipal(t *testing.T) {
+	p := newPublisher(t)
+	p.Lose = "push"
+	p.publish(alice)
+	before := string(p.ownership.records.JSON)
+	p.refused(p.claim(copied, "work-1"), "unknown_workspace")
+	p.refused(p.claim(Caller{Principal: "carol", Label: second.Label}, "work-1"), "backend_unavailable")
+	if got := string(p.ownership.records.JSON); got != before {
+		t.Fatalf("the records changed to %s", got)
+	}
+}
+
 func TestPublishWithoutPaths(t *testing.T) {
 	p := newPublisher(t)
 	dir := p.ownership.Resolve(alice, "work-1")

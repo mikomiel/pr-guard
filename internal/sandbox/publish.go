@@ -23,6 +23,7 @@ type Publisher struct {
 	Inputs          []contract.Input  // What Preview asks for.
 	Lose            string            // Drop the reply after "commit", "push" or "pull".
 	Titles          []string          // Of the pull requests that it opened.
+	Closed          string            // Head of the last one, if it is closed or merged.
 	BeforeCommit    func()            // Runs after the checks, before the first effect.
 	BeforePush      func()            // Runs after the commit, during the write.
 	Commits, Pushes int               // Commits created and pushes attempted.
@@ -88,53 +89,52 @@ func (p *Publisher) remoteTip(ctx context.Context) (string, error) {
 	return cmp.Or(strings.TrimSpace(string(out)), contract.TipAbsent), nil
 }
 
-// contains reports whether the branch at tip has the commit.
-func (p *Publisher) contains(ctx context.Context, tip, commit string) bool {
-	return Git(ctx, p.Remote, "merge-base", "--is-ancestor", commit, tip).Run() == nil
+// contains reports whether the history of tip in this repository has the commit.
+func contains(ctx context.Context, dir, tip, commit string) bool {
+	return Git(ctx, dir, "merge-base", "--is-ancestor", commit, tip).Run() == nil
 }
 
 // settle compares an unresolved publication with HEAD and the remote, unless a
-// write is running. It changes only the record. It returns true if the commit
-// exists only in the workspace.
-func (p *Publisher) settle(ctx context.Context, handle string) bool {
+// write is running or the principal does not own the workspace. It changes only
+// the record. It returns true if the commit exists only in the workspace.
+func (p *Publisher) settle(ctx context.Context, by Caller, handle string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	lanes, _ := p.records.load()
-	lane := lanes[handle]
+	lane, _ := p.findLocked(by, handle) // Empty for another principal.
 	path := p.pathLocked(handle, lane)
 	if path == "" || p.busy[handle] || !lane.Unresolved || lane.Request == "" {
 		return false
 	}
-	switch revision(ctx, path, "HEAD") {
-	case "": // Unreadable.
-		return false
-	case lane.Commit:
+	head := revision(ctx, path, "HEAD")
+	if !contains(ctx, path, head, lane.Commit) {
+		if head == "" || head != lane.Parent {
+			return false
+		}
+		// No commit was made. The publication below it can still be unfinished.
+		lane.Request, lane.Commit, lane.Previous = lane.Previous, lane.Parent, ""
+	}
+	local := false
+	if lane.Request != "" {
 		tip, err := p.remoteTip(ctx)
 		if err != nil {
 			return false
 		}
-		if !p.contains(ctx, tip, lane.Commit) {
-			return true
-		}
-	case lane.Parent: // No commit was made.
-		lane.Request, lane.Commit = "", lane.Parent
-	default:
-		return false
+		local = !contains(ctx, p.Remote, tip, lane.Commit)
 	}
-	lane.Unresolved = false
+	lane.Unresolved = local
 	p.saveLocked(handle, lane)
-	return false
+	return local
 }
 
 // Claim settles an earlier publication first.
 func (p *Publisher) Claim(ctx context.Context, by Caller, req contract.ClaimRequest) contract.Response {
-	p.settle(ctx, req.Handle)
+	p.settle(ctx, by, req.Handle)
 	return p.Sandbox.Claim(ctx, by, req)
 }
 
 // Preview adds the remote tip and the inputs to the report of the sandbox.
 func (p *Publisher) Preview(ctx context.Context, by Caller, req contract.PreviewRequest) contract.Response {
-	p.settle(ctx, req.Handle)
+	p.settle(ctx, by, req.Handle)
 	res := p.preview(ctx, by, req, p.remoteTip)
 	if r, ok := res.Data.(contract.Report); ok {
 		r.Inputs = p.Inputs
@@ -161,7 +161,7 @@ func (p *Publisher) unmet(req contract.PublishRequest, r contract.Report) (probl
 // Publish commits the staged change, pushes it once and opens a pull request if
 // there is none. It can also finish an earlier publication without a new commit.
 func (p *Publisher) Publish(ctx context.Context, by Caller, req contract.PublishRequest) contract.Response {
-	end, reason := p.begin(by, req.Handle, p.settle(ctx, req.Handle))
+	end, reason := p.begin(by, req.Handle, p.settle(ctx, by, req.Handle))
 	if reason != "" {
 		return refuse(req.Version, reason)
 	}
@@ -196,8 +196,14 @@ func (p *Publisher) Publish(ctx context.Context, by Caller, req contract.Publish
 		}
 		finish = true
 	}
+	if head == p.Closed && (finish || lane.Unresolved) {
+		if !p.mark(req.Handle, func(l *record) { l.Unresolved, l.Request = false, "" }) {
+			return refuse(req.Version, contract.BackendUnavailable)
+		}
+		return reject(contract.Refused, contract.PullRequestClosed, "handle")
+	}
 	if finish {
-		pushed := p.contains(ctx, r.Tip, head)
+		pushed := contains(ctx, p.Remote, r.Tip, head)
 		switch {
 		case head == req.Base:
 			return reject(contract.Refused, contract.RequirementsNotMet, "", contract.ProblemEntry{Message: "The workspace has no commit to publish."})
@@ -207,6 +213,8 @@ func (p *Publisher) Publish(ctx context.Context, by Caller, req contract.Publish
 			evidence.Commit, evidence.RemoteTip = r.Tip, r.Tip
 		case r.Tip != req.ExpectedTip:
 			return reject(contract.Refused, contract.StaleRevision, "expected_tip")
+		case r.Tip != contract.TipAbsent && !contains(ctx, path, head, r.Tip):
+			return reject(contract.Refused, contract.RequirementsNotMet, "", contract.ProblemEntry{Message: "The remote branch has commits that the workspace does not have."})
 		}
 		if !p.mark(req.Handle, func(l *record) { l.Unresolved = l.Request != "" }) {
 			return refuse(req.Version, contract.BackendUnavailable)
@@ -227,7 +235,7 @@ func (p *Publisher) Publish(ctx context.Context, by Caller, req contract.Publish
 	// This sandbox publishes a detached change onto a tip that it already has.
 	if p.Ref != "refs/heads/"+req.Handle || revision(ctx, path, "refs/heads/main") != req.Base ||
 		revision(ctx, p.Remote, "refs/heads/main") != req.Base ||
-		(r.Tip != contract.TipAbsent && Git(ctx, path, "merge-base", "--is-ancestor", r.Tip, head).Run() != nil) {
+		(r.Tip != contract.TipAbsent && !contains(ctx, path, head, r.Tip)) {
 		return reject(contract.Refused, "", "")
 	}
 	// Only exit 1 means detached. A failed probe is not evidence.
@@ -247,7 +255,13 @@ func (p *Publisher) Publish(ctx context.Context, by Caller, req contract.Publish
 	if r.Snapshot != req.Snapshot {
 		return reject(contract.Refused, contract.StaleRevision, "snapshot")
 	}
-	if !p.mark(req.Handle, func(l *record) { l.Unresolved, l.Request, l.Parent, l.Commit = true, string(private), head, "" }) {
+	if !p.mark(req.Handle, func(l *record) {
+		l.Previous = ""
+		if l.Unresolved {
+			l.Previous = l.Request
+		}
+		l.Unresolved, l.Request, l.Parent, l.Commit = true, string(private), head, ""
+	}) {
 		return refuse(req.Version, contract.BackendUnavailable)
 	}
 	accepted = true
@@ -294,17 +308,17 @@ func (p *Publisher) deliver(ctx context.Context, version int, path, private stri
 			return uncertain()
 		}
 	}
-	if len(p.Titles) == 0 {
+	if len(p.Titles) == 0 || p.Closed != "" {
 		var recorded contract.PublishRequest
 		if json.Unmarshal([]byte(private), &recorded) != nil {
 			return uncertain()
 		}
-		p.Titles = append(p.Titles, recorded.Title)
+		p.Titles, p.Closed = append(p.Titles, recorded.Title), ""
 		if p.Lose == "pull" {
 			return uncertain()
 		}
 	}
-	evidence.Repository, evidence.PullRequest = "sample", 1
+	evidence.Repository, evidence.PullRequest = "sample", int64(len(p.Titles))
 	p.mark(evidence.Handle, func(l *record) { l.Unresolved = false }) // If this fails, the publication is still confirmed.
 	return contract.Response{Version: version, Outcome: contract.OK, Data: evidence}
 }
