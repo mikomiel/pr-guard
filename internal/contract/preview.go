@@ -100,7 +100,7 @@ func isTip(tip, base string) bool {
 func validInputs(inputs []Input) bool {
 	seen := make(map[string]bool)
 	for _, in := range inputs {
-		if !alias.MatchString(in.Name) || slices.Contains(publishArguments, in.Name) || seen[in.Name] ||
+		if !isInputName(in.Name) || seen[in.Name] ||
 			!isLine(in.Description) || (in.Value != nil && !isInputValue(in.Value)) {
 			return false
 		}
