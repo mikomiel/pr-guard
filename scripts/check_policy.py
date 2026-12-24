@@ -16,22 +16,42 @@ assert rules.gate_context == "review" and not rules.dependency_update_exemption
 assert rules.required_checks == ("checks", "public-content", "dependency-review")
 assert set(rules.ordinary_paths) == {
     "README.md", "CHANGELOG.md", "docs/usage.md", "docs/usage/read-*.md", "docs/benchmarks.md",
+    "docs/cli.md", "docs/contract.md", "examples/backend/main.go",
     "cmd/pr-guard-bench/main.go", "cmd/pr-guard-bench/latency_*_bench.go",
+    "internal/contract/*.go", "internal/sandbox/*.go", "internal/sandbox/forge/*.go",
+    "internal/adapter/backend.go", "internal/adapter/example_test.go",
 }
 for path in ("docs/usage/read-status.md", "docs/benchmarks.md", "cmd/pr-guard-bench/main.go",
-             "cmd/pr-guard-bench/latency_status_bench.go"):
+             "cmd/pr-guard-bench/latency_status_bench.go", "internal/contract/contract.go",
+             "internal/contract/contract_test.go", "internal/sandbox/publish.go",
+             "internal/sandbox/forge/forge.go", "internal/adapter/backend.go"):
     assert policy.ordinary(path, rules), path
 for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/review.py",
              "scripts/check_policy.py", "go.mod", "go.sum", "AGENTS.md", "LICENSE", "SECURITY.md",
-             "docs/security.md", "docs/usage/private/read-status.md", "internal/adapter/resolver.go",
-             "internal/adapter/server.go", "internal/adapter/example.go", "cmd/pr-guard/main.go",
+             "docs/security.md", "docs/usage/private/read-status.md", "docs/design/ownership-recovery.md",
+             *(f"internal/adapter/{name}_test.go" for name in (
+                 "conformance", "contract", "prepare", "preview", "publish", "reason")),
+             ".release-please-manifest.json", "release-please-config.json",
+             "internal/adapter/example.go", "internal/adapter/resolver.go", "internal/adapter/resolver_test.go",
+             "internal/adapter/server.go", "internal/adapter/program.go", "internal/adapter/program_unix.go",
+             "internal/adapter/program_test.go", "internal/adapter/new.go", "internal/adapter/AGENTS.md",
+             "cmd/pr-guard/main.go", "cmd/pr-guard/backend.go", "cmd/pr-guard/main_test.go",
+             "internal/contract/AGENTS.md", "internal/contract/testdata/fuzz/FuzzRead/1",
+             "internal/sandbox/AGENTS.md", "internal/sandbox/other/x.go",
              "docs/usage/AGENTS.md", "docs/usage/SECURITY.md", "docs/usage/CLAUDE.md", "docs/usage/LICENSE.md",
              "cmd/pr-guard-bench/security_bench.go", "cmd/pr-guard-bench/permissions_bench.go",
              "cmd/pr-guard-bench/latency_status_test.go",
-             "internal/contract/contract.go", "internal/adapter/server_test.go",
-             "internal/adapter/example_test.go", "cmd/pr-guard-bench/main_test.go",
+             "internal/adapter/server_test.go", "cmd/pr-guard-bench/main_test.go",
              "cmd/pr-guard-bench/security.go", "cmd/pr-guard-bench/helper/latency_x_bench.go", "unknown"):
     assert not policy.ordinary(path, rules), path
+
+# The sandbox can change without a person only while it is test code. Its own
+# import test is in the same directory, so check it here too.
+program = [path for root in ("cmd", "internal/adapter", "internal/contract") for path in Path(root).rglob("*.go")
+           if not path.name.endswith("_test.go")]
+assert Path("internal/adapter/server.go") in program
+for path in program:
+    assert "internal/sandbox" not in path.read_text(), path
 
 workflows = Path(".github/workflows")
 relay = (workflows / "review-relay.yml").read_text()
