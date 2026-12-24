@@ -155,6 +155,9 @@ func TestConformance(t *testing.T) {
 		"claim":        `{"handle":"pr-guard-does-not-exist"}`,
 		"hold":         `{"handle":"pr-guard-does-not-exist","head":"` + exampleHead + `"}`,
 		"release_hold": `{"handle":"pr-guard-does-not-exist","head":"` + exampleHead + `","hold":1}`,
+		"refresh":      `{"handle":"pr-guard-does-not-exist"}`,
+		"resolve":      `{"handle":"pr-guard-does-not-exist","step":"abort"}`,
+		"retire":       `{"handle":"pr-guard-does-not-exist"}`,
 	} {
 		t.Run(op+" with an unknown handle", func(t *testing.T) {
 			res := askSession(t, path, testSession, op, args)
@@ -170,13 +173,27 @@ func TestConformance(t *testing.T) {
 			}
 		})
 	}
-	if *backendPath == "" { // With another program, this could release a hold that somebody needs.
-		t.Run("holds of the example", func(t *testing.T) {
+	if *backendPath == "" { // With another program, this could change something that somebody needs.
+		t.Run("writes of the example", func(t *testing.T) {
+			const snapshot = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 			const target = `{"handle":"sample-1","head":"89abcdef0123456789abcdef0123456789abcdef"`
 			for _, tc := range []struct{ op, args, want string }{
 				{"hold", target + "}", "ok  "},
 				{"release_hold", target + `,"hold":5}`, "ok  "},
 				{"release_hold", target + `,"hold":6}`, "refused not_found hold"},
+				{"refresh", `{"handle":"sample-1"}`, "ok  "},
+				{"retire", `{"handle":"sample-1"}`, "refused pull_request_open "},
+				{"retire", `{"handle":"sample-2"}`, "refused local_changes "},
+				{"retire", `{"handle":"sample-2","discard":"` + snapshot + `"}`, "ok  "},
+				// Only claim, refresh and resolve are possible during a merge.
+				{"claim", `{"handle":"sample-3"}`, "ok  "},
+				{"refresh", `{"handle":"sample-3"}`, "ok  "},
+				{"resolve", `{"handle":"sample-3","step":"complete","keep":["logo.png"]}`, "ok  "},
+				{"resolve", `{"handle":"sample-3","step":"complete"}`, "refused requirements_not_met "},
+				{"resolve", `{"handle":"sample-3","step":"complete","keep":["main.go","logo.png"]}`, "refused requirements_not_met "},
+				{"resolve", `{"handle":"sample-3","step":"abort"}`, "ok  "},
+				{"hold", strings.Replace(target, "sample-1", "sample-3", 1) + "}", "refused unresolved "},
+				{"retire", `{"handle":"sample-3","discard":"` + snapshot + `"}`, "refused unresolved "},
 			} {
 				res := askSession(t, path, testSession, tc.op, tc.args)
 				if got := fmt.Sprintf("%s %s %s", res.Outcome, res.Reason, res.Field); got != tc.want {
@@ -271,30 +288,6 @@ func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]
 	if (created.Path != "" || *backendPath != "") && (created.Handle == other.Handle || slices.ContainsFunc(before, isOld)) {
 		t.Fatalf("prepare returned %s, then %s: want two new workspaces", other.Handle, created.Handle)
 	}
-	if listed {
-		after := lanes()
-		if !slices.ContainsFunc(after, func(l contract.Lane) bool {
-			return l.Handle == created.Handle && l.Repository == repo && l.Base == base && l.Path == created.Path && l.Holder == contract.HolderSelf
-		}) {
-			t.Fatalf("lanes does not show the workspace %+v with the holder self: %+v", created, after)
-		}
-		for _, l := range slices.Concat(before, after, []contract.Lane{{Handle: other.Handle, Path: other.Path}}) {
-			if l.Handle != created.Handle && samePath(l.Path, created.Path) {
-				t.Fatalf("the workspaces %s and %s have the same path %s", l.Handle, created.Handle, created.Path)
-			}
-		}
-	}
-	if supported["claim"] {
-		checkClaim(t, path, created.Workspace)
-	}
-	for op, args := range map[string]string{
-		"hold":         fmt.Sprintf(`{"handle":%q,"head":%q}`, created.Handle, base),
-		"release_hold": fmt.Sprintf(`{"handle":%q,"head":%q,"hold":1}`, created.Handle, base),
-	} {
-		if supported[op] {
-			checkUnpublished(t, path, op, args)
-		}
-	}
 	preview := func() contract.Report {
 		res := askSession(t, path, testSession, "preview", fmt.Sprintf(`{"handle":%q}`, created.Handle))
 		report, _ := res.Data.(contract.Report)
@@ -303,12 +296,61 @@ func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]
 		}
 		return report
 	}
-	first := preview()
-	if first.Handle == "" {
+	if !listed { // Nothing shows that the workspaces are new.
+		preview()
+		t.Log("not checked, because this needs lanes: other operations on the new workspaces")
 		return
 	}
-	if !listed || created.Path == "" {
-		t.Log("not checked, because this needs lanes and a path: the preview of a changed workspace")
+	after := lanes()
+	for _, w := range []contract.Prepared{created, other} {
+		if !slices.ContainsFunc(after, func(l contract.Lane) bool {
+			return l.Handle == w.Handle && l.Repository == repo && l.Base == base && l.Path == w.Path && l.Holder == contract.HolderSelf
+		}) {
+			t.Fatalf("lanes does not show the workspace %+v with the holder self: %+v", w, after)
+		}
+		for _, l := range slices.Concat(before, after) {
+			if l.Handle != w.Handle && samePath(l.Path, w.Path) {
+				t.Fatalf("the workspaces %s and %s have the same path %s", l.Handle, w.Handle, w.Path)
+			}
+		}
+	}
+	if supported["claim"] {
+		checkClaim(t, path, created.Workspace)
+	}
+	for _, tc := range []struct {
+		op, args string
+		want     []string
+	}{
+		{"hold", fmt.Sprintf(`{"handle":%q,"head":%q}`, created.Handle, base), unpublished},
+		{"release_hold", fmt.Sprintf(`{"handle":%q,"head":%q,"hold":1}`, created.Handle, base), unpublished},
+		{"resolve", fmt.Sprintf(`{"handle":%q,"step":"abort"}`, created.Handle), []string{"requirements_not_met "}},
+		{"resolve", fmt.Sprintf(`{"handle":%q,"step":"complete","keep":["pr-guard-does-not-exist"]}`, created.Handle), []string{"requirements_not_met "}},
+		{"retire", fmt.Sprintf(`{"handle":%q,"discard":%q}`, created.Handle, strings.Repeat("0", 64)), []string{"stale_revision discard"}},
+	} {
+		if supported[tc.op] {
+			checkRefused(t, path, tc.op, tc.args, tc.want)
+		}
+	}
+	if supported["refresh"] {
+		args := fmt.Sprintf(`{"handle":%q}`, created.Handle)
+		checkNotHolder(t, path, "refresh", args)
+		res := askSession(t, path, testSession, "refresh", args)
+		if r, _ := res.Data.(contract.Refreshed); r.State == contract.RefreshCurrent || r.State == contract.RefreshUpdated {
+			created.Base = r.Base // The tip can have moved.
+		} else {
+			t.Errorf("refresh of a new workspace: got %+v, want the state current or updated", res)
+		}
+	}
+	first := preview()
+	retire := supported["retire"] && *backendPath != ""
+	if retire {
+		checkRetire(t, path, other.Handle, "")
+	}
+	if first.Handle == "" || created.Path == "" {
+		t.Log("not checked, because this needs a path: the preview of a changed workspace")
+		if retire && !t.Failed() {
+			checkRetire(t, path, created.Handle, "")
+		}
 		return
 	}
 	const name = "pr-guard-conformance"
@@ -328,17 +370,53 @@ func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]
 		}
 		last = next.Snapshot
 	}
+	f.Close() // An open file can prevent the removal.
+	if retire && !t.Failed() {
+		checkRefused(t, path, "retire", fmt.Sprintf(`{"handle":%q,"discard":%q}`, created.Handle, first.Snapshot), []string{"stale_revision discard"})
+		checkRetire(t, path, created.Handle, last)
+	}
+}
+
+// checkRetire removes a workspace that the test has created. With discard, it has
+// local changes.
+func checkRetire(t *testing.T, path, handle, discard string) {
+	args := fmt.Sprintf(`{"handle":%q}`, handle)
+	if discard != "" {
+		checkRefused(t, path, "retire", args, []string{"local_changes "})
+		args = fmt.Sprintf(`{"handle":%q,"discard":%q}`, handle, discard)
+	}
+	res := askSession(t, path, testSession, "retire", args)
+	if retired, _ := res.Data.(contract.Retired); res.Outcome != contract.OK || discard == "" && len(retired.Kept) > 0 {
+		t.Errorf("retire: got %+v, want ok, and nothing kept without changes", res)
+		return
+	}
+	t.Logf("retired the workspace %s", handle)
+	if res := askSession(t, path, testSession, "retire", args); res.Reason != contract.UnknownWorkspace {
+		t.Errorf("a repeated retire: got %+v, want refused with unknown_workspace", res)
+	}
+	list, _ := askRead(t, path, "lanes", "{}").Data.(contract.LaneList)
+	if slices.ContainsFunc(list.Lanes, func(l contract.Lane) bool { return l.Handle == handle }) {
+		t.Errorf("lanes still shows the retired workspace %s", handle)
+	}
 }
 
 const otherSession = "0000000000000000000000000000000000000000000000000000000000000002"
 
-// checkUnpublished makes a request that needs a published commit, for a new
-// workspace of testSession. No program can accept it, so it changes nothing.
-func checkUnpublished(t *testing.T, path, op, args string) {
+// unpublished has the refusals of a request that needs a published commit.
+var unpublished = []string{"stale_revision head", "not_found handle"}
+
+// checkRefused makes a request that no program can accept for a new workspace of
+// testSession, so it changes nothing. want has a reason and a field each.
+func checkRefused(t *testing.T, path, op, args string, want []string) {
 	res := askSession(t, path, testSession, op, args)
-	if res.Outcome != contract.Refused || (res.Reason != contract.StaleRevision || res.Field != "head") && (res.Reason != contract.NotFound || res.Field != "handle") {
-		t.Errorf("%s for an unpublished workspace: got %+v, want refused with stale_revision for head or not_found for handle", op, res)
+	if res.Outcome != contract.Refused || !slices.Contains(want, string(res.Reason)+" "+res.Field) {
+		t.Errorf("%s %s: got %+v, want refused with one of %q", op, args, res, want)
 	}
+	checkNotHolder(t, path, op, args)
+}
+
+// checkNotHolder makes a request for a workspace of testSession in another one.
+func checkNotHolder(t *testing.T, path, op, args string) {
 	if *backendPath == "" {
 		return // The example has no records of its holders.
 	}
@@ -399,6 +477,8 @@ lane() { echo '{"handle":"'$1'","repository":"sample","base":"'$base'","created_
 reply() { echo '{"version":1,"outcome":"'$1'",'$2'}'; exit; }
 request=$(cat)
 case $request in
+*'"retire"'*does-not-exist*) reply refused '"reason":"unknown_workspace"' ;;
+*'"retire"'*) echo "$request" >>"$d/retire" ;;
 *'"base":"0000'*) reply refused '"reason":"stale_revision","field":"base"' ;;
 *does-not-exist*) reply refused '"reason":"not_found","field":"repository"' ;;
 *'"session"'*'"prepare"'*)
@@ -421,7 +501,7 @@ reply refused '"reason":"backend_unavailable"'`)
 				t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 				flags = nil
 			}
-			out, _ := exec.Command(exe, append([]string{"-test.run=^TestConformance$/^workspace$", "-test.v"}, flags...)...).CombinedOutput()
+			out, _ := exec.Command(exe, append([]string{"-test.run=^TestConformance$/^(workspace|retire_with_an_unknown_handle)$", "-test.v"}, flags...)...).CombinedOutput()
 			if !strings.Contains(string(out), tc.says) {
 				t.Errorf("want %q in the output:\n%s", tc.says, out)
 			}
@@ -435,6 +515,9 @@ reply refused '"reason":"backend_unavailable"'`)
 			}
 			if got != tc.file {
 				t.Errorf("got file content %q, want %q", got, tc.file)
+			}
+			if asked := exists(filepath.Join(dir, "retire")); asked != (tc.file != "") {
+				t.Errorf("asked to retire a workspace: %t, but only new workspaces can be removed", asked)
 			}
 		})
 	}
@@ -461,6 +544,12 @@ func askSession(t *testing.T, path, session, op, args string) (res contract.Resp
 		res = contract.Hold(ctx, func(context.Context, contract.HoldRequest) contract.Response { return reply }, version, []byte(args))
 	case contract.OpReleaseHold:
 		res = contract.ReleaseHold(ctx, func(context.Context, contract.ReleaseRequest) contract.Response { return reply }, version, []byte(args))
+	case contract.OpRefresh:
+		res = contract.Refresh(ctx, func(context.Context, contract.RefreshRequest) contract.Response { return reply }, version, []byte(args))
+	case contract.OpResolve:
+		res = contract.Resolve(ctx, func(context.Context, contract.ResolveRequest) contract.Response { return reply }, version, []byte(args))
+	case contract.OpRetire:
+		res = contract.Retire(ctx, func(context.Context, contract.RetireRequest) contract.Response { return reply }, version, []byte(args))
 	case contract.OpPreview:
 		res = contract.Preview(ctx, func(context.Context, contract.PreviewRequest) contract.Response { return reply }, version, []byte(args))
 	case contract.OpRelease:
@@ -484,7 +573,7 @@ func askSession(t *testing.T, path, session, op, args string) (res contract.Resp
 // formats has the values that the adapter accepts in a field of any result.
 var formats = map[string]string{
 	"outcome":    `^(ok|refused|invalid_request)$`,
-	"state":      `^(open|closed|merged)$`,
+	"state":      `^(open|closed|merged|current|updated|conflicted|resolving|aborted)$`,
 	"next_step":  `^(refresh|fix_checks|address_review|release_hold|wait|ask_maintainer)$`,
 	"text":       `^[^\x00-\x08\x0b-\x1f\x7f-\x9f]+$`,
 	"excerpt":    `^[^\x00-\x08\x0b-\x1f\x7f-\x9f]+$`,

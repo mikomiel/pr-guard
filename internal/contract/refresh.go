@@ -17,6 +17,9 @@ type ResolveRequest struct {
 	Version int
 	Handle  string
 	Step    string
+	// Keep has files in conflict that stay as they are. For a conflict without
+	// markers, only the caller knows whether that is intended.
+	Keep []string
 }
 
 const (
@@ -41,13 +44,13 @@ const (
 type Refreshed struct {
 	Repository string `json:"repository"`
 	Handle     string `json:"handle"`
-	Base       string `json:"base"`
-	Head       string `json:"head"`
-	State      string `json:"state"`
+	Base       string `json:"base" jsonschema:"Commit of the target branch that the request was about."`
+	Head       string `json:"head" jsonschema:"Commit of the workspace after the request."`
+	State      string `json:"state" jsonschema:"current: the workspace already had base, and nothing was pushed. updated: it has base now or its commit was pushed, and earlier checks and reviews do not count for the new commit. conflicted: nothing was changed. Publish or undo the local changes, then refresh again. If there are none, prepare a new workspace. resolving: the files hold an unfinished merge. Edit those in paths or decide to keep them, then call resolve. aborted: as before the merge. A new value never means current."`
 	// Paths are the files in conflict. While resolving, an empty list means that
 	// none is left. In other states than conflicted and resolving, it is absent.
-	Paths     []string `json:"paths,omitzero"`
-	Truncated bool     `json:"truncated,omitempty"`
+	Paths     []string `json:"paths,omitzero" jsonschema:"Files in conflict. Only with conflicted and resolving, and empty if none is left."`
+	Truncated bool     `json:"truncated,omitempty" jsonschema:"The list of paths is not complete."`
 }
 
 func (Refreshed) Operation() Operation { return OpRefresh }
@@ -93,12 +96,14 @@ func Refresh(ctx context.Context, backend func(context.Context, RefreshRequest) 
 // Resolve dispatches once. It completes or aborts the merge that a refresh holds.
 func Resolve(ctx context.Context, backend func(context.Context, ResolveRequest) Response, version int, args json.RawMessage) Response {
 	req := ResolveRequest{Version: version}
-	bad := decodeFields(args, map[string]any{"handle": &req.Handle, "step": &req.Step})
+	bad := decodeFields(args, map[string]any{"handle": &req.Handle, "step": &req.Step, "keep": &req.Keep}, "keep")
 	if bad == (problem{}) {
 		if !alias.MatchString(req.Handle) {
 			bad = problem{InvalidValue, "handle"}
 		} else if req.Step != StepComplete && req.Step != StepAbort {
 			bad = problem{InvalidValue, "step"}
+		} else if len(req.Keep) > 0 && req.Step != StepComplete || !validPaths(req.Keep) {
+			bad = problem{InvalidValue, "keep"}
 		}
 	}
 	return dispatch(ctx, backend, version, req, bad, func(outcome Outcome, data Payload) bool {

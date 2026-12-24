@@ -85,11 +85,20 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 			"List the changes in a workspace with their snapshot ID and the evidence that publication requires. Runs no checks and does not allow publication.",
 			&mcp.ToolAnnotations{ReadOnlyHint: true}, contract.Preview, p.preview)
 		addWorkspaceTool[holdInput, contract.PlacedHold](s, tools, label, contract.OpHold,
-			"Keep the open pull request of a workspace out of the merge queue. You can repeat it: you have at most one hold, and the result has its ID.",
+			"Keep the open pull request of a workspace out of the merge queue. You can repeat it: if you already have a hold, it places nothing and returns the ID of that one, or the lowest ID of several.",
 			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true}, contract.Hold, p.hold)
 		addWorkspaceTool[releaseHoldInput, contract.ReleasedHold](s, tools, label, contract.OpReleaseHold,
 			"Remove one hold of yours. The pull request can then be merged, which cannot be undone. Does not approve or merge anything itself.",
 			&mcp.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true}, contract.ReleaseHold, p.releaseHold)
+		addWorkspaceTool[refreshInput, contract.Refreshed](s, tools, label, contract.OpRefresh,
+			"Bring the current tip of the target branch into a workspace. If the workspace has a remote branch, also push the result, never forced. If the state is resolving, edit the files in paths and call resolve. You can repeat it. If it refuses with local_changes, publish the changes first. If publish refuses too, save them as a patch outside the workspace, restore the files, refresh, then apply the patch.",
+			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true}, contract.Refresh, p.refresh)
+		addWorkspaceTool[resolveInput, contract.Refreshed](s, tools, label, contract.OpResolve,
+			"End the merge that refresh left in a workspace. complete commits your edits and pushes them if there is a remote branch. For a file in conflict without conflict markers, edit it or name it in keep. abort gives up your edits in the files of the merge.",
+			&mcp.ToolAnnotations{DestructiveHint: new(true)}, contract.Resolve, p.resolve)
+		addWorkspaceTool[retireInput, contract.Retired](s, tools, label, contract.OpRetire,
+			"Remove a workspace that is no longer needed. Without discard, no work is lost. With discard, unfinished work can be deleted for good. Never closes a pull request. Never deletes a remote branch that has commits which are not in the target branch.",
+			&mcp.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true}, contract.Retire, p.retire)
 	}
 	s.AddReceivingMiddleware(inputErrors(tools))
 	if p != nil {
@@ -145,7 +154,10 @@ const (
 	uncertainPrepare = "uncertain: the workspace may exist. Do not repeat this call. Look for the workspace with lanes, or ask the operator."
 	uncertainClaim   = "uncertain: you may hold the workspace now. Repeat this call on the same connection."
 	uncertainHold    = "uncertain: the hold may be in place. Repeat this call to get its ID."
-	uncertainRelease = "uncertain: the hold may be gone. Repeat this call until the result is ok, not_found for hold, or pull_request_closed. After stale_revision, first read the current head. Do not call hold before that."
+	uncertainRelease = "uncertain: the hold may be gone. Repeat release_hold until the result is ok, not_found for hold, or pull_request_closed. After stale_revision, repeat it with the current head. Call hold again only after one of those three results."
+	uncertainRefresh = "uncertain: the workspace may have changed. Call refresh to get its current state. You can repeat refresh."
+	uncertainResolve = "uncertain: the merge may have ended. After abort, repeat abort. requirements_not_met then means that no merge is held. After complete, call refresh to get the current state."
+	uncertainRetire  = "uncertain: the workspace may be gone. Repeat the same call. unknown_workspace then means that it is gone."
 )
 
 // uncertainTexts say what to do after an operation that may have acted.
@@ -154,6 +166,9 @@ var uncertainTexts = map[string]string{
 	string(contract.OpClaim):       uncertainClaim,
 	string(contract.OpHold):        uncertainHold,
 	string(contract.OpReleaseHold): uncertainRelease,
+	string(contract.OpRefresh):     uncertainRefresh,
+	string(contract.OpResolve):     uncertainResolve,
+	string(contract.OpRetire):      uncertainRetire,
 }
 
 // toolResult repeats the metadata in the text because clients often show a model
@@ -211,18 +226,28 @@ func apply(ctx context.Context, op operation, ss *mcp.ServerSession, req *mcp.Ca
 	return op(ctx, ss, version, args)
 }
 
-// outputSchema describes Out as the SDK does, with two changes. Lists are never
-// null, because the contract rejects a null list. Objects can have more fields,
-// so that a client with an older schema accepts a result from a newer version.
-func outputSchema[Out any]() *jsonschema.Schema {
-	s, err := jsonschema.For[Out](nil)
+// inputSchema describes In as the SDK does, but lists are never null, because the
+// contract rejects a null list.
+func inputSchema[In any]() *jsonschema.Schema {
+	s, err := jsonschema.For[In](nil)
 	if err != nil {
 		panic(err) // The types are fixed, so this is a programming error.
 	}
-	s.AdditionalProperties = nil
 	for _, p := range s.Properties {
 		if slices.Equal(p.Types, []string{"null", "array"}) {
 			p.Type, p.Types = "array", nil
+		}
+	}
+	return s
+}
+
+// outputSchema is inputSchema for objects that can have more fields, so that a
+// client with an older schema accepts a result from a newer version.
+func outputSchema[Out any]() *jsonschema.Schema {
+	s := inputSchema[Out]()
+	s.AdditionalProperties = nil
+	for _, p := range s.Properties {
+		if p.Type == "array" {
 			p.Items.AdditionalProperties = nil
 		}
 	}
@@ -252,7 +277,7 @@ func addWorkspaceTool[In any, Out contract.Payload, Req any](s *mcp.Server, tool
 func addTool[In any, Out contract.Payload](s *mcp.Server, tools map[string]operation, op contract.Operation, description string, hints *mcp.ToolAnnotations, run operation) {
 	tools[string(op)] = run
 	mcp.AddTool(s, &mcp.Tool{
-		Name: string(op), Description: description, OutputSchema: outputSchema[Out](), Annotations: hints,
+		Name: string(op), Description: description, InputSchema: inputSchema[In](), OutputSchema: outputSchema[Out](), Annotations: hints,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, _ In) (*mcp.CallToolResult, Out, error) {
 		var zero Out
 		r := apply(ctx, run, req.Session, req)

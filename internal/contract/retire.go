@@ -23,8 +23,8 @@ const (
 
 // Kept names work that still exists. The name is never a path on the host.
 type Kept struct {
-	Kind string `json:"kind"`
-	Name string `json:"name"`
+	Kind string `json:"kind" jsonschema:"branch, commit or archive. A new value also means work that still exists."`
+	Name string `json:"name" jsonschema:"A ref, a full commit ID, or a label for the operator."`
 }
 
 // Retired lists the kept work that is not in the target branch. With an
@@ -32,7 +32,7 @@ type Kept struct {
 type Retired struct {
 	Repository string `json:"repository"`
 	Handle     string `json:"handle"`
-	Kept       []Kept `json:"kept"`
+	Kept       []Kept `json:"kept" jsonschema:"Work of the workspace that still exists and is not in the target branch."`
 }
 
 func (Retired) Operation() Operation { return OpRetire }

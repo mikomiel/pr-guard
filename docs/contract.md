@@ -427,7 +427,8 @@ and keep the records and locks that [Holder and lease](#holder-and-lease)
 describes. Several adapters can start it at the same time.
 
 A client that cancels or loses a write must assume that it may have happened. The
-text of an `uncertain` result says what to do next. The adapter never repeats a write.
+text of an `uncertain` result says what to do next. The adapter never repeats a write:
+that is always a decision of the client.
 
 ### Write and check a program
 
@@ -448,21 +449,33 @@ Keep `-timeout 0`: each request has its own time limit, so the test process need
 
 With these flags, the test creates nothing. To also check `prepare`, add `-base`
 with the full commit ID of the repository's current tip. The test then creates
-two workspaces, which you must remove yourself. It stops if `prepare` returns the
-same workspace twice or one that `lanes` already had.
+two workspaces. It stops if `prepare` returns the same workspace twice or one that
+`lanes` already had.
 
-The test also adds a file to the second one, changes it and previews it each time. It
-does this only if the program supports `lanes` and returns a `path`. `lanes` must show
-the workspace with the same `repository`, `base` and `path`, and with the `holder`
-`self`. No other workspace may have the same directory. If one of these is wrong, the
-test stops before it writes. It never overwrites a file. If the program has no `lanes`
-or no `path`, check the preview of a changed workspace yourself.
+If the program supports `lanes`, it must show both with the same `repository`, `base`
+and `path`, and with the `holder` `self`. No other workspace may have the same
+directory. If one of these is wrong, the test stops before it changes anything. Without
+`lanes`, nothing shows that the workspaces are new, so the test only previews one and
+leaves both. Then check the other operations yourself.
 
-If the program supports `claim`, the test claims the second workspace from its own
-session and from another one, which the program must refuse. It also asks for a hold on
-this workspace, which has no pull request, so the program must refuse that too. The test
-never places or releases a hold. Try that yourself on a pull request for tests. The test
-skips operations that the program does not support.
+With `lanes`, the test also checks the other operations, but only on its two new
+workspaces. Each check needs only the support for the operation that it uses:
+
+- It claims one of them from its own session and from another one, which the program
+  must refuse.
+- It refreshes one of them. The program must refuse this from another session.
+- It asks for `hold` and `release_hold` without a pull request, for the end of a merge that
+  does not exist, and for a `retire` with a wrong snapshot. The program must refuse all of
+  these.
+- If the program returns the `path`, it adds a file, changes it and previews it each
+  time. It never overwrites a file. Without `path`, check the preview of a changed
+  workspace yourself.
+- At the end, it retires both, also with `discard` for the added file. The program must
+  refuse the snapshot of an earlier preview. If the program does not support `retire` or
+  the test fails, you must remove them yourself.
+
+The test never places or releases a hold and never ends a merge. Try that yourself on
+a pull request for tests. The test skips operations that the program does not support.
 
 It checks the format and the refusals, but cannot tell whether an answer is true
 or a list is complete. A failure shows what is wrong, often with the program's
@@ -472,9 +485,9 @@ exit status. Both can contain private data.
 ## Workspace operations
 
 With a [backend program](#backend-programs), the MCP server also offers the tools
-`prepare`, `claim`, `preview`, `hold` and `release_hold`. They have no command line
-form. The other operations here are only contracts so far. Test backends implement
-`publish`. The
+`prepare`, `claim`, `preview`, `hold`, `release_hold`, `refresh`, `resolve` and
+`retire`. They have no command line form. `publish` is only a contract so far, which
+test backends implement. The
 [ownership design](design/ownership-recovery.md) explains why the rules below
 exist. A backend must check these conditions in this order, before those of the
 operation itself:
@@ -842,11 +855,12 @@ conflict, `resolve` completes or aborts the merge:
 
 ```json
 {"handle":"work-1"}
-{"handle":"work-1","step":"complete"}
+{"handle":"work-1","step":"complete","keep":["logo.png"]}
 ```
 
 The first line is for `refresh`, the second for `resolve`. `step` is `complete` or
-`abort`. Both operations have the same kind of result, for example:
+`abort`. [`keep`](#conflicts-without-markers) is optional. Both operations have the same
+kind of result, for example:
 
 ```json
 {"version":1,"outcome":"ok","data":{"repository":"sample","handle":"work-1","base":"89abcdef0123456789abcdef0123456789abcdef","head":"0123456789abcdef0123456789abcdef01234567","state":"resolving","paths":["main.go"]}}
@@ -860,13 +874,13 @@ target branch that the request was about.
 | `current` | The workspace already had `base`, and nothing was pushed. | |
 | `updated` | The workspace now has `base`, or its commit was pushed. | Look at the result. Checks and reviews of an earlier commit do not count for the new one. |
 | `conflicted` | Local changes or commits conflict with `base` in `paths`. Nothing was changed. | Publish or undo the local changes, then refresh again. If there are none, prepare a new workspace. |
-| `resolving` | The files hold an unfinished merge with conflicts in `paths`. `head` has not changed. | Edit these files, then call `resolve`. |
+| `resolving` | The files hold an unfinished merge with conflicts in `paths`. `head` has not changed. | Edit these files or decide to [keep](#conflicts-without-markers) them, then call `resolve`. |
 | `aborted` | Only after `abort`: the workspace is as it was before the merge. | |
 
 `paths` is present only for `conflicted` and `resolving`, and then always. A backend can
-leave out files that are already resolved, so for `resolving` the list can be empty.
-`truncated` is `true` if the list is not complete, and left out otherwise. Never treat an
-unknown `state` as `current`.
+leave out files that are already resolved, so for `resolving` the list can be empty. It
+never leaves out one that still needs an edit or `keep`. `truncated` is `true` if the list
+is not complete, and left out otherwise. Never treat an unknown `state` as `current`.
 
 - **Push:** if the workspace has a remote branch, `refresh` and `complete` also push
   their result to it, never forced. With `ok`, the push is confirmed. A commit that an
@@ -881,12 +895,14 @@ unknown `state` as `current`.
 - **During a resolution,** the workspace is `unresolved`, and every write except
   `claim`, `refresh` and `resolve` is refused. `refresh` then returns the held merge.
   If the target branch has moved, it first moves the merge to the new tip and keeps
-  the resolved files.
+  the resolved files, or it refuses as described below. It never returns the merge with
+  the old tip, because `complete` would refuse that one again.
 - **`complete`** commits the merge. The client only edits files, or deletes them. It
   does not need to stage or commit anything.
 - **`abort`** gives up the edits in the files of the merge.
 - `refresh` is also accepted while a [publication](#publication) is unresolved, if the
-  backend sees that the commit exists only in the workspace.
+  backend sees that the commit exists only in the workspace. The conditions below still
+  apply.
 
 After the [conditions for every write](#workspace-operations), the backend checks:
 
@@ -896,20 +912,46 @@ After the [conditions for every write](#workspace-operations), the backend check
 | `refresh`: the published commit of the workspace is already in the target branch, or its pull request is closed. | `pull_request_closed` for `handle` |
 | `refresh`: the workspace has a remote branch and uncommitted changes, and no merge is held. | `local_changes` |
 | `refresh`: the workspace and its remote branch both have commits that the other does not have. | `requirements_not_met` |
+| `refresh`: the workspace has commits of its own but no remote branch, and the target branch has moved. The backend may refuse this or merge in the workspace. If the target branch has not moved, the state is `current`. | `requirements_not_met`. `problems` says to finish the publication first. |
 | `refresh`: a merge is held, and the backend cannot keep the resolved files on the new tip. Abort, then refresh again. | `requirements_not_met` |
 | `resolve`: a file outside the merge has changed. | `local_changes` |
-| `complete`: a conflict is not resolved. | `requirements_not_met` |
+| `complete`: a conflict is not resolved, or `keep` names a file that is not in conflict or still has markers. | `requirements_not_met`. `problems` names the file. |
 | `complete`: the target branch has moved. | `stale_revision`. Call `refresh`. |
 
-A refused request changes nothing. In two cases, a repeat alone does not help:
+A refused request changes nothing. In three cases, a repeat alone does not help:
 
 - **`local_changes` from `refresh`:** if the remote branch has not moved, publish the
   changes first. Otherwise `publish` is refused too. Then save the changes as a patch
   outside the workspace, restore the files, refresh, apply the patch, preview and
   publish.
+- **Commits without a remote branch:** finish the publication with
+  [empty `paths`](#an-unfinished-publication), then refresh. A backend that refuses the
+  refresh must accept this, although the target branch has moved. If the commits are not
+  from a publication, continue as in the next case.
 - **Both sides have commits:** prepare a new workspace, copy the changes into it, and
   [retire](#retire) the old one. If the old one has an open pull request, first ask a
   maintainer to close it.
+
+#### Conflicts without markers
+
+A text conflict leaves conflict markers in the file. It is resolved when no marker is
+left. Other conflicts leave none, for example if one side has deleted the file, if it is
+a binary file or if its type has changed. Then an unchanged file can mean that the client
+wants it like this, or that nobody has looked at it. The client must therefore edit or
+delete the file, or name it in `keep`:
+
+- `keep` is a list of files in conflict that are right as they are now in the workspace,
+  or right to be absent. The [rules for paths](#preview) apply, and no path is there
+  twice. An empty list means the same as no list.
+- `keep` is only for `complete`. With `abort`, a path in it is `invalid_request` with
+  `invalid_value` for `keep`.
+- If such a file is unchanged and not in `keep`, the backend refuses `complete`.
+  `problems` then names the file and says to edit it or to send it in `keep`.
+- A file that the client has edited can also be in `keep`, but it does not have to be.
+- A refused `complete` does not record `keep`. After a `refresh`, look at the files again
+  and send the list again.
+
+#### After a lost reply
 
 After an uncertain or lost reply to `refresh` or to `complete`, call `refresh`. It is
 safe to repeat and returns the current state. After `abort`, repeat `abort`, because
@@ -965,7 +1007,12 @@ these in this order:
 - For this use, the snapshot must also change with the current commit of the
   workspace and the tip of its remote branch, and a preview must also work without
   changes.
-- `retire` never closes a pull request and never deletes a remote branch.
+- `retire` never closes a pull request, also not by deleting a branch that one uses.
+- `retire` never deletes a remote branch that has commits which are not in the target
+  branch, also with `discard`. It may delete one whose commits are all in the target
+  branch, and `kept` does not name that one. The backend deletes it last and only at the
+  tip that it has checked. An earlier deletion would change the snapshot, and a repeat
+  with `discard` would be refused.
 - With `discard`, it is also accepted while a [publication](#publication) is
   unresolved, if the backend sees that the commit exists only in the workspace. A held
   merge must be [completed or aborted](#refresh-and-resolve) first.

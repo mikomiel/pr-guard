@@ -93,6 +93,21 @@ type releaseHoldInput struct {
 	Hold int64 `json:"hold" jsonschema:"ID of your hold, from hold."`
 }
 
+type refreshInput struct {
+	Handle string `json:"handle" jsonschema:"Handle of a workspace that you hold."`
+}
+
+type resolveInput struct {
+	refreshInput
+	Step string   `json:"step" jsonschema:"complete or abort."`
+	Keep []string `json:"keep,omitempty" jsonschema:"Only with complete: files in conflict without conflict markers that you have looked at and want as they are now, or absent as they are now."`
+}
+
+type retireInput struct {
+	refreshInput
+	Discard string `json:"discard,omitempty" jsonschema:"Only to give up unfinished work: the snapshot of a preview that you have looked at."`
+}
+
 func (p *Program) prepare(ctx context.Context, id Identity, r contract.PrepareRequest) contract.Response {
 	return p.workspace(ctx, id, r.Version, contract.OpPrepare, prepareInput{r.Repository, r.Base})
 }
@@ -111,6 +126,18 @@ func (p *Program) hold(ctx context.Context, id Identity, r contract.HoldRequest)
 
 func (p *Program) releaseHold(ctx context.Context, id Identity, r contract.ReleaseRequest) contract.Response {
 	return p.workspace(ctx, id, r.Version, contract.OpReleaseHold, releaseHoldInput{holdInput{r.Handle, r.Head}, r.Hold})
+}
+
+func (p *Program) refresh(ctx context.Context, id Identity, r contract.RefreshRequest) contract.Response {
+	return p.workspace(ctx, id, r.Version, contract.OpRefresh, refreshInput{r.Handle})
+}
+
+func (p *Program) resolve(ctx context.Context, id Identity, r contract.ResolveRequest) contract.Response {
+	return p.workspace(ctx, id, r.Version, contract.OpResolve, resolveInput{refreshInput{r.Handle}, r.Step, r.Keep})
+}
+
+func (p *Program) retire(ctx context.Context, id Identity, r contract.RetireRequest) contract.Response {
+	return p.workspace(ctx, id, r.Version, contract.OpRetire, retireInput{refreshInput{r.Handle}, r.Discard})
 }
 
 func (p *Program) workspace(ctx context.Context, id Identity, version int, op contract.Operation, args any) contract.Response {
@@ -427,6 +454,10 @@ func decodePayload(op contract.Operation, raw json.RawMessage) (contract.Payload
 		return decode[contract.PlacedHold](raw)
 	case contract.OpReleaseHold:
 		return decode[contract.ReleasedHold](raw)
+	case contract.OpRefresh, contract.OpResolve:
+		return decode[contract.Refreshed](raw)
+	case contract.OpRetire:
+		return decode[contract.Retired](raw)
 	}
 	return nil, errors.New("no result type")
 }
