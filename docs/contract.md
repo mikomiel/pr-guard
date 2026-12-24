@@ -548,10 +548,11 @@ A successful preview means the report is available, not that checks passed.
 Run `go test -race ./internal/... -run TestPreview`. The disposable backend
 requires tests and adds a documentation check if either path touches `docs/`. With
 its remote, it also reports the tip and the inputs.
-It reports missing evidence rather than running checks. It compares against
-the prepared commit, refuses a moved HEAD and uses Git's rename detection.
+It reports missing evidence rather than running checks. It compares against HEAD,
+which must be the prepared commit or the
+[recorded one](#an-unfinished-publication), and uses Git's rename detection.
 A move Git does not pair appears as separate removal and addition entries.
-The snapshot covers the base, `tip`, index entries, status and working files in
+The snapshot covers HEAD, `tip`, index entries, status and working files in
 this fixture. It grants no permission: a publisher must recheck the current
 state and evidence independently.
 
@@ -631,10 +632,11 @@ closes the record, writes nothing and refuses with `pull_request_closed` for `ha
 Without a record, empty `paths` can only confirm a pull request that already exists.
 Otherwise the answer is `requirements_not_met`.
 
-Run `go test -race ./internal/... -run TestPublish`. The [test backend](../internal/sandbox/publish.go)
-owns a temporary worktree and a local bare remote. It accepts one fully staged
-change from a detached HEAD onto a branch already at the prepared base. It
-rechecks ownership, revisions, scope, snapshot and simulated checks before writing.
+Run `go test -race ./internal/... -run 'TestPublish|TestOwnership'`. The
+[test backend](../internal/sandbox/publish.go) owns a temporary worktree and a local
+bare remote. It accepts one fully staged change from a detached HEAD, and simulates the
+checks and the pull request. It drops replies after the commit, the push and the pull
+request to show that each publication has one effect.
 
 ### Forge writes
 

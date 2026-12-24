@@ -94,8 +94,8 @@ func (s *Sandbox) report(ctx context.Context, by Caller, req contract.PreviewReq
 	if path == "" {
 		return refused
 	}
-	head, err := Git(ctx, path, "rev-parse", "--verify", "HEAD").Output()
-	if err != nil || strings.TrimSpace(string(head)) != base {
+	head := revision(ctx, path, "HEAD")
+	if head == "" || (head != base && head != lane.Commit) {
 		return refused
 	}
 	raw, err := Git(ctx, path, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--find-renames").Output()
@@ -120,7 +120,7 @@ func (s *Sandbox) report(ctx context.Context, by Caller, req contract.PreviewReq
 		}
 		expected = tip
 	}
-	snapshot, err := fingerprint(path, base, expected, index, raw)
+	snapshot, err := fingerprint(path, head, expected, index, raw)
 	if err != nil {
 		return refused
 	}
