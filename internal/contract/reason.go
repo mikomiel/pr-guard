@@ -22,6 +22,9 @@ const (
 	// StaleRevision reveals that the target exists, so a backend may use it only
 	// after it has authorized the caller.
 	StaleRevision Reason = "stale_revision"
+	// UnknownCursor means that a wait cannot start from this cursor. It can belong
+	// to another commit.
+	UnknownCursor Reason = "unknown_cursor"
 
 	// UnknownWorkspace means that no workspace has this handle or that it belongs
 	// to another principal. A backend must not tell the two apart in its reply.
@@ -51,6 +54,7 @@ var reasons = map[Reason]struct {
 	BackendUnavailable: {Refused, false},
 	NotFound:           {Refused, true},
 	StaleRevision:      {Refused, true},
+	UnknownCursor:      {Refused, true},
 	UnknownWorkspace:   {Refused, false},
 	NotHolder:          {Refused, false},
 	Held:               {Refused, false},
@@ -60,7 +64,7 @@ var reasons = map[Reason]struct {
 
 // Every argument name that a response may repeat.
 var argumentNames = map[string]bool{
-	"pull_request": true, "after": true, "timeout_ms": true,
+	"pull_request": true, "after": true, "timeout_ms": true, "until": true,
 	"repository": true, "base": true, "handle": true,
 	"expected_tip": true, "snapshot": true, "paths": true,
 }

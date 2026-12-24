@@ -29,6 +29,8 @@ func TestCLIReasons(t *testing.T) {
 		{"read lanes", ``, `{"version":1,"outcome":"invalid_request","reason":"malformed_arguments"}`},
 		{"read status", `{"pull_request":"synthetic-marker"}`, `{"version":1,"outcome":"invalid_request","reason":"invalid_value","field":"pull_request"}`},
 		{"read status", `{"pull_request":2}`, `{"version":1,"outcome":"refused","reason":"not_found","field":"pull_request"}`},
+		{"read wait_event", `{"pull_request":1,"after":2,"timeout_ms":1}`, `{"version":1,"outcome":"refused","reason":"unknown_cursor","field":"after"}`},
+		{"read wait_event", `{"pull_request":1,"after":0,"timeout_ms":1,"until":"settled"}`, `{"version":1,"outcome":"ok","data":{"synthetic":true,"repository":"example","pull_request":1,"head":"` + head + `","cursor":0,"event":"timeout"}}`},
 	} {
 		var out, diag bytes.Buffer
 		runCLI(t.Context(), strings.Split(tc.command, " "), strings.NewReader(tc.input), &out, &diag, adapter.Example)

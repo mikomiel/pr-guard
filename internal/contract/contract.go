@@ -15,7 +15,7 @@ const Version = 1
 // Fixed bounds. A backend with smaller limits must reject a value, not change it.
 const (
 	maxInteger   = 1<<53 - 1 // Exact in every JSON client.
-	maxTimeoutMS = 10 * 60 * 1000
+	maxTimeoutMS = 2 * 60 * 60 * 1000
 )
 
 type Operation string
@@ -47,6 +47,7 @@ type Request struct {
 	PullRequest int64
 	After       int64
 	TimeoutMS   int
+	Until       string // Empty or UntilSettled.
 }
 
 type Outcome string
@@ -128,12 +129,13 @@ func (r *Request) parse(args json.RawMessage) problem {
 		if r.Operation == WaitEvent {
 			fields["after"] = &r.After
 			fields["timeout_ms"] = &r.TimeoutMS
+			fields["until"] = &r.Until
 		}
 	default:
 		return problem{reason: UnknownOperation}
 	}
 
-	if bad := decodeFields(args, fields, "repository"); bad != (problem{}) {
+	if bad := decodeFields(args, fields, "repository", "until"); bad != (problem{}) {
 		return bad
 	}
 	switch {
@@ -145,6 +147,8 @@ func (r *Request) parse(args json.RawMessage) problem {
 		return problem{InvalidValue, "after"}
 	case r.Operation == WaitEvent && (r.TimeoutMS < 1 || r.TimeoutMS > maxTimeoutMS):
 		return problem{InvalidValue, "timeout_ms"}
+	case r.Until != "" && r.Until != UntilSettled:
+		return problem{InvalidValue, "until"}
 	}
 	return problem{}
 }

@@ -62,7 +62,8 @@ func FuzzRead(f *testing.F) {
 	f.Add("lanes", []byte(`{"repository":""}`))
 	f.Add("status", []byte(`{"pull_request":9007199254740992}`))
 	f.Add("wait_event", []byte(`{"pull_request":1,"after":9007199254740992,"timeout_ms":600000}`))
-	f.Add("wait_event", []byte(`{"pull_request":1,"after":2,"timeout_ms":600001}`))
+	f.Add("wait_event", []byte(`{"pull_request":1,"after":2,"timeout_ms":7200001}`))
+	f.Add("wait_event", []byte(`{"pull_request":1,"after":0,"timeout_ms":1,"until":"settled"}`))
 	f.Add("lanes", []byte(`{"repository":"Sample"}`))
 	f.Fuzz(func(t *testing.T, op string, args []byte) {
 		calls := 0
@@ -86,8 +87,11 @@ func FuzzRead(f *testing.F) {
 		case Lanes:
 		case WaitEvent:
 			want["after"], want["timeout_ms"] = req.After, req.TimeoutMS
-			if req.After < 0 || req.After > 1<<53-1 || req.TimeoutMS < 1 || req.TimeoutMS > 600000 {
+			if req.After < 0 || req.After > 1<<53-1 || req.TimeoutMS < 1 || req.TimeoutMS > 7200000 {
 				t.Fatalf("out of range: %+v", req)
+			}
+			if req.Until != "" {
+				want["until"] = "settled"
 			}
 			fallthrough
 		case Status, PublishRequirements, WorkflowStatus, CIStatus:

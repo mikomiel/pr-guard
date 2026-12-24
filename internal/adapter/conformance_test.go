@@ -56,12 +56,16 @@ func TestConformance(t *testing.T) {
 		{"ci_status", "ci_status", pr + "}"},
 		// A program can limit timeout_ms, but must accept the minimum.
 		{"wait_event", "wait_event", pr + `,"after":0,"timeout_ms":1}`},
+		{"wait_event until settled", "wait_event", pr + `,"after":0,"timeout_ms":1,"until":"settled"}`},
 		{"lanes of one repository", "lanes", fmt.Sprintf(`{"repository":%q}`, repo)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := askRead(t, path, tc.op, tc.args)
 			if res.Reason == contract.BackendUnavailable && !supported[tc.op] {
 				t.Skip("the program does not support this read")
+			}
+			if res.Reason == contract.InvalidValue && res.Field == "until" {
+				t.Skip("the program does not support until")
 			}
 			if res.Outcome != contract.OK {
 				t.Fatalf("got %+v, want ok", res)
@@ -80,9 +84,13 @@ func TestConformance(t *testing.T) {
 				}
 				// A program can also limit the size of a cursor.
 				res := askRead(t, path, tc.op, pr+`,"after":9007199254740991,"timeout_ms":1}`)
-				if res != (contract.Response{Version: 1, Outcome: contract.Refused}) &&
+				unknown := contract.Response{Version: 1, Outcome: contract.Refused, Reason: contract.UnknownCursor, Field: "after"}
+				if *backendPath == "" && res != unknown {
+					t.Errorf("the example: got %+v, want %+v", res, unknown)
+				}
+				if res != unknown && res != (contract.Response{Version: 1, Outcome: contract.Refused}) &&
 					res != (contract.Response{Version: 1, Outcome: contract.Invalid, Reason: contract.InvalidValue, Field: "after"}) {
-					t.Errorf("wait after a cursor that does not fit the head: got %+v, want refused without a reason, or invalid_value for after", res)
+					t.Errorf("wait after a cursor that does not fit the head: got %+v, want refused with unknown_cursor for after or without a reason, or invalid_value for after", res)
 				}
 			}
 			if args := strings.Replace(tc.args, fmt.Sprintf(`"repository":%q,`, repo), "", 1); single && args != tc.args {
@@ -281,7 +289,7 @@ var formats = map[string]string{
 	"text":       `^[^\x00-\x08\x0b-\x1f\x7f-\x9f]+$`,
 	"excerpt":    `^[^\x00-\x08\x0b-\x1f\x7f-\x9f]+$`,
 	"conclusion": `^(pending|success|failure|canceled|skipped)$`,
-	"event":      `^(ci_completed|timeout)$`,
+	"event":      `^(ci_completed|settled|timeout)$`,
 	"holder":     `^(self|other|none)$`,
 	"head":       `^([0-9a-f]{40}|[0-9a-f]{64})$`,
 	"base":       `^([0-9a-f]{40}|[0-9a-f]{64})$`,

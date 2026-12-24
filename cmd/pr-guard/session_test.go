@@ -234,6 +234,13 @@ func TestSessionIsolation(t *testing.T) {
 					}
 					fields["repository"] = nil
 					s.Required = append(slices.Clone(s.Required), "repository")
+					if tool.Name == "wait_event" { // The example's case does not use until.
+						if slices.Contains(s.Required, "until") {
+							t.Fatal("wait_event: until is required")
+						}
+						fields["until"] = nil
+						s.Required = append(s.Required, "until")
+					}
 				} else if tool.Name == "wait_event" { // A timeout has no run.
 					s.Required = append(slices.Clone(s.Required), "run", "attempt")
 				} else if tool.Name == "workflow_status" { // The example leaves these out.

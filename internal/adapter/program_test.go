@@ -94,6 +94,7 @@ func TestProgramReads(t *testing.T) {
 		{"workflow_status", `{"pull_request":1}`},
 		{"ci_status", `{"repository":"alpha","pull_request":1}`},
 		{"wait_event", `{"pull_request":1,"after":0,"timeout_ms":100}`},
+		{"wait_event", `{"pull_request":1,"after":0,"timeout_ms":100,"until":"settled"}`},
 	} {
 		want := contract.Read(ctx, otherBackend("alpha"), 1, contract.Operation(tc.name), []byte(tc.args))
 		reply, err := json.Marshal(want)

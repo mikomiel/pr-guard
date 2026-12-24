@@ -22,12 +22,12 @@ import (
 const (
 	maxMessage  = 1 << 20 // Request and reply, each.
 	maxStderr   = 64 << 10
-	readLimit   = 60 * time.Second
-	writeLimit  = 5 * time.Minute
-	waitMargin  = 10 * time.Second // Beyond the timeout of a wait_event.
-	stopGrace   = 2 * time.Second  // Between SIGTERM and SIGKILL.
-	replyGrace  = time.Second      // For a client that reads its last replies slowly.
-	endLimit    = 5 * time.Second  // For release, which delays the exit.
+	readLimit   = 5 * time.Minute
+	writeLimit  = 10 * time.Minute
+	waitMargin  = time.Minute     // Beyond the timeout of a wait_event.
+	stopGrace   = 2 * time.Second // Between SIGTERM and SIGKILL.
+	replyGrace  = time.Second     // For a client that reads its last replies slowly.
+	endLimit    = 5 * time.Second // For release, which delays the exit.
 	maxPrograms = 16
 	maxWaits    = 8 // Less than maxPrograms, so that waits never block a read.
 )
@@ -168,7 +168,7 @@ func (p *Program) read(ctx context.Context, session string, r contract.Request) 
 	case contract.Lanes:
 		req.Arguments = lanesInput{Repository: r.Repository}
 	case contract.WaitEvent:
-		req.Arguments = waitInput{pullInput: pull, After: r.After, TimeoutMS: r.TimeoutMS}
+		req.Arguments = waitInput{pullInput: pull, After: r.After, TimeoutMS: r.TimeoutMS, Until: r.Until}
 		limit = time.Duration(r.TimeoutMS)*time.Millisecond + waitMargin
 	}
 	return p.call(ctx, req, limit)

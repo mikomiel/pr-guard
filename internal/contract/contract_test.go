@@ -41,7 +41,11 @@ func TestInvalidBeforeDispatch(t *testing.T) {
 		{1, WaitEvent, `{"pull_request":1,"after":-1,"timeout_ms":1}`, InvalidValue, "after"},
 		{1, WaitEvent, `{"pull_request":1,"after":9007199254740992,"timeout_ms":1}`, InvalidValue, "after"},
 		{1, WaitEvent, `{"pull_request":1,"after":0,"timeout_ms":0}`, InvalidValue, "timeout_ms"},
-		{1, WaitEvent, `{"pull_request":1,"after":0,"timeout_ms":600001}`, InvalidValue, "timeout_ms"},
+		{1, WaitEvent, `{"pull_request":1,"after":0,"timeout_ms":7200001}`, InvalidValue, "timeout_ms"},
+		{1, WaitEvent, `{"pull_request":1,"after":0,"timeout_ms":1,"until":""}`, InvalidValue, "until"},
+		{1, WaitEvent, `{"pull_request":1,"after":0,"timeout_ms":1,"until":"Settled"}`, InvalidValue, "until"},
+		{1, WaitEvent, `{"pull_request":1,"after":0,"timeout_ms":1,"until":null}`, InvalidValue, "until"},
+		{1, Status, `{"pull_request":1,"until":"settled"}`, UnknownField, ""},
 		{1, Status, `{"pull_request":9007199254740992}`, InvalidValue, "pull_request"},
 		{1, Status, `{"repository":"sample"}`, MissingField, "pull_request"},
 		{1, Status, `{"repository":"sample","repository":"sample","pull_request":1}`, DuplicateField, "repository"},
@@ -64,8 +68,8 @@ type fixture struct{ op Operation }
 func (f fixture) Operation() Operation { return f.op }
 
 func TestReadOnce(t *testing.T) {
-	args := json.RawMessage(`{"timeout_ms":600000,"pull_request":9007199254740991,"after":9007199254740990,"repository":"sample"}`)
-	want := Request{Version: 1, Operation: WaitEvent, Repository: "sample", PullRequest: 1<<53 - 1, After: 1<<53 - 2, TimeoutMS: 600000}
+	args := json.RawMessage(`{"timeout_ms":7200000,"pull_request":9007199254740991,"after":9007199254740990,"repository":"sample"}`)
+	want := Request{Version: 1, Operation: WaitEvent, Repository: "sample", PullRequest: 1<<53 - 1, After: 1<<53 - 2, TimeoutMS: 7200000}
 	event := Event{Revision: Revision{Repository: "sample", PullRequest: 1<<53 - 1, Head: strings.Repeat("a", 40)}, RunID: 1, Attempt: 1, Cursor: 1<<53 - 1, Event: EventCompleted}
 	for _, tc := range []struct {
 		reply Response
@@ -115,6 +119,7 @@ func TestReadMatchesRequest(t *testing.T) {
 		}
 		return list
 	}
+	const settled = `{"pull_request":2,"after":5,"timeout_ms":1,"until":"settled"}`
 	const pr, named, wait, last = `{"pull_request":2}`, `{"pull_request":2,"repository":"sample"}`, `{"pull_request":2,"after":5,"timeout_ms":1}`, `{"pull_request":2,"after":9007199254740991,"timeout_ms":1}`
 	type matchCase struct {
 		op   Operation
@@ -153,6 +158,12 @@ func TestReadMatchesRequest(t *testing.T) {
 		{WaitEvent, wait, timeout(4), Uncertain},
 		{WaitEvent, wait, timeout(9), Uncertain},
 		{WaitEvent, wait, event(1<<53, EventCompleted), Uncertain},
+		{WaitEvent, settled, Event{Revision: rev, Cursor: 5, Event: "settled"}, OK},
+		{WaitEvent, settled, timeout(5), OK},
+		{WaitEvent, settled, event(9, EventCompleted), Uncertain}, // From a program that does not know until.
+		{WaitEvent, settled, Event{Revision: rev, Cursor: 9, Event: "settled"}, Uncertain},
+		{WaitEvent, settled, event(5, "settled"), Uncertain},
+		{WaitEvent, wait, Event{Revision: rev, Cursor: 5, Event: "settled"}, Uncertain},
 	}
 	for _, data := range []Payload{summary, RequiredChecks{Revision: rev, Checks: []RequiredCheck{}},
 		PullState{Revision: rev, State: StateOpen}, CheckList{Revision: rev, Checks: []Check{}}, event(9, EventCompleted)} {
