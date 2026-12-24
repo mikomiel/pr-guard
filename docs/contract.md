@@ -974,7 +974,10 @@ these in this order:
   deletes only what is in the target branch, and ignored files that can be created
   again according to its own configuration, such as build output.
 - **With `discard`,** the backend can delete the work in the snapshot for good.
-  Whatever it keeps is in `kept`.
+  Whatever it keeps is in `kept`. If the recorded commit of a
+  [publication](#an-unfinished-publication) is neither in the snapshot nor on the remote
+  branch, the client has not seen it. If the backend knows that commit and it still
+  exists, the backend keeps it and names it in `kept`.
 - For this use, the snapshot must also change with the current commit of the
   workspace and the tip of its remote branch, and a preview must also work without
   changes.
