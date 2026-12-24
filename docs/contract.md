@@ -458,14 +458,15 @@ directory. If one of these is wrong, the test stops before it changes anything. 
 `lanes`, nothing shows that the workspaces are new, so the test only previews one and
 leaves both. Then check the other operations yourself.
 
-With `lanes`, the test also checks the other operations that the program supports, but
-only on its two new workspaces:
+With `lanes`, the test also checks the other operations, but only on its two new
+workspaces. Each check needs only the support for the operation that it uses:
 
 - It claims one of them from its own session and from another one, which the program
   must refuse.
 - It refreshes one of them. The program must refuse this from another session.
-- It asks for a hold, for the end of a merge that does not exist, and for a `publish` and
-  a `retire` with a wrong snapshot. The program must refuse all of these.
+- It asks for `hold` and `release_hold` without a pull request, for the end of a merge that
+  does not exist, and for a `publish` and a `retire` with a wrong snapshot. The program
+  must refuse all of these.
 - If the program returns the `path`, it adds a file, changes it and previews it each
   time. It never overwrites a file. Without `path`, check the preview of a changed
   workspace yourself.

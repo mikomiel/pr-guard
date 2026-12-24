@@ -88,7 +88,7 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 			"Commit the change of a workspace, push it, never forced, and open a pull request if there is none. Call preview first and send its values. You can repeat a call only while nothing in the workspace changes.",
 			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true}, contract.Publish, p.publish)
 		addWorkspaceTool[holdInput, contract.PlacedHold](s, tools, label, contract.OpHold,
-			"Keep the open pull request of a workspace out of the merge queue. You can repeat it: you have at most one hold, and the result has its ID.",
+			"Keep the open pull request of a workspace out of the merge queue. You can repeat it: if you already have a hold, it places nothing and returns the ID of that one, or the lowest ID of several.",
 			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true}, contract.Hold, p.hold)
 		addWorkspaceTool[releaseHoldInput, contract.ReleasedHold](s, tools, label, contract.OpReleaseHold,
 			"Remove one hold of yours. The pull request can then be merged, which cannot be undone. Does not approve or merge anything itself.",
@@ -158,7 +158,7 @@ const (
 	uncertainClaim   = "uncertain: you may hold the workspace now. Repeat this call on the same connection."
 	uncertainPublish = "uncertain: the commit, the push or the pull request may exist. Repeat the same call only if nothing in the workspace has changed since. Otherwise call preview first."
 	uncertainHold    = "uncertain: the hold may be in place. Repeat this call to get its ID."
-	uncertainRelease = "uncertain: the hold may be gone. Repeat this call until the result is ok, not_found for hold, or pull_request_closed. After stale_revision, first read the current head. Do not call hold before that."
+	uncertainRelease = "uncertain: the hold may be gone. Repeat release_hold until the result is ok, not_found for hold, or pull_request_closed. After stale_revision, repeat it with the current head. Call hold again only after one of those three results."
 	uncertainRefresh = "uncertain: the workspace may have changed. Call refresh to get its current state. You can repeat refresh."
 	uncertainResolve = "uncertain: the merge may have ended. After abort, repeat abort. requirements_not_met then means that no merge is held. After complete, call refresh to get the current state."
 	uncertainRetire  = "uncertain: the workspace may be gone. Repeat the same call. unknown_workspace then means that it is gone."
