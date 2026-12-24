@@ -100,7 +100,7 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 			"End the merge that refresh left in a workspace. complete commits your edits and pushes them if there is a remote branch. For a file in conflict without conflict markers, edit it or name it in keep. If the backend cannot publish the name of a file, such as f~HEAD, it refuses the file also in keep: save its content, then delete it. abort gives up your edits in the files of the merge.",
 			&mcp.ToolAnnotations{DestructiveHint: new(true)}, contract.Resolve, p.resolve)
 		addWorkspaceTool[retireInput, contract.Retired](s, tools, label, contract.OpRetire,
-			"Remove a workspace that is no longer needed. Without discard, no work is lost. With discard, unfinished work can be deleted for good, but a commit of an unfinished publication that you could not see is kept and named in kept. Never closes a pull request. Never deletes a remote branch that has commits which are not in the target branch.",
+			"Remove a workspace that is no longer needed. Without discard, no work is lost. With discard, unfinished work can be deleted for good. A commit of an unfinished publication that you could not see is kept, and named in kept, only if the backend knows it and it still exists. Never closes a pull request. Never deletes a remote branch that has commits which are not in the target branch.",
 			&mcp.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true}, contract.Retire, p.retire)
 	}
 	s.AddReceivingMiddleware(inputErrors(tools))
