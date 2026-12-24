@@ -116,6 +116,8 @@ func TestPublishText(t *testing.T) {
 		{`,"body":"It failed."`, ""},
 		{`,"title":"` + strings.Repeat("a", 257) + `"`, "title"},
 		{`,"title":"two\nlines"`, "title"},
+		{`,"title":"two\u2028lines"`, "title"},
+		{`,"title":"two\u2029lines"`, "title"},
 		{`,"title":" padded"`, "title"},
 		{`,"title":"\ud800"`, "title"},
 		{`,"title":""`, "title"},
