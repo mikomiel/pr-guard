@@ -556,7 +556,7 @@ change permissions. Both results have `handle`, `head`, `repository`,
 
 `head` is the full ID of the published commit. The backend owns the repository,
 branch and target branch. The client cannot name a pull request. After the
-[conditions for every write](#workspace-operations-contract-only), the backend
+[conditions for every write](#workspace-operations), the backend
 checks that `head` is the current tip of the branch. It then looks for pull
 requests with the same repository, branch and target branch:
 
