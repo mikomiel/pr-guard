@@ -295,6 +295,25 @@ func TestProgramEscape(t *testing.T) {
 	}
 }
 
+// The literal values are those of docs/contract.md.
+func TestTimeLimits(t *testing.T) {
+	for op, want := range map[contract.Operation]time.Duration{
+		contract.Status: 5 * time.Minute, contract.Lanes: 5 * time.Minute, contract.PublishRequirements: 5 * time.Minute,
+		contract.WorkflowStatus: 5 * time.Minute, contract.CIStatus: 5 * time.Minute, contract.OpPreview: 5 * time.Minute,
+		contract.WaitEvent: 3 * time.Minute, contract.OpRelease: 5 * time.Second,
+		contract.OpPrepare: 10 * time.Minute, contract.OpClaim: 10 * time.Minute,
+		contract.OpHold: 10 * time.Minute, contract.OpReleaseHold: 10 * time.Minute,
+		contract.OpRefresh: 10 * time.Minute, contract.OpResolve: 10 * time.Minute, contract.OpRetire: 10 * time.Minute,
+	} {
+		if got := timeLimit(op, 2*time.Minute); got != want {
+			t.Errorf("%s: got %s, want %s", op, got, want)
+		}
+	}
+	if maxPrograms != 16 || maxWaits != 8 {
+		t.Errorf("got %d programs and %d waits, want 16 and 8", maxPrograms, maxWaits)
+	}
+}
+
 func TestProgramLimits(t *testing.T) {
 	p, dir := testProgram(t, `case "$(cat)" in *wait_event*) touch "$d/$$"; exec sleep 60;; esac; echo '`+statusReply+`'`)
 	stop, cancel := context.WithCancel(t.Context())

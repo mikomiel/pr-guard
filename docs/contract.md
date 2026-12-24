@@ -445,20 +445,23 @@ go test ./internal/adapter -run TestConformance -v -args \
 
 With these flags, the test creates nothing. To also check `prepare`, add `-base`
 with the full commit ID of the repository's current tip. The test then creates
-two workspaces. If the program returns their `path`, the test also adds a file to one
-and previews it. Otherwise, check the preview of a changed workspace yourself.
+two workspaces. It stops if `prepare` returns the same workspace twice or one that
+`lanes` already had. If the program returns their `path`, the test also adds a file to
+one, changes it and previews it each time. Otherwise, check the preview of a changed
+workspace yourself.
 
 With `-base`, the test also checks the other operations that the program supports, but
 only on its two new workspaces:
 
 - It claims one of them from its own session and from another one, which the program
   must refuse.
-- It refreshes one of them.
+- It refreshes one of them. The program must refuse this from another session.
 - It asks for a hold, for the end of a merge, and for a `publish` and a `retire` with a
   wrong snapshot. The program must refuse all of these.
-- At the end, it retires both, also with `discard` for the added file. It does this
-  only if `lanes` shows that they are new. If the program does not support `retire` or
-  the test fails, you must remove them yourself.
+- At the end, it retires both, also with `discard` for the added file. The program must
+  refuse the snapshot of an earlier preview. The test does this only if the program
+  supports `lanes`, which shows that the workspaces are new. If it does not support
+  `retire` or the test fails, you must remove them yourself.
 
 The test never publishes, never places or releases a hold and never ends a merge. Try
 that yourself in a repository for tests. The test skips operations that the program
@@ -750,8 +753,9 @@ change permissions. Both results have `handle`, `head`, `repository`,
 `head` is the full ID of the published commit. The backend owns the repository,
 branch and target branch. The client cannot name a pull request. After the
 [conditions for every write](#workspace-operations), the backend
-checks that `head` is the current tip of the branch. It then looks for pull
-requests with the same repository, branch and target branch:
+checks that `head` is the current tip of the branch, and otherwise refuses with
+`stale_revision` for `head`. It then looks for pull requests with the same repository,
+branch and target branch:
 
 - **One is open:** it is the match. If the forge still shows another head for it,
   the backend refuses with `stale_revision`.
@@ -786,9 +790,11 @@ cannot name an owner.
 
 A later version can add values. Never treat an unknown one as `none`.
 
-After an uncertain `release_hold`, repeat it until the result is `ok` or `not_found`
-for `hold` before you call `hold` again. Otherwise the late release can remove the
-hold that `hold` confirmed, and the pull request can be merged.
+After an uncertain `release_hold`, repeat it until the result is `ok`, `not_found` for
+`hold`, or `pull_request_closed` before you call `hold` again. Otherwise the late
+release can remove the hold that `hold` confirmed, and the pull request can be merged.
+After `stale_revision`, read the current head and repeat with that one: the hold
+belongs to the pull request, not to the commit.
 
 A backend must never use a hold ID again, so that a late release cannot remove a
 newer hold. A backend that cannot promise this must not offer `release_hold`.
@@ -842,21 +848,22 @@ target branch that the request was about.
 
 | `state` | Meaning | What the client does next |
 | --- | --- | --- |
-| `current` | The workspace already has `base`. | |
-| `updated` | The workspace now has `base`. | Look at the result. Checks and reviews of an earlier commit do not count for the new one. |
+| `current` | The workspace already had `base`, and nothing was pushed. | |
+| `updated` | The workspace now has `base`, or its commit was pushed. | Look at the result. Checks and reviews of an earlier commit do not count for the new one. |
 | `conflicted` | Local changes or commits conflict with `base` in `paths`. Nothing was changed. | Publish or undo the local changes, then refresh again. If there are none, prepare a new workspace. |
 | `resolving` | The files hold an unfinished merge with conflicts in `paths`. `head` has not changed. | Edit these files, then call `resolve`. |
 | `aborted` | Only after `abort`: the workspace is as it was before the merge. | |
 
-`paths` is present only for `conflicted` and `resolving`. A backend can leave out
-files that are already resolved, so for `resolving` the list can be empty.
-`truncated` is `true` if the list is not complete. Never treat an unknown `state` as
-`current`.
+`paths` is present only for `conflicted` and `resolving`, and then always. A backend can
+leave out files that are already resolved, so for `resolving` the list can be empty.
+`truncated` is `true` if the list is not complete, and left out otherwise. Never treat an
+unknown `state` as `current`.
 
 - **Push:** if the workspace has a remote branch, `refresh` and `complete` also push
   their result to it, never forced. With `ok`, the push is confirmed. A commit that an
-  interrupted publication left only in the workspace is pushed with it. Neither
-  operation creates a remote branch or a pull request.
+  interrupted publication left only in the workspace is pushed with it. The state is
+  then `updated`, also if `base` has not moved. Neither operation creates a remote
+  branch or a pull request.
 - **Moved remote branch:** if the remote branch only has more commits than the
   workspace, for example because the forge merged the target branch into it,
   `refresh` first takes them over.
@@ -877,7 +884,7 @@ After the [conditions for every write](#workspace-operations), the backend check
 | Condition | Reason |
 | --- | --- |
 | `resolve`: no merge is held. | `requirements_not_met` |
-| `refresh`: the work is already in the target branch, or its pull request is closed. | `pull_request_closed` for `handle` |
+| `refresh`: the published commit of the workspace is already in the target branch, or its pull request is closed. | `pull_request_closed` for `handle` |
 | `refresh`: the workspace has a remote branch and uncommitted changes, and no merge is held. | `local_changes` |
 | `refresh`: the workspace and its remote branch both have commits that the other does not have. | `requirements_not_met` |
 | `refresh`: a merge is held, and the backend cannot keep the resolved files on the new tip. Abort, then refresh again. | `requirements_not_met` |
@@ -892,11 +899,14 @@ A refused request changes nothing. In two cases, a repeat alone does not help:
   outside the workspace, restore the files, refresh, apply the patch, preview and
   publish.
 - **Both sides have commits:** prepare a new workspace, copy the changes into it, and
-  [retire](#retire) the old one.
+  [retire](#retire) the old one. If the old one has an open pull request, first ask a
+  maintainer to close it.
 
-After an uncertain or lost reply, call `refresh`, also after `resolve`. It is safe to
-repeat and returns the current state. An `uncertain` result can have the same fields.
-They describe the workspace as it was last seen, and its push can be unconfirmed.
+After an uncertain or lost reply to `refresh` or to `complete`, call `refresh`. It is
+safe to repeat and returns the current state. After `abort`, repeat `abort`, because
+`refresh` would start the merge again. `requirements_not_met` then means that no merge
+is held. An `uncertain` result can have the same fields. They describe the workspace as
+it was last seen, and its push can be unconfirmed.
 
 ### Retire
 
@@ -916,7 +926,8 @@ seen what it gives up. A program answers, for example:
 ```
 
 `kept` names the work of this workspace that still exists and is not in the target
-branch. It is always present, also when empty. Each entry appears once:
+branch, for example its remote branch. It is always present, also when empty. Each
+entry appears once:
 
 | `kind` | `name` |
 | --- | --- |
@@ -933,8 +944,8 @@ these in this order:
 | --- | --- |
 | The workspace has an open pull request, also with `discard`. | `pull_request_open` |
 | `discard` is not the current snapshot. | `stale_revision` for `discard` |
-| Without `discard`: there are uncommitted changes, or commits that are neither in the target branch nor in a closed or merged pull request. | `local_changes` |
-| There is an ignored file that the backend can neither keep nor create again, also with `discard`. | `local_changes` |
+| Without `discard`: there are uncommitted changes, or commits that exist only in the workspace. | `local_changes` |
+| There is an ignored file that the backend can neither keep nor create again, also with `discard`. `problems` names the file, relative to the workspace. Move or delete it, then retire again. | `local_changes` |
 | A program still uses the files. | `busy` |
 
 - **Without `discard`,** no work is lost. Without an entry in `kept`, the backend
@@ -952,6 +963,10 @@ these in this order:
 
 After `ok`, `lanes` no longer has the workspace. A backend must never use its handle
 again, so that a late repeat cannot remove another workspace.
+
+An interruption must leave the workspace either whole or gone, for example because the
+backend moves the directory away before it deletes it. Otherwise the backend records
+the accepted request and finishes the removal when the client repeats it.
 
 After an uncertain or lost reply, repeat the same request. `unknown_workspace` then
 means that the workspace is gone. An `uncertain` result can have a `kept` list, which

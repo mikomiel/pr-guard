@@ -32,7 +32,7 @@ var writeTools = []struct {
 	{"publish", `{` + revisions + `,"paths":["main.go"],"title":"Fix it","body":"One line.\nAnother.","inputs":{"areas":["docs"],"risk":"None."}}`,
 		`{` + revisions + `,"commit":"` + otherHead[:40] + `","remote_tip":"` + otherHead[:40] + `","repository":"alpha","pull_request":7}`, uncertainPublish, false, true},
 	{"refresh", `{"handle":"work-1"}`, merged + `"state":"resolving","paths":["main.go"]}`, uncertainRefresh, false, true},
-	{"resolve", `{"handle":"work-1","step":"abort"}`, merged + `"state":"aborted"}`, uncertainRefresh, true, false},
+	{"resolve", `{"handle":"work-1","step":"abort"}`, merged + `"state":"aborted"}`, uncertainResolve, true, false},
 	{"retire", `{"handle":"work-1","discard":"` + exampleSnapshot + `"}`, `{"repository":"alpha","handle":"work-1","kept":[{"kind":"branch","name":"task/one"}]}`, uncertainRetire, true, true},
 }
 

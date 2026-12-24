@@ -284,6 +284,12 @@ func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]
 	}
 	created := res.Data.(contract.Prepared)
 	t.Logf("created the workspace %s", created.Handle)
+	isOld := func(l contract.Lane) bool { return l.Handle == created.Handle || l.Handle == unchangedHandle }
+	// The example has only one workspace to return. Stop here for any other
+	// program, because the files can be somebody's work.
+	if *backendPath != "" && (created.Handle == unchangedHandle || slices.ContainsFunc(before, isOld)) {
+		t.Fatalf("prepare returned %s, then %s: want two new workspaces", unchangedHandle, created.Handle)
+	}
 	if after := lanes(); before != nil && !slices.ContainsFunc(after, func(l contract.Lane) bool {
 		return l.Handle == created.Handle && l.Repository == repo && l.Base == base && l.Path == created.Path && l.Holder == contract.HolderSelf
 	}) {
@@ -309,7 +315,9 @@ func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]
 		}
 	}
 	if supported["refresh"] {
-		res := askSession(t, path, testSession, "refresh", fmt.Sprintf(`{"handle":%q}`, created.Handle))
+		args := fmt.Sprintf(`{"handle":%q}`, created.Handle)
+		checkNotHolder(t, path, "refresh", args)
+		res := askSession(t, path, testSession, "refresh", args)
 		if r, _ := res.Data.(contract.Refreshed); r.State == contract.RefreshCurrent || r.State == contract.RefreshUpdated {
 			created.Base = r.Base // The tip can have moved.
 		} else {
@@ -325,25 +333,32 @@ func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]
 		return report
 	}
 	first := preview()
-	// The records show whether prepare has returned only new workspaces.
-	isOld := func(l contract.Lane) bool { return l.Handle == created.Handle || l.Handle == unchangedHandle }
-	retire := supported["retire"] && *backendPath != "" && before != nil && !slices.ContainsFunc(before, isOld) && unchangedHandle != created.Handle
+	// Without lanes, nothing shows that the workspaces are new.
+	retire := supported["retire"] && *backendPath != "" && before != nil
 	if retire {
 		checkRetire(t, path, unchangedHandle, "")
 	}
 	if first.Handle == "" || created.Path == "" {
+		if retire && !t.Failed() {
+			checkRetire(t, path, created.Handle, "")
+		}
 		return
 	}
 	const name = "pr-guard-conformance"
-	if err := os.WriteFile(filepath.Join(created.Path, name), nil, 0o600); err != nil {
-		t.Fatalf("the path of the workspace: %v", err)
-	}
-	second := preview()
-	if second.Snapshot == first.Snapshot || !slices.Contains(second.Changes, contract.Change{Status: "??", Path: name}) {
-		t.Errorf("preview after adding %s: got %+v, want this change and another snapshot", name, second)
+	last := first.Snapshot
+	for _, content := range []string{"", "changed"} {
+		if err := os.WriteFile(filepath.Join(created.Path, name), []byte(content), 0o600); err != nil {
+			t.Fatalf("the path of the workspace: %v", err)
+		}
+		next := preview()
+		if next.Snapshot == last || !slices.Contains(next.Changes, contract.Change{Status: "??", Path: name}) {
+			t.Errorf("preview after writing %q to %s: got %+v, want this change and another snapshot", content, name, next)
+		}
+		last = next.Snapshot
 	}
 	if retire && !t.Failed() {
-		checkRetire(t, path, created.Handle, second.Snapshot)
+		checkRefused(t, path, "retire", fmt.Sprintf(`{"handle":%q,"discard":%q}`, created.Handle, first.Snapshot), []string{"stale_revision discard"})
+		checkRetire(t, path, created.Handle, last)
 	}
 }
 
@@ -382,6 +397,11 @@ func checkRefused(t *testing.T, path, op, args string, want []string) {
 	if res.Outcome != contract.Refused || !slices.Contains(want, string(res.Reason)+" "+res.Field) {
 		t.Errorf("%s %s: got %+v, want refused with one of %q", op, args, res, want)
 	}
+	checkNotHolder(t, path, op, args)
+}
+
+// checkNotHolder makes a request for a workspace of testSession in another one.
+func checkNotHolder(t *testing.T, path, op, args string) {
 	if *backendPath == "" {
 		return // The example has no records of its holders.
 	}
