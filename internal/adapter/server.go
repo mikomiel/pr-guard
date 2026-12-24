@@ -145,7 +145,7 @@ const (
 	uncertainPrepare = "uncertain: the workspace may exist. Do not repeat this call. Look for the workspace with lanes, or ask the operator."
 	uncertainClaim   = "uncertain: you may hold the workspace now. Repeat this call on the same connection."
 	uncertainHold    = "uncertain: the hold may be in place. Repeat this call to get its ID."
-	uncertainRelease = "uncertain: the hold may be gone. Repeat this call until the result is ok, or not_found for hold. Do not call hold before that."
+	uncertainRelease = "uncertain: the hold may be gone. Repeat this call until the result is ok, not_found for hold, or pull_request_closed. After stale_revision, first read the current head. Do not call hold before that."
 )
 
 // uncertainTexts say what to do after an operation that may have acted.

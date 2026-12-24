@@ -94,27 +94,27 @@ type releaseHoldInput struct {
 }
 
 func (p *Program) prepare(ctx context.Context, id Identity, r contract.PrepareRequest) contract.Response {
-	return p.workspace(ctx, id, r.Version, contract.OpPrepare, prepareInput{r.Repository, r.Base}, writeLimit)
+	return p.workspace(ctx, id, r.Version, contract.OpPrepare, prepareInput{r.Repository, r.Base})
 }
 
 func (p *Program) claim(ctx context.Context, id Identity, r contract.ClaimRequest) contract.Response {
-	return p.workspace(ctx, id, r.Version, contract.OpClaim, claimInput{r.Handle}, writeLimit)
+	return p.workspace(ctx, id, r.Version, contract.OpClaim, claimInput{r.Handle})
 }
 
 func (p *Program) preview(ctx context.Context, id Identity, r contract.PreviewRequest) contract.Response {
-	return p.workspace(ctx, id, r.Version, contract.OpPreview, previewInput{r.Handle}, readLimit)
+	return p.workspace(ctx, id, r.Version, contract.OpPreview, previewInput{r.Handle})
 }
 
 func (p *Program) hold(ctx context.Context, id Identity, r contract.HoldRequest) contract.Response {
-	return p.workspace(ctx, id, r.Version, contract.OpHold, holdInput{r.Handle, r.Head}, writeLimit)
+	return p.workspace(ctx, id, r.Version, contract.OpHold, holdInput{r.Handle, r.Head})
 }
 
 func (p *Program) releaseHold(ctx context.Context, id Identity, r contract.ReleaseRequest) contract.Response {
-	return p.workspace(ctx, id, r.Version, contract.OpReleaseHold, releaseHoldInput{holdInput{r.Handle, r.Head}, r.Hold}, writeLimit)
+	return p.workspace(ctx, id, r.Version, contract.OpReleaseHold, releaseHoldInput{holdInput{r.Handle, r.Head}, r.Hold})
 }
 
-func (p *Program) workspace(ctx context.Context, id Identity, version int, op contract.Operation, args any, limit time.Duration) contract.Response {
-	return p.call(ctx, programRequest{version, hex.EncodeToString(id[:]), op, args}, limit)
+func (p *Program) workspace(ctx context.Context, id Identity, version int, op contract.Operation, args any) contract.Response {
+	return p.call(ctx, programRequest{version, hex.EncodeToString(id[:]), op, args}, timeLimit(op, 0))
 }
 
 // Read is a backend for a caller without a connection. The program gets no
