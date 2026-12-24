@@ -108,39 +108,39 @@ type retireInput struct {
 }
 
 func (p *Program) prepare(ctx context.Context, id Identity, r contract.PrepareRequest) contract.Response {
-	return p.workspace(ctx, id, r.Version, contract.OpPrepare, prepareInput{r.Repository, r.Base}, writeLimit)
+	return p.workspace(ctx, id, r.Version, contract.OpPrepare, prepareInput{r.Repository, r.Base})
 }
 
 func (p *Program) claim(ctx context.Context, id Identity, r contract.ClaimRequest) contract.Response {
-	return p.workspace(ctx, id, r.Version, contract.OpClaim, claimInput{r.Handle}, writeLimit)
+	return p.workspace(ctx, id, r.Version, contract.OpClaim, claimInput{r.Handle})
 }
 
 func (p *Program) preview(ctx context.Context, id Identity, r contract.PreviewRequest) contract.Response {
-	return p.workspace(ctx, id, r.Version, contract.OpPreview, previewInput{r.Handle}, readLimit)
+	return p.workspace(ctx, id, r.Version, contract.OpPreview, previewInput{r.Handle})
 }
 
 func (p *Program) hold(ctx context.Context, id Identity, r contract.HoldRequest) contract.Response {
-	return p.workspace(ctx, id, r.Version, contract.OpHold, holdInput{r.Handle, r.Head}, writeLimit)
+	return p.workspace(ctx, id, r.Version, contract.OpHold, holdInput{r.Handle, r.Head})
 }
 
 func (p *Program) releaseHold(ctx context.Context, id Identity, r contract.ReleaseRequest) contract.Response {
-	return p.workspace(ctx, id, r.Version, contract.OpReleaseHold, releaseHoldInput{holdInput{r.Handle, r.Head}, r.Hold}, writeLimit)
+	return p.workspace(ctx, id, r.Version, contract.OpReleaseHold, releaseHoldInput{holdInput{r.Handle, r.Head}, r.Hold})
 }
 
 func (p *Program) refresh(ctx context.Context, id Identity, r contract.RefreshRequest) contract.Response {
-	return p.workspace(ctx, id, r.Version, contract.OpRefresh, refreshInput{r.Handle}, writeLimit)
+	return p.workspace(ctx, id, r.Version, contract.OpRefresh, refreshInput{r.Handle})
 }
 
 func (p *Program) resolve(ctx context.Context, id Identity, r contract.ResolveRequest) contract.Response {
-	return p.workspace(ctx, id, r.Version, contract.OpResolve, resolveInput{refreshInput{r.Handle}, r.Step}, writeLimit)
+	return p.workspace(ctx, id, r.Version, contract.OpResolve, resolveInput{refreshInput{r.Handle}, r.Step})
 }
 
 func (p *Program) retire(ctx context.Context, id Identity, r contract.RetireRequest) contract.Response {
-	return p.workspace(ctx, id, r.Version, contract.OpRetire, retireInput{refreshInput{r.Handle}, r.Discard}, writeLimit)
+	return p.workspace(ctx, id, r.Version, contract.OpRetire, retireInput{refreshInput{r.Handle}, r.Discard})
 }
 
-func (p *Program) workspace(ctx context.Context, id Identity, version int, op contract.Operation, args any, limit time.Duration) contract.Response {
-	return p.call(ctx, programRequest{version, hex.EncodeToString(id[:]), op, args}, limit)
+func (p *Program) workspace(ctx context.Context, id Identity, version int, op contract.Operation, args any) contract.Response {
+	return p.call(ctx, programRequest{version, hex.EncodeToString(id[:]), op, args}, timeLimit(op, 0))
 }
 
 // Read is a backend for a caller without a connection. The program gets no
@@ -168,7 +168,7 @@ func (p *Program) Drain() {
 // The leases end by themselves, so a failure changes nothing.
 func (p *Program) End(ss *mcp.ServerSession) {
 	p.Drain()
-	ctx, cancel := context.WithTimeout(context.Background(), endLimit)
+	ctx, cancel := context.WithTimeout(context.Background(), timeLimit(contract.OpRelease, 0))
 	defer cancel()
 	id := p.label(ss)
 	contract.ReleaseLeases(ctx, func(ctx context.Context, r contract.ReleaseLeasesRequest) contract.Response {
@@ -220,15 +220,27 @@ type programRequest struct {
 
 func (p *Program) read(ctx context.Context, session string, r contract.Request) contract.Response {
 	pull := pullInput{Repository: r.Repository, PullRequest: r.PullRequest}
-	req, limit := programRequest{r.Version, session, r.Operation, pull}, readLimit
+	req := programRequest{r.Version, session, r.Operation, pull}
 	switch r.Operation {
 	case contract.Lanes:
 		req.Arguments = lanesInput{Repository: r.Repository}
 	case contract.WaitEvent:
 		req.Arguments = waitInput{pullInput: pull, After: r.After, TimeoutMS: r.TimeoutMS, Until: r.Until}
-		limit = time.Duration(r.TimeoutMS)*time.Millisecond + waitMargin
 	}
-	return p.call(ctx, req, limit)
+	return p.call(ctx, req, timeLimit(r.Operation, time.Duration(r.TimeoutMS)*time.Millisecond))
+}
+
+// timeLimit is the time for one request. wait is the timeout of a wait_event.
+func timeLimit(op contract.Operation, wait time.Duration) time.Duration {
+	switch {
+	case op == contract.WaitEvent:
+		return wait + waitMargin
+	case op == contract.OpRelease:
+		return endLimit
+	case slices.Contains(stoppable, op):
+		return readLimit
+	}
+	return writeLimit
 }
 
 // The adapter can stop these at any time. Any other operation is a write.

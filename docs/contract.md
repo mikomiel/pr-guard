@@ -444,8 +444,10 @@ go test ./internal/adapter -run TestConformance -v -args \
 
 With these flags, the test creates nothing. To also check `prepare`, add `-base`
 with the full commit ID of the repository's current tip. The test then creates
-two workspaces. If the program returns their `path`, the test also adds a file to one
-and previews it. Otherwise, check the preview of a changed workspace yourself.
+two workspaces. It stops if `prepare` returns the same workspace twice or one that
+`lanes` already had. If the program returns their `path`, the test also adds a file to
+one, changes it and previews it each time. Otherwise, check the preview of a changed
+workspace yourself.
 
 With `-base`, the test also checks the other operations that the program supports, but
 only on its two new workspaces:
@@ -692,8 +694,9 @@ change permissions. Both results have `handle`, `head`, `repository`,
 `head` is the full ID of the published commit. The backend owns the repository,
 branch and target branch. The client cannot name a pull request. After the
 [conditions for every write](#workspace-operations), the backend
-checks that `head` is the current tip of the branch. It then looks for pull
-requests with the same repository, branch and target branch:
+checks that `head` is the current tip of the branch, and otherwise refuses with
+`stale_revision` for `head`. It then looks for pull requests with the same repository,
+branch and target branch:
 
 - **One is open:** it is the match. If the forge still shows another head for it,
   the backend refuses with `stale_revision`.
@@ -728,9 +731,11 @@ cannot name an owner.
 
 A later version can add values. Never treat an unknown one as `none`.
 
-After an uncertain `release_hold`, repeat it until the result is `ok` or `not_found`
-for `hold` before you call `hold` again. Otherwise the late release can remove the
-hold that `hold` confirmed, and the pull request can be merged.
+After an uncertain `release_hold`, repeat it until the result is `ok`, `not_found` for
+`hold`, or `pull_request_closed` before you call `hold` again. Otherwise the late
+release can remove the hold that `hold` confirmed, and the pull request can be merged.
+After `stale_revision`, read the current head and repeat with that one: the hold
+belongs to the pull request, not to the commit.
 
 A backend must never use a hold ID again, so that a late release cannot remove a
 newer hold. A backend that cannot promise this must not offer `release_hold`.

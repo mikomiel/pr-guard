@@ -154,7 +154,7 @@ const (
 	uncertainPrepare = "uncertain: the workspace may exist. Do not repeat this call. Look for the workspace with lanes, or ask the operator."
 	uncertainClaim   = "uncertain: you may hold the workspace now. Repeat this call on the same connection."
 	uncertainHold    = "uncertain: the hold may be in place. Repeat this call to get its ID."
-	uncertainRelease = "uncertain: the hold may be gone. Repeat this call until the result is ok, or not_found for hold. Do not call hold before that."
+	uncertainRelease = "uncertain: the hold may be gone. Repeat this call until the result is ok, not_found for hold, or pull_request_closed. After stale_revision, first read the current head. Do not call hold before that."
 	uncertainRefresh = "uncertain: the workspace may have changed. Call refresh to get its current state. You can repeat refresh."
 	uncertainRetire  = "uncertain: the workspace may be gone. Repeat the same call. unknown_workspace then means that it is gone."
 )
