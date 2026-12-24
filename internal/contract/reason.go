@@ -87,7 +87,7 @@ var argumentNames = map[string]bool{
 	"repository": true, "base": true, "handle": true,
 	"expected_tip": true, "snapshot": true, "paths": true,
 	"head": true, "hold": true, "discard": true, "step": true, "keep": true,
-	"title": true, "body": true, "inputs": true,
+	"title": true, "body": true, "inputs": true, "reason": true,
 }
 
 // problem explains a rejected request. It never holds text from the caller:

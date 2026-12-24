@@ -25,9 +25,12 @@ func TestHoldArguments(t *testing.T) {
 		bad  []badValue
 	}{
 		{func(raw []byte) Response { return Hold(t.Context(), nil, 1, raw) },
-			map[string]any{"handle": "work-1", "head": id}, []badValue{{"hold", 3, UnknownField}}},
+			map[string]any{"handle": "work-1", "head": id}, []badValue{{"hold", 3, UnknownField},
+				{"reason", "", InvalidValue}, {"reason", json.RawMessage("null"), InvalidValue}, {"reason", 3, InvalidValue},
+				{"reason", "two\nlines", InvalidValue}, {"reason", " Wait.", InvalidValue}, {"reason", strings.Repeat("é", 501), InvalidValue},
+				{"reason", strings.Repeat("é", 500), BackendUnavailable}}},
 		{func(raw []byte) Response { return ReleaseHold(t.Context(), nil, 1, raw) },
-			map[string]any{"handle": "work-1", "head": id, "hold": 3}, []badValue{{"hold", nil, MissingField}, {"hold", "3", InvalidValue},
+			map[string]any{"handle": "work-1", "head": id, "hold": 3}, []badValue{{"reason", "Wait.", UnknownField}, {"hold", nil, MissingField}, {"hold", "3", InvalidValue},
 				{"hold", 1.5, InvalidValue}, {"hold", 0, InvalidValue}, {"hold", 9007199254740992, InvalidValue}, {"hold", 9007199254740991, BackendUnavailable}}},
 	} {
 		for _, tc := range append(op.bad, target...) {

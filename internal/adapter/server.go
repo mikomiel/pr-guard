@@ -87,8 +87,8 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 		addWorkspaceTool[contract.PublishRequest, contract.Publication](s, tools, label, contract.OpPublish,
 			"Commit the change of a workspace, push it, never forced, and open a pull request if there is none. Call preview first and send its values. You can repeat a call only while nothing in the workspace changes.",
 			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true}, contract.Publish, p.publish)
-		addWorkspaceTool[holdInput, contract.PlacedHold](s, tools, label, contract.OpHold,
-			"Keep the open pull request of a workspace out of the merge queue. You can repeat it: if you already have a hold, it places nothing and returns the ID of that one, or the lowest ID of several.",
+		addWorkspaceTool[placeHoldInput, contract.PlacedHold](s, tools, label, contract.OpHold,
+			"Keep the open pull request of a workspace out of the merge queue. Say why in reason. You can repeat it: if you already have a hold, it places nothing, ignores a new reason and returns the ID of that one, or the lowest ID of several.",
 			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true}, contract.Hold, p.hold)
 		addWorkspaceTool[releaseHoldInput, contract.ReleasedHold](s, tools, label, contract.OpReleaseHold,
 			"Remove one hold of yours. The pull request can then be merged, which cannot be undone. Does not approve or merge anything itself.",
@@ -97,10 +97,10 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 			"Bring the current tip of the target branch into a workspace. If the workspace has a remote branch, also push the result, never forced. If the state is resolving, edit the files in paths and call resolve. You can repeat it. If it refuses with local_changes, publish the changes first. If publish refuses too, save them as a patch outside the workspace, restore the files, refresh, then apply the patch.",
 			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true}, contract.Refresh, p.refresh)
 		addWorkspaceTool[resolveInput, contract.Refreshed](s, tools, label, contract.OpResolve,
-			"End the merge that refresh left in a workspace. complete commits your edits and pushes them if there is a remote branch. For a file in conflict without conflict markers, edit it or name it in keep. abort gives up your edits in the files of the merge.",
+			"End the merge that refresh left in a workspace. complete commits your edits and pushes them if there is a remote branch. For a file in conflict without conflict markers, edit it or name it in keep. If the backend cannot publish the name of a file, such as f~HEAD, it refuses the file also in keep: save its content, then delete it. abort gives up your edits in the files of the merge.",
 			&mcp.ToolAnnotations{DestructiveHint: new(true)}, contract.Resolve, p.resolve)
 		addWorkspaceTool[retireInput, contract.Retired](s, tools, label, contract.OpRetire,
-			"Remove a workspace that is no longer needed. Without discard, no work is lost. With discard, unfinished work can be deleted for good. Never closes a pull request. Never deletes a remote branch that has commits which are not in the target branch.",
+			"Remove a workspace that is no longer needed. Without discard, no work is lost. With discard, unfinished work can be deleted for good. A commit of an unfinished publication that you could not see is kept, and named in kept, only if the backend knows it and it still exists. Never closes a pull request. Never deletes a remote branch that has commits which are not in the target branch.",
 			&mcp.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true}, contract.Retire, p.retire)
 	}
 	s.AddReceivingMiddleware(inputErrors(tools))

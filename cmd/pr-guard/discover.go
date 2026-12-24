@@ -27,6 +27,8 @@ mcp, read, doctor and tools accept --backend PATH once after the command. PATH i
 the absolute path of the program that answers the requests. Write two arguments,
 not --backend=PATH.
 
+With --backend, mcp also offers workspace tools. Most of them change things.
+
 Example:
   printf '%s\n' '{"pull_request":1}' | pr-guard read status
 

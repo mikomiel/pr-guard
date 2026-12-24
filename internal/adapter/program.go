@@ -88,6 +88,11 @@ type holdInput struct {
 	Head   string `json:"head" jsonschema:"Full ID of the published commit, the head of the pull request in lanes."`
 }
 
+type placeHoldInput struct {
+	holdInput
+	Reason string `json:"reason,omitempty" jsonschema:"Why you hold the pull request: one line for the people who read it. The backend can publish it, so put no secrets or private names in it."`
+}
+
 type releaseHoldInput struct {
 	holdInput
 	Hold int64 `json:"hold" jsonschema:"ID of your hold, from hold."`
@@ -100,7 +105,7 @@ type refreshInput struct {
 type resolveInput struct {
 	refreshInput
 	Step string   `json:"step" jsonschema:"complete or abort."`
-	Keep []string `json:"keep,omitempty" jsonschema:"Only with complete: files in conflict without conflict markers that you have looked at and want as they are now, or absent as they are now."`
+	Keep []string `json:"keep,omitempty" jsonschema:"Only with complete: files in conflict without conflict markers that you have looked at and want as they are now, or absent as they are now. A file whose name the backend cannot publish is refused also here: save its content, then delete it."`
 }
 
 type retireInput struct {
@@ -125,7 +130,7 @@ func (p *Program) publish(ctx context.Context, id Identity, r contract.PublishRe
 }
 
 func (p *Program) hold(ctx context.Context, id Identity, r contract.HoldRequest) contract.Response {
-	return p.workspace(ctx, id, r.Version, contract.OpHold, holdInput{r.Handle, r.Head})
+	return p.workspace(ctx, id, r.Version, contract.OpHold, placeHoldInput{holdInput{r.Handle, r.Head}, r.Reason})
 }
 
 func (p *Program) releaseHold(ctx context.Context, id Identity, r contract.ReleaseRequest) contract.Response {

@@ -213,7 +213,9 @@ func claim(r request, args arguments) reply {
 }
 
 // publish has no records and does not use the body. A real program records the
-// request before it commits, so that a repeat finishes the first publication.
+// request before it commits, so that a repeat finishes the first publication. It
+// also records the commit before the push, or proves it afterwards from the
+// record, including the content.
 func publish(r request, args arguments) reply {
 	if refusal, ok := checkHolder(r, args.Handle); !ok {
 		return refusal
@@ -260,7 +262,11 @@ func publish(r request, args arguments) reply {
 }
 
 // hold answers for both operations. A real program looks at the forge first, so
-// that a repeated request does not place a second hold.
+// that a repeated request does not place a second hold. This one does not use the
+// reason of hold. A real program can publish it on the pull request, or require
+// it for a new hold with requirements_not_met. It has no records of releases, so
+// a second release_hold of the same hold is ok again, where a real program
+// refuses with not_found for hold.
 func hold(r request, args arguments) reply {
 	if refusal, ok := checkHolder(r, args.Handle); !ok {
 		return refusal

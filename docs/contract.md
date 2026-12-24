@@ -436,6 +436,10 @@ Start from the [example program](../examples/backend/main.go), which answers fro
 fixed data. Go closes files in child processes: if a child must keep a lock, pass
 the locked file in `cmd.ExtraFiles`.
 
+The example cannot pass the test below with `-base`, because its `prepare` always
+returns the same workspace. Without `-base`, it passes with `-repository=sample` and
+`-pull-request=7`.
+
 To check your program, run this in a source checkout of the same version as your
 adapter. Name a repository and a pull request that the program can read. Choose
 one that gets no push during the test, because a push can make a cursor invalid:
@@ -766,7 +770,7 @@ A hold keeps a pull request out of the merge queue. [Hold and release](../intern
 version 1 place and remove one:
 
 ```json
-{"handle":"work-1","head":"0123456789abcdef0123456789abcdef01234567"}
+{"handle":"work-1","head":"0123456789abcdef0123456789abcdef01234567","reason":"Wait for the release."}
 {"handle":"work-1","head":"0123456789abcdef0123456789abcdef01234567","hold":3}
 ```
 
@@ -774,6 +778,15 @@ The first line is for `hold`, the second for `release_hold`. The backend checks 
 conditions below. Both are requests: they never approve or merge anything and never
 change permissions. Both results have `handle`, `head`, `repository`,
 `pull_request` and `hold`, the ID of the hold.
+
+`reason` is optional and only for `hold`. It says why the pull request is held, for the
+people who read it. It is one line of 1 to 500 characters without control characters and
+without white space at the ends, like the `title` of a [publication](#publication). The
+backend can publish it on the pull request, so do not put secrets or private names in it.
+A backend can require it for a new hold: it then refuses with `requirements_not_met` and
+names `reason` in [`problems`](#problems). A backend that does not know `reason` ignores
+it, as it ignores every unknown field, and answers as without it. `ok` therefore confirms
+the hold, not that somebody can read the reason.
 
 `head` is the full ID of the published commit. The backend owns the repository,
 branch and target branch. The client cannot name a pull request. After the
@@ -801,8 +814,9 @@ workspace. The backend stores the owner so that it survives a restart. The clien
 cannot name an owner.
 
 - **`hold`:** there is one hold for each owner and pull request. If the caller
-  already has one, the backend places nothing and answers `ok` with its ID, also
-  after new commits. If the caller has several, it returns the lowest ID.
+  already has one, the backend places nothing, ignores a new `reason` and answers `ok`
+  with its ID, also after new commits. If the caller has several, it returns the lowest
+  ID.
 - **`release_hold`:** the backend removes only the named hold, and only if the
   caller owns it. It checks the owner itself, because a forge can let anyone
   release a hold. `remaining` tells which holds are left on the pull request:
