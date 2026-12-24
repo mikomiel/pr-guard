@@ -51,6 +51,7 @@ target does not exist, the answer is `not_found`, also with the argument in `fie
 | `pull_request` | 1 to 9007199254740991 | Only 1. Others are `not_found`. |
 | `after` | 0 to 9007199254740991 | 0 or 1. Others are `unknown_cursor`. |
 | `timeout_ms` | 1 to 7200000 (2 hours) | 1 to 30000 |
+| `hold` | 1 to 9007199254740991 | Only a [backend program](#backend-programs) has [holds](#holds). |
 
 9007199254740991 is 2^53 - 1, the largest integer that every JSON client can
 represent exactly. Every number in a result has the same limit.
@@ -719,7 +720,9 @@ request to show that each publication has one effect.
 
 ### Forge writes
 
-These rules apply to every operation that makes one write to the forge:
+The rules in this section do not apply to `publish`, which records its steps and has
+[its own](#an-unfinished-publication). They apply to every operation that makes one
+write to the forge, such as `hold` and `release_hold`:
 
 - The backend sets a time limit for its request to the forge. It answers
   `uncertain` only after that request has ended or the backend has given it up.
