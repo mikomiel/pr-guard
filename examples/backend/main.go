@@ -34,6 +34,7 @@ type arguments struct {
 	PullRequest int64  `json:"pull_request"`
 	After       int64  `json:"after"`
 	TimeoutMS   int64  `json:"timeout_ms"`
+	Until       string `json:"until"`
 	Base        string `json:"base"`
 	Handle      string `json:"handle"`
 }
@@ -114,7 +115,13 @@ func answer(r request) reply {
 	if r.Operation == "wait_event" {
 		switch {
 		case args.After > lastCursor:
-			return reply{Outcome: "refused"} // Not a cursor of this head.
+			return reply{Outcome: "refused", Reason: "unknown_cursor", Field: "after", Problems: []object{
+				{"field": "after", "message": "This cursor is not from the current head. Start again with 0."},
+			}}
+		case args.Until == "settled": // The next step is known and is not wait.
+			data["event"], data["cursor"] = "settled", args.After
+		case args.Until != "":
+			return reply{Outcome: "invalid_request", Reason: "invalid_value", Field: "until"}
 		case args.After < lastCursor:
 			data["event"], data["cursor"], data["run"], data["attempt"] = "ci_completed", lastCursor, 1, 2
 		default:

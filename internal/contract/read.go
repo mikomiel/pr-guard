@@ -38,8 +38,13 @@ const (
 	NextAskMaintainer = "ask_maintainer"
 
 	EventCompleted = "ci_completed"
+	// EventSettled ends a wait with UntilSettled. The pull request is not open, or
+	// its next step is known and is not NextWait.
+	EventSettled = "settled"
 	// EventTimeout reports that the full wait passed without a later event.
 	EventTimeout = "timeout"
+
+	UntilSettled = "settled"
 
 	HolderSelf  = "self"
 	HolderOther = "other"
@@ -132,17 +137,17 @@ type CheckList struct {
 }
 
 // Event has a cursor above the requested one and the run and attempt that it is
-// about. Its head is the commit of that run. A timeout has the requested cursor,
-// no run or attempt, and the head at the end of the wait.
+// about. Its head is the commit of that run. A timeout and a settled event have the
+// requested cursor, no run or attempt, and the head at the end of the wait.
 //
 // A cursor belongs to one repository, pull request and commit. Cursors are
 // ordered, but the size of a step means nothing.
 type Event struct {
 	Revision
-	RunID   int64  `json:"run,omitempty" jsonschema:"Absent for a timeout."`
-	Attempt int64  `json:"attempt,omitempty" jsonschema:"Absent for a timeout."`
+	RunID   int64  `json:"run,omitempty" jsonschema:"Only for ci_completed."`
+	Attempt int64  `json:"attempt,omitempty" jsonschema:"Only for ci_completed."`
 	Cursor  int64  `json:"cursor"`
-	Event   string `json:"event" jsonschema:"ci_completed: one run attempt ended, with any conclusion. Other checks can still be pending. Read ci_status for results. timeout: no later event. A later version can add values."`
+	Event   string `json:"event" jsonschema:"ci_completed: one run attempt ended, with any conclusion. Other checks can still be pending. Read ci_status for results. settled: only for a wait until settled, read workflow_status. timeout: nothing happened in time. A later version can add values."`
 }
 
 func (CheckSummary) Operation() Operation   { return Status }
@@ -213,7 +218,7 @@ func (r Request) matches(data Payload) bool {
 			return !c.valid()
 		}) && excerpts <= maxExcerpts
 	case Event:
-		rev, valid = d.Revision, d.follows(r.After)
+		rev, valid = d.Revision, d.follows(r.After, r.Until)
 	default:
 		return false
 	}
@@ -233,12 +238,12 @@ func (c Check) valid() bool {
 		(c.Excerpt == "" || (c.Conclusion == ConclusionFailure || c.Conclusion == ConclusionCanceled) && isText(c.Excerpt, maxExcerpt))
 }
 
-func (e Event) follows(after int64) bool {
+func (e Event) follows(after int64, until string) bool {
 	switch e.Event {
 	case EventCompleted:
-		return e.Cursor > after && e.Cursor <= maxInteger && isRun(e.RunID, e.Attempt)
-	case EventTimeout:
-		return e.Cursor == after && e.RunID == 0 && e.Attempt == 0
+		return until == "" && e.Cursor > after && e.Cursor <= maxInteger && isRun(e.RunID, e.Attempt)
+	case EventSettled, EventTimeout:
+		return (e.Event == EventTimeout || until == UntilSettled) && e.Cursor == after && e.RunID == 0 && e.Attempt == 0
 	default:
 		return false
 	}

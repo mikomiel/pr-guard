@@ -56,12 +56,16 @@ func TestConformance(t *testing.T) {
 		{"ci_status", "ci_status", pr + "}"},
 		// A program can limit timeout_ms, but must accept the minimum.
 		{"wait_event", "wait_event", pr + `,"after":0,"timeout_ms":1}`},
+		{"wait_event until settled", "wait_event", pr + `,"after":0,"timeout_ms":1,"until":"settled"}`},
 		{"lanes of one repository", "lanes", fmt.Sprintf(`{"repository":%q}`, repo)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := askRead(t, path, tc.op, tc.args)
 			if res.Reason == contract.BackendUnavailable && !supported[tc.op] {
 				t.Skip("the program does not support this read")
+			}
+			if res.Reason == contract.InvalidValue && res.Field == "until" {
+				t.Skip("the program does not support until")
 			}
 			if res.Outcome != contract.OK {
 				t.Fatalf("got %+v, want ok", res)
@@ -80,9 +84,14 @@ func TestConformance(t *testing.T) {
 				}
 				// A program can also limit the size of a cursor.
 				res := askRead(t, path, tc.op, pr+`,"after":9007199254740991,"timeout_ms":1}`)
-				if res != (contract.Response{Version: 1, Outcome: contract.Refused}) &&
+				res.Problems = nil // Allowed with every refusal.
+				unknown := contract.Response{Version: 1, Outcome: contract.Refused, Reason: contract.UnknownCursor, Field: "after"}
+				if *backendPath == "" && res != unknown {
+					t.Errorf("the example: got %+v, want %+v", res, unknown)
+				}
+				if res != unknown && res != (contract.Response{Version: 1, Outcome: contract.Refused}) &&
 					res != (contract.Response{Version: 1, Outcome: contract.Invalid, Reason: contract.InvalidValue, Field: "after"}) {
-					t.Errorf("wait after a cursor that does not fit the head: got %+v, want refused without a reason, or invalid_value for after", res)
+					t.Errorf("wait after a cursor that does not fit the head: got %+v, want refused with unknown_cursor for after or without a reason, or invalid_value for after", res)
 				}
 			}
 			if args := strings.Replace(tc.args, fmt.Sprintf(`"repository":%q,`, repo), "", 1); single && args != tc.args {
@@ -290,7 +299,7 @@ func TestConformanceWritesOnlyToNewWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const tip = "1111111111111111111111111111111111111111"
+	const tip = "76543210fedcba9876543210fedcba9876543210" // Also the base of the example.
 	for name, tc := range map[string]struct{ fault, says, file string }{
 		"correct":               {"", "created the workspace w2", "changed"},
 		"no lanes":              {"lanes=no", "not checked, because this needs lanes", ""},
@@ -301,6 +310,7 @@ func TestConformanceWritesOnlyToNewWorkspace(t *testing.T) {
 		"link to an old lane":   {`new="$d/link"`, "the workspaces mine and w2 have the same path", ""},
 		"path used twice":       {`new="$d/first"`, "the workspaces w1 and w2 have the same path", ""},
 		"old handle":            {`handle=mine new="$d/mine"`, "prepare returned w1, then mine", ""},
+		"old handle, no flags":  {`handle=mine new="$d/mine"`, "prepare returned w1, then mine", ""},
 		"repeated handle":       {`handle=w1 new="$d/first"`, "prepare returned w1, then w1", ""},
 		"existing file":         {`f="$d/new/pr-guard-conformance"; [ -e "$f" ] || echo theirs >"$f"`, "file exists", "theirs\n"},
 	} {
@@ -326,8 +336,16 @@ case $request in
 	[ $lanes = no ] || reply ok '"data":{"synthetic":false,"repositories":["sample"],"lanes":['"$list"']}' ;;
 esac
 reply refused '"reason":"backend_unavailable"'`)
-			out, _ := exec.Command(exe, "-test.run=^TestConformance$/^workspace$", "-test.v",
-				"-backend="+p.path, "-repository=sample", "-pull-request=7", "-base="+tip).CombinedOutput()
+			flags := []string{"-backend=" + p.path, "-repository=sample", "-pull-request=7", "-base=" + tip}
+			if name == "old handle, no flags" {
+				// Without flags, the test builds the example. This go command gives it the program instead.
+				if err := os.WriteFile(filepath.Join(dir, "go"), []byte("#!/bin/sh\ncp '"+p.path+"' \"$3\"\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+				flags = nil
+			}
+			out, _ := exec.Command(exe, append([]string{"-test.run=^TestConformance$/^workspace$", "-test.v"}, flags...)...).CombinedOutput()
 			if !strings.Contains(string(out), tc.says) {
 				t.Errorf("want %q in the output:\n%s", tc.says, out)
 			}
@@ -389,7 +407,7 @@ var formats = map[string]string{
 	"text":       `^[^\x00-\x08\x0b-\x1f\x7f-\x9f]+$`,
 	"excerpt":    `^[^\x00-\x08\x0b-\x1f\x7f-\x9f]+$`,
 	"conclusion": `^(pending|success|failure|canceled|skipped)$`,
-	"event":      `^(ci_completed|timeout)$`,
+	"event":      `^(ci_completed|settled|timeout)$`,
 	"holder":     `^(self|other|none)$`,
 	"head":       `^([0-9a-f]{40}|[0-9a-f]{64})$`,
 	"base":       `^([0-9a-f]{40}|[0-9a-f]{64})$`,
@@ -439,19 +457,11 @@ func wrongValue(path string, value any) string {
 // ask runs the program like the adapter, but shows what went wrong.
 func ask(t *testing.T, path string, version int, session, op, args string) []byte {
 	t.Helper()
-	limit := readLimit
-	switch contract.Operation(op) {
-	case contract.OpPrepare:
-		limit = writeLimit
-	case contract.OpRelease:
-		limit = endLimit
-	case contract.WaitEvent:
-		var wait waitInput
-		if err := json.Unmarshal([]byte(args), &wait); err != nil {
-			t.Fatal(err)
-		}
-		limit = time.Duration(wait.TimeoutMS)*time.Millisecond + waitMargin
+	var wait waitInput // Other operations have no timeout.
+	if err := json.Unmarshal([]byte(args), &wait); err != nil {
+		t.Fatal(err)
 	}
+	limit := timeLimit(contract.Operation(op), time.Duration(wait.TimeoutMS)*time.Millisecond)
 	if session != "" {
 		session = fmt.Sprintf(`"session":%q,`, session)
 	}

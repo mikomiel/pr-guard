@@ -17,7 +17,7 @@ report observations, not permission to publish or merge.
 | `publish_requirements` | `{"pull_request":1}` | `required_checks`: `[{"name":"test"}]` |
 | `workflow_status` | `{"pull_request":1}` | `state` (`open`) and `draft` (`false`). A backend can add [`next_step`](#next-step) and [`findings`](#findings-and-excerpts). |
 | `ci_status` | `{"pull_request":1}` | `checks`: one entry with `name` (`test`), `run` and `attempt` (both 1) and `conclusion` (`success`). A backend can add an [`excerpt`](#findings-and-excerpts) to a failed or canceled check. |
-| `wait_event` | `{"pull_request":1,"after":0,"timeout_ms":100}` | `cursor` and `event`. Except for a timeout, also `run` and `attempt`. |
+| `wait_event` | `{"pull_request":1,"after":0,"timeout_ms":100}` | `cursor` and `event`. For `ci_completed`, also `run` and `attempt`. Accepts an optional [`until`](#waiting-until-settled). |
 
 Every operation also accepts an optional [`repository`](#repositories). Missing
 required fields, mistyped fields and extra fields are invalid. Do not send
@@ -50,8 +50,8 @@ the argument in `field`.
 | Argument | Contract | Built-in example |
 | --- | --- | --- |
 | `pull_request` | 1 to 9007199254740991 | Only 1. Others are `not_found`. |
-| `after` | 0 to 9007199254740991 | 0 or 1 |
-| `timeout_ms` | 1 to 600000 (10 minutes) | 1 to 30000 |
+| `after` | 0 to 9007199254740991 | 0 or 1. Others are `unknown_cursor`. |
+| `timeout_ms` | 1 to 7200000 (2 hours) | 1 to 30000 |
 
 9007199254740991 is 2^53 - 1, the largest integer that every JSON client can
 represent exactly. Every number in a result has the same limit.
@@ -67,7 +67,8 @@ add fields. Five fields have a set of values that can also grow:
 | `next_step` | See [Next step](#next-step). |
 | `conclusion` | `pending`, `success`, `failure`, `canceled`, `skipped`. Only `success` means passed. |
 | `event` | `ci_completed`: one run attempt ended, with any conclusion. Other checks can still be pending. Read `ci_status` for results. |
-| | `timeout`: no later event. |
+| | `settled`: the pull request [needs somebody](#waiting-until-settled) or is not open. Only for a wait with `until`. |
+| | `timeout`: nothing happened in time. |
 | `holder` | `self`: your connection [holds](#holder-and-lease) the workspace. |
 | | `other`: another connection has a current lease. |
 | | `none`: neither. |
@@ -102,8 +103,8 @@ A backend must also follow these rules:
   unclear one to `success`.
 - `head` is a full lowercase commit ID (40 or 64 hex digits). A name is not empty,
   is valid text and does not contain the replacement character U+FFFD.
-- `run` and `attempt` start at 1 and come together. A 0 counts as missing. An
-  event other than `timeout` needs both.
+- `run` and `attempt` start at 1 and come together. A 0 counts as missing. Only
+  `ci_completed` has them, and it needs both.
 
 The adapter checks the format, the allowed values and that the result matches the
 request. If one of these checks fails, the outcome is `uncertain`, never `ok`. It
@@ -167,8 +168,9 @@ as far as it can recognize them.
 then pass the `cursor` of the last result. Reads do not consume events.
 
 - A cursor belongs to one repository, pull request and commit. The head can
-  change while you wait, and the backend then refuses the old cursor. Read the
-  current state, for example with `status`, and start again with `after: 0`.
+  change while you wait, and the backend then refuses the old cursor with
+  `unknown_cursor` for `after`, or without a reason. Read the current state, for
+  example with `status`, and start again with `after: 0`, which fits every head.
 - Cursors are ordered, but can have gaps. Do not calculate the next one.
 - An event has a higher cursor than `after`, and the `run` and `attempt` that
   it is about. Its `head` is the commit of that run.
@@ -180,7 +182,26 @@ If your client has a shorter timeout of its own, use a smaller `timeout_ms`.
 After a lost reply, repeat the wait with the same cursor.
 
 The built-in example has one event, `ci_completed`, with cursor, run and attempt 1.
-A wait with `after: 1` always ends in a timeout.
+A wait with `after: 1` or with `until` always ends in a timeout.
+
+### Waiting until settled
+
+With `"until":"settled"`, `wait_event` skips single runs and waits until the pull
+request needs somebody. The event is `settled` as soon as one of these is true, also
+if it was already true at the start:
+
+- The pull request is not open.
+- Its [`next_step`](#next-step) is known and is not `wait`. An absent `next_step`
+  never counts as settled.
+
+Then read `workflow_status`. Use `after: 0`: the wait then continues when the head
+changes. `settled` has the same form as a timeout, with the cursor from `after` and no
+`run` or `attempt`. If the pull request does not settle within `timeout_ms`, the
+event is `timeout`.
+
+A backend that does not support `until` answers `invalid_request` with
+`invalid_value` for `until`. If it ignores the argument and returns `ci_completed`,
+the outcome is `uncertain`.
 
 ## Outcomes
 
@@ -232,7 +253,8 @@ For `refused`:
 | --- | --- | --- | --- |
 | `backend_unavailable` | No compatible backend is available. | | Try again later or report the problem. |
 | `not_found` | The target does not exist, or the caller may not know that it does. | yes | Check the argument. Do not conclude that the target does not exist. |
-| `stale_revision` | A commit ID or snapshot in the request is no longer current, or the forge does not show it yet. Reads do not use it. | yes | Read the current state and decide again. Do not only replace the value. |
+| `stale_revision` | A commit ID or snapshot in the request is no longer current, or the forge does not show it yet. | yes | Read the current state and decide again. Do not only replace the value. |
+| `unknown_cursor` | The wait cannot start from this cursor. It can belong to another commit. | yes | Read the current state and start again with `after: 0`. |
 | `requirements_not_met` | The content or the state of the workspace does not meet a rule of the backend. | | Correct what [`problems`](#problems) says, then look at the current state. |
 | `ambiguous_match` | More than one open pull request matches the workspace. | yes | Ask a maintainer. Do not repeat the request. |
 | `pull_request_closed` | The pull request for this commit is closed or merged. | yes | Do not repeat the request. Read `lanes` and `workflow_status` to see which. |
@@ -350,7 +372,8 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
 - Leave out `reason`, `field`, `problems` and `data` if they have no value, and add
   no other names.
 - If `after` does not fit the current head, also when the head changes during
-  the wait, `wait_event` answers `refused` without a reason and never a timeout.
+  the wait, `wait_event` answers `refused` with `unknown_cursor` for `after` and
+  never a timeout. A refusal without a reason stays valid.
   The request does not name the head. Make cursors from which the program can
   tell the head that they belong to, for example from its own records.
 
@@ -363,10 +386,10 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
 
 | Limit | Value |
 | --- | --- |
-| Run time of a read or `preview` | 60 seconds |
-| Run time of `prepare` | 5 minutes |
+| Run time of a read or `preview` | 5 minutes |
+| Run time of `prepare` | 10 minutes |
 | Run time of `release` | 5 seconds |
-| Run time of `wait_event` | `timeout_ms` plus 10 seconds |
+| Run time of `wait_event` | `timeout_ms` plus 60 seconds |
 | Request and reply | 1 MiB each |
 | Programs at the same time | 16 for each adapter, at most 8 of them `wait_event` |
 
@@ -393,7 +416,7 @@ Otherwise the adapter can wait to write a reply and does not end before a signal
 ### A program that writes
 
 `prepare` is a write. Only its time limit stops it, not a cancellation, a
-disconnect or the first signal. The adapter can therefore run up to 5 minutes
+disconnect or the first signal. The adapter can therefore run up to 10 minutes
 longer than its client. A client can also kill it earlier. The write then
 continues without a time limit from the adapter, so the program needs its own.
 

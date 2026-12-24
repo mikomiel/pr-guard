@@ -29,6 +29,8 @@ type outsideLimit string
 
 func (field outsideLimit) Error() string { return string(field) + " is outside the example's limits" }
 
+var errUnknownCursor = errors.New("the example has no such cursor")
+
 type lanesInput struct {
 	Repository string `json:"repository,omitempty" jsonschema:"Repository alias. Omit it to include every visible repository."`
 }
@@ -91,8 +93,9 @@ func ci(ctx context.Context, in pullInput) (contract.CheckList, error) {
 
 type waitInput struct {
 	pullInput
-	After     int64 `json:"after" jsonschema:"Last cursor received for this repository, pull request and head, or 0 to start. Start from 0 again when head changes. A wait refused without a reason can mean that the cursor no longer fits: read status and start from 0."`
-	TimeoutMS int   `json:"timeout_ms" jsonschema:"Maximum wait in milliseconds (1 to 600000). A backend can allow less."`
+	After     int64  `json:"after" jsonschema:"Last cursor received for this repository, pull request and head, or 0 to start. Start from 0 again when head changes. A wait refused with unknown_cursor, or without a reason, can mean that the cursor no longer fits: read status and start from 0."`
+	TimeoutMS int    `json:"timeout_ms" jsonschema:"Maximum wait in milliseconds (1 to 7200000). A backend can allow less."`
+	Until     string `json:"until,omitempty" jsonschema:"Omit it to wait for the next CI completion. settled: wait until the pull request needs its author or a maintainer, or is no longer open. Use after 0 then, which fits every head."`
 }
 
 func waitEvent(ctx context.Context, in waitInput) (contract.Event, error) {
@@ -101,21 +104,22 @@ func waitEvent(ctx context.Context, in waitInput) (contract.Event, error) {
 		return contract.Event{}, err
 	}
 	if in.After < 0 || in.After > 1 {
-		return contract.Event{}, outsideLimit("after")
+		return contract.Event{}, errUnknownCursor
 	}
 	if in.TimeoutMS < 1 || in.TimeoutMS > 30000 {
 		return contract.Event{}, outsideLimit("timeout_ms")
 	}
-	if in.After == 0 {
+	if in.After == 0 && in.Until == "" {
 		return contract.Event{Revision: rev, RunID: exampleRun, Attempt: 1, Cursor: 1, Event: contract.EventCompleted}, nil
 	}
-	// The fixture has no second event. Cancellation is not a timeout observation.
+	// The fixture has no second event and does not say what its pull request needs,
+	// so a wait until it is settled also ends in a timeout. Cancellation is not a timeout observation.
 	timer := time.NewTimer(time.Duration(in.TimeoutMS) * time.Millisecond)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return contract.Event{}, ctx.Err()
 	case <-timer.C:
-		return contract.Event{Revision: rev, Cursor: 1, Event: contract.EventTimeout}, ctx.Err()
+		return contract.Event{Revision: rev, Cursor: in.After, Event: contract.EventTimeout}, ctx.Err()
 	}
 }

@@ -128,6 +128,7 @@ func TestStdio(t *testing.T) {
 		testCall("wait_event", args, "")
 	}
 	testCall("wait_event", `{"pull_request":1,"after":1,"timeout_ms":5}`, `{"synthetic":true,"repository":"example","pull_request":1,"head":"`+head+`","cursor":1,"event":"timeout"}`)
+	testCall("wait_event", `{"pull_request":1,"after":0,"timeout_ms":5,"until":"settled"}`, `{"synthetic":true,"repository":"example","pull_request":1,"head":"`+head+`","cursor":0,"event":"timeout"}`)
 	// A read never consumes the event, even after a timeout.
 	testCall("wait_event", wait, cases["wait_event"].want)
 }
