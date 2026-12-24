@@ -61,7 +61,7 @@ func TestWorkspaceTools(t *testing.T) {
 			}
 		}
 	}
-	if found != 3 || len(list.Tools) != 9 {
+	if found != 3 || len(list.Tools) != 9+len(writeTools) {
 		t.Errorf("%d tools, %d for workspaces", len(list.Tools), found)
 	}
 

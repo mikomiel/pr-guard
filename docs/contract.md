@@ -52,6 +52,7 @@ the argument in `field`.
 | `pull_request` | 1 to 9007199254740991 | Only 1. Others are `not_found`. |
 | `after` | 0 to 9007199254740991 | 0 or 1. Others are `unknown_cursor`. |
 | `timeout_ms` | 1 to 7200000 (2 hours) | 1 to 30000 |
+| `hold` | 1 to 9007199254740991 | Only a [backend program](#backend-programs) has [holds](#holds). |
 
 9007199254740991 is 2^53 - 1, the largest integer that every JSON client can
 represent exactly. Every number in a result has the same limit.
@@ -343,8 +344,7 @@ The program reads one JSON object from stdin, up to the end of the stream:
 ```
 
 - `arguments` has only the validated [arguments](#read-operations) of the
-  operation. [`prepare`, `preview` and `release`](#workspace-operations) have their
-  own.
+  operation. The [workspace operations](#workspace-operations) have their own.
 - `session` labels the connection with 64 hex digits. Only a read from the
   command line has none. It identifies no user and grants nothing: the program authorizes
   every request from its own configuration.
@@ -363,8 +363,8 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
 - `version` repeats the version of the request.
 - Names are case-sensitive. A repeated name makes the reply invalid.
 - `data` has all [fields](#read-operations) of the result with the allowed
-  [values](#results). In a read, real data has `synthetic: false`. `prepare`,
-  `claim` and `preview` have no such field. The text in `data` reaches the model, so
+  [values](#results). In a read, real data has `synthetic: false`. The
+  workspace operations have no such field. The text in `data` reaches the model, so
   follow the rules for [text from a backend](#text-from-a-backend) and for
   [findings and excerpts](#findings-and-excerpts). Never put errors or logs of the
   program itself there, and treat names that come from a forge as untrusted.
@@ -389,7 +389,7 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
 | Limit | Value |
 | --- | --- |
 | Run time of a read or `preview` | 5 minutes |
-| Run time of `prepare` or `claim` | 10 minutes |
+| Run time of any other workspace operation, except `release` | 10 minutes |
 | Run time of `release` | 5 seconds |
 | Run time of `wait_event` | `timeout_ms` plus 60 seconds |
 | Request and reply | 1 MiB each |
@@ -417,17 +417,17 @@ Otherwise the adapter can wait to write a reply and does not end before a signal
 
 ### A program that writes
 
-`prepare` and `claim` are writes. Only the time limit stops them, not a cancellation,
-a disconnect or the first signal. The adapter can therefore run up to 10 minutes
-longer than its client. A client can also kill it earlier. The write then
-continues without a time limit from the adapter, so the program needs its own.
+Every workspace operation except `preview` is a write. Only its time limit stops it,
+not a cancellation, a disconnect or the first signal. The adapter can therefore run
+up to 10 minutes longer than its client. A client can also kill it earlier. The write
+then continues without a time limit from the adapter, so the program needs its own.
 
 The program must check the conditions of [workspace operations](#workspace-operations)
 and keep the records and locks that [Holder and lease](#holder-and-lease)
 describes. Several adapters can start it at the same time.
 
-A client that cancels or loses a write must assume that it may have happened. After a
-`claim`, the same connection can repeat the call. After a `prepare`, it must not.
+A client that cancels or loses a write must assume that it may have happened. The
+text of an `uncertain` result says what to do next. The adapter never repeats a write.
 
 ### Write and check a program
 
@@ -459,8 +459,10 @@ test stops before it writes. It never overwrites a file. If the program has no `
 or no `path`, check the preview of a changed workspace yourself.
 
 If the program supports `claim`, the test claims the second workspace from its own
-session and from another one, which the program must refuse. The test skips operations
-that the program does not support.
+session and from another one, which the program must refuse. It also asks for a hold on
+this workspace, which has no pull request, so the program must refuse that too. The test
+never places or releases a hold. Try that yourself on a pull request for tests. The test
+skips operations that the program does not support.
 
 It checks the format and the refusals, but cannot tell whether an answer is true
 or a list is complete. A failure shows what is wrong, often with the program's
@@ -470,8 +472,9 @@ exit status. Both can contain private data.
 ## Workspace operations
 
 With a [backend program](#backend-programs), the MCP server also offers the tools
-`prepare`, `claim` and `preview`. They have no command line form. The other operations
-here are only contracts so far. Test backends implement `publish`. The
+`prepare`, `claim`, `preview`, `hold` and `release_hold`. They have no command line
+form. The other operations here are only contracts so far. Test backends implement
+`publish`. The
 [ownership design](design/ownership-recovery.md) explains why the rules below
 exist. A backend must check these conditions in this order, before those of the
 operation itself:
@@ -722,7 +725,9 @@ request to show that each publication has one effect.
 
 ### Forge writes
 
-These rules apply to every operation that makes one write to the forge:
+The rules in this section do not apply to `publish`, which records its steps and has
+[its own](#an-unfinished-publication). They apply to every operation that makes one
+write to the forge, such as `hold` and `release_hold`:
 
 - The backend sets a time limit for its request to the forge. It answers
   `uncertain` only after that request has ended or the backend has given it up.
@@ -757,8 +762,9 @@ change permissions. Both results have `handle`, `head`, `repository`,
 `head` is the full ID of the published commit. The backend owns the repository,
 branch and target branch. The client cannot name a pull request. After the
 [conditions for every write](#workspace-operations), the backend
-checks that `head` is the current tip of the branch. It then looks for pull
-requests with the same repository, branch and target branch:
+checks that `head` is the current tip of the branch, and otherwise refuses with
+`stale_revision` for `head`. It then looks for pull requests with the same repository,
+branch and target branch:
 
 - **One is open:** it is the match. If the forge still shows another head for it,
   the backend refuses with `stale_revision`.
@@ -793,9 +799,11 @@ cannot name an owner.
 
 A later version can add values. Never treat an unknown one as `none`.
 
-After an uncertain `release_hold`, repeat it until the result is `ok` or `not_found`
-for `hold` before you call `hold` again. Otherwise the late release can remove the
-hold that `hold` confirmed, and the pull request can be merged.
+After an uncertain `release_hold`, repeat it until the result is `ok`, `not_found` for
+`hold`, or `pull_request_closed` before you call `hold` again. Otherwise the late
+release can remove the hold that `hold` confirmed, and the pull request can be merged.
+After `stale_revision`, read the current head and repeat with that one: the hold
+belongs to the pull request, not to the commit.
 
 A backend must never use a hold ID again, so that a late release cannot remove a
 newer hold. A backend that cannot promise this must not offer `release_hold`.

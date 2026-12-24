@@ -151,20 +151,40 @@ func TestConformance(t *testing.T) {
 			t.Errorf("got %+v, want refused with unknown_workspace", res)
 		}
 	})
-	t.Run("claim of an unknown handle", func(t *testing.T) {
-		const args = `{"handle":"pr-guard-does-not-exist"}`
-		res := askSession(t, path, testSession, "claim", args)
-		if res.Reason == contract.BackendUnavailable {
-			t.Skip("the program does not support claim")
-		}
-		supported["claim"] = true
-		if res.Outcome != contract.Refused || res.Reason != contract.UnknownWorkspace {
-			t.Errorf("got %+v, want refused with unknown_workspace", res)
-		}
-		if res := askSession(t, path, "", "claim", args); res.Outcome != contract.Refused || res.Reason != contract.BackendUnavailable {
-			t.Errorf("without a session: got %+v, want refused with backend_unavailable", res)
-		}
-	})
+	for op, args := range map[string]string{
+		"claim":        `{"handle":"pr-guard-does-not-exist"}`,
+		"hold":         `{"handle":"pr-guard-does-not-exist","head":"` + exampleHead + `"}`,
+		"release_hold": `{"handle":"pr-guard-does-not-exist","head":"` + exampleHead + `","hold":1}`,
+	} {
+		t.Run(op+" with an unknown handle", func(t *testing.T) {
+			res := askSession(t, path, testSession, op, args)
+			if res.Reason == contract.BackendUnavailable {
+				t.Skip("the program does not support " + op)
+			}
+			supported[op] = true
+			if res.Outcome != contract.Refused || res.Reason != contract.UnknownWorkspace {
+				t.Errorf("got %+v, want refused with unknown_workspace", res)
+			}
+			if res := askSession(t, path, "", op, args); res.Outcome != contract.Refused || res.Reason != contract.BackendUnavailable {
+				t.Errorf("without a session: got %+v, want refused with backend_unavailable", res)
+			}
+		})
+	}
+	if *backendPath == "" { // With another program, this could release a hold that somebody needs.
+		t.Run("holds of the example", func(t *testing.T) {
+			const target = `{"handle":"sample-1","head":"89abcdef0123456789abcdef0123456789abcdef"`
+			for _, tc := range []struct{ op, args, want string }{
+				{"hold", target + "}", "ok  "},
+				{"release_hold", target + `,"hold":5}`, "ok  "},
+				{"release_hold", target + `,"hold":6}`, "refused not_found hold"},
+			} {
+				res := askSession(t, path, testSession, tc.op, tc.args)
+				if got := fmt.Sprintf("%s %s %s", res.Outcome, res.Reason, res.Field); got != tc.want {
+					t.Errorf("%s %s: got %q, want %q", tc.op, tc.args, got, tc.want)
+				}
+			}
+		})
+	}
 	t.Run("workspace", func(t *testing.T) {
 		if base == "" {
 			t.Skip("creates a workspace, so it needs -base")
@@ -267,6 +287,14 @@ func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]
 	if supported["claim"] {
 		checkClaim(t, path, created.Workspace)
 	}
+	for op, args := range map[string]string{
+		"hold":         fmt.Sprintf(`{"handle":%q,"head":%q}`, created.Handle, base),
+		"release_hold": fmt.Sprintf(`{"handle":%q,"head":%q,"hold":1}`, created.Handle, base),
+	} {
+		if supported[op] {
+			checkUnpublished(t, path, op, args)
+		}
+	}
 	preview := func() contract.Report {
 		res := askSession(t, path, testSession, "preview", fmt.Sprintf(`{"handle":%q}`, created.Handle))
 		report, _ := res.Data.(contract.Report)
@@ -302,12 +330,28 @@ func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]
 	}
 }
 
+const otherSession = "0000000000000000000000000000000000000000000000000000000000000002"
+
+// checkUnpublished makes a request that needs a published commit, for a new
+// workspace of testSession. No program can accept it, so it changes nothing.
+func checkUnpublished(t *testing.T, path, op, args string) {
+	res := askSession(t, path, testSession, op, args)
+	if res.Outcome != contract.Refused || (res.Reason != contract.StaleRevision || res.Field != "head") && (res.Reason != contract.NotFound || res.Field != "handle") {
+		t.Errorf("%s for an unpublished workspace: got %+v, want refused with stale_revision for head or not_found for handle", op, res)
+	}
+	if *backendPath == "" {
+		return // The example has no records of its holders.
+	}
+	if res := askSession(t, path, otherSession, op, args); res.Outcome != contract.Refused || res.Reason != contract.NotHolder {
+		t.Errorf("%s by another session: got %+v, want refused with not_holder", op, res)
+	}
+}
+
 // checkClaim claims a workspace that testSession holds.
 func checkClaim(t *testing.T, path string, w contract.Workspace) {
 	args := fmt.Sprintf(`{"handle":%q}`, w.Handle)
 	if *backendPath != "" { // The example has no records of its holders.
-		other := strings.Replace(testSession, "1", "2", 1)
-		if res := askSession(t, path, other, "claim", args); res.Outcome != contract.Refused || res.Reason != contract.Held {
+		if res := askSession(t, path, otherSession, "claim", args); res.Outcome != contract.Refused || res.Reason != contract.Held {
 			t.Errorf("claim by another session: got %+v, want refused with held", res)
 		}
 	}
@@ -413,6 +457,10 @@ func askSession(t *testing.T, path, session, op, args string) (res contract.Resp
 		res = contract.Prepare(ctx, func(context.Context, contract.PrepareRequest) contract.Response { return reply }, version, []byte(args))
 	case contract.OpClaim:
 		res = contract.Claim(ctx, func(context.Context, contract.ClaimRequest) contract.Response { return reply }, version, []byte(args))
+	case contract.OpHold:
+		res = contract.Hold(ctx, func(context.Context, contract.HoldRequest) contract.Response { return reply }, version, []byte(args))
+	case contract.OpReleaseHold:
+		res = contract.ReleaseHold(ctx, func(context.Context, contract.ReleaseRequest) contract.Response { return reply }, version, []byte(args))
 	case contract.OpPreview:
 		res = contract.Preview(ctx, func(context.Context, contract.PreviewRequest) contract.Response { return reply }, version, []byte(args))
 	case contract.OpRelease:
@@ -443,6 +491,7 @@ var formats = map[string]string{
 	"conclusion": `^(pending|success|failure|canceled|skipped)$`,
 	"event":      `^(ci_completed|settled|timeout)$`,
 	"holder":     `^(self|other|none)$`,
+	"remaining":  `^(none|self|other)$`,
 	"head":       `^([0-9a-f]{40}|[0-9a-f]{64})$`,
 	"base":       `^([0-9a-f]{40}|[0-9a-f]{64})$`,
 	"repository": `^[a-z0-9][a-z0-9_-]{0,63}$`,

@@ -54,7 +54,7 @@ type ReleaseRequest struct {
 // was not seen, but can still arrive.
 type PlacedHold struct {
 	Target
-	Hold int64 `json:"hold,omitempty"`
+	Hold int64 `json:"hold,omitempty" jsonschema:"ID of your hold. release_hold needs it."`
 }
 
 // Holds that remain on a pull request, as the caller sees them. A later version
@@ -70,7 +70,7 @@ const (
 type ReleasedHold struct {
 	Target
 	Hold      int64  `json:"hold"`
-	Remaining string `json:"remaining,omitempty"`
+	Remaining string `json:"remaining,omitempty" jsonschema:"Holds that are left. none: no hold is left. self: you have another one, call hold to get its ID. other: only others have holds. A new value never means none."`
 }
 
 func (PlacedHold) Operation() Operation   { return OpHold }
