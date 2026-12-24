@@ -39,11 +39,12 @@ type arguments struct {
 }
 
 type reply struct {
-	Version int    `json:"version"`
-	Outcome string `json:"outcome"`
-	Reason  string `json:"reason,omitempty"`
-	Field   string `json:"field,omitempty"`
-	Data    object `json:"data,omitempty"`
+	Version  int      `json:"version"`
+	Outcome  string   `json:"outcome"`
+	Reason   string   `json:"reason,omitempty"`
+	Field    string   `json:"field,omitempty"`
+	Problems []object `json:"problems,omitempty"`
+	Data     object   `json:"data,omitempty"`
 }
 
 type object map[string]any
@@ -93,10 +94,11 @@ func answer(r request) reply {
 	case "publish_requirements":
 		data["required_checks"] = []object{{"name": "test"}, {"name": "lint"}}
 	case "workflow_status":
-		data["state"], data["draft"] = "open", true
+		data["state"], data["draft"], data["next_step"] = "open", true, "fix_checks"
+		data["findings"] = []object{{"blocking": true, "text": "main.go: the error is ignored."}, {"blocking": false, "text": "A shorter name would do."}}
 	case "ci_status":
 		data["checks"] = []object{
-			{"name": "test", "run": 1, "attempt": 2, "conclusion": "failure"},
+			{"name": "test", "run": 1, "attempt": 2, "conclusion": "failure", "excerpt": "--- FAIL: TestSample\n    got 1, want 2"},
 			{"name": "lint", "conclusion": "success"},
 		}
 	case "wait_event":
@@ -132,23 +134,30 @@ func prepare(session string, args arguments) reply {
 	case args.Repository != repository:
 		return reply{Outcome: "refused", Reason: "not_found", Field: "repository"}
 	case args.Base != "" && args.Base != base:
-		return reply{Outcome: "refused", Reason: "stale_revision", Field: "base"}
+		return reply{Outcome: "refused", Reason: "stale_revision", Field: "base", Problems: []object{
+			{"field": "base", "message": "A workspace can start only from the current tip. Without base, it does."},
+		}}
 	}
 	return reply{Outcome: "ok", Data: object{"repository": repository, "base": base, "handle": workspace}}
 }
 
 func preview(args arguments) reply {
-	changes := []object{}
+	changes, tip := []object{}, head
 	switch args.Handle {
 	case reviewed:
 	case workspace:
+		tip = "absent" // Its branch is not on the forge yet.
 		changes = append(changes, object{"status": " M", "path": "main.go"},
 			object{"status": "R ", "path": "docs/new.md", "from": "docs/old.md"})
 	default:
 		return reply{Outcome: "refused", Reason: "unknown_workspace"}
 	}
 	return reply{Outcome: "ok", Data: object{
-		"repository": repository, "base": base, "handle": args.Handle, "snapshot": snapshot, "changes": changes,
+		"repository": repository, "base": base, "handle": args.Handle, "tip": tip, "snapshot": snapshot, "changes": changes,
 		"requirements": []object{{"name": "test", "evidence": "missing"}},
+		"inputs": []object{
+			{"name": "risk", "description": "What can go wrong, in one sentence.", "required": true},
+			{"name": "areas", "description": "The parts of the project that change.", "required": false, "value": []string{"docs"}},
+		},
 	}}
 }
