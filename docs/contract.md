@@ -173,11 +173,11 @@ then pass the `cursor` of the last result. Reads do not consume events.
   `unknown_cursor` for `after`, or without a reason. Read the current state, for
   example with `status`, and start again with `after: 0`, which fits every head.
 - Cursors are ordered, but can have gaps. Do not calculate the next one.
-- An event has a higher cursor than `after`, and the `run` and `attempt` that
+- `ci_completed` has a higher cursor than `after`, and the `run` and `attempt` that
   it is about. Its `head` is the commit of that run.
-- If no event arrives within `timeout_ms`, `event` is `timeout`. The result then
-  has the cursor from `after`, no `run` or `attempt`, and the `head` at the end
-  of the wait. A timeout is not a failed check.
+- `timeout` and [`settled`](#waiting-until-settled) have the cursor from `after`, no
+  `run` or `attempt`, and the `head` at the end of the wait. A timeout is not a
+  failed check.
 
 If your client has a shorter timeout of its own, use a smaller `timeout_ms`.
 After a lost reply, repeat the wait with the same cursor.
@@ -441,9 +441,13 @@ adapter. Name a repository and a pull request that the program can read. Choose
 one that gets no push during the test, because a push can make a cursor invalid:
 
 ```sh
-go test ./internal/adapter -run TestConformance -v -args \
+go test ./internal/adapter -run TestConformance -timeout 10h -v -args \
   -backend=/usr/local/bin/my-backend -repository=sample -pull-request=7
 ```
+
+Do not leave out `-timeout`. Otherwise `go test` ends the test after 10 minutes, and
+your program can then keep running. The time limits above for all requests of the
+test, also with `-base`, add up to less than 10 hours.
 
 With these flags, the test creates nothing. To also check `prepare`, add `-base`
 with the full commit ID of the repository's current tip. The test then creates
