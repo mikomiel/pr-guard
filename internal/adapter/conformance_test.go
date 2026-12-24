@@ -155,9 +155,11 @@ func TestConformance(t *testing.T) {
 		"claim":        `{"handle":"pr-guard-does-not-exist"}`,
 		"hold":         `{"handle":"pr-guard-does-not-exist","head":"` + exampleHead + `"}`,
 		"release_hold": `{"handle":"pr-guard-does-not-exist","head":"` + exampleHead + `","hold":1}`,
-		"refresh":      `{"handle":"pr-guard-does-not-exist"}`,
-		"resolve":      `{"handle":"pr-guard-does-not-exist","step":"abort"}`,
-		"retire":       `{"handle":"pr-guard-does-not-exist"}`,
+		"publish": `{"handle":"pr-guard-does-not-exist","base":"` + exampleHead + `","expected_tip":"absent","snapshot":"` +
+			strings.Repeat("0", 64) + `","paths":["pr-guard-does-not-exist"]}`,
+		"refresh": `{"handle":"pr-guard-does-not-exist"}`,
+		"resolve": `{"handle":"pr-guard-does-not-exist","step":"abort"}`,
+		"retire":  `{"handle":"pr-guard-does-not-exist"}`,
 	} {
 		t.Run(op+" with an unknown handle", func(t *testing.T) {
 			res := askSession(t, path, testSession, op, args)
@@ -176,11 +178,21 @@ func TestConformance(t *testing.T) {
 	if *backendPath == "" { // With another program, this could change something that somebody needs.
 		t.Run("writes of the example", func(t *testing.T) {
 			const snapshot = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+			publish := func(handle, tip, more string) string {
+				return fmt.Sprintf(`{"handle":%q,"base":"76543210fedcba9876543210fedcba9876543210","expected_tip":%q,"snapshot":%q,"paths":[%s}`, handle, tip, snapshot, more)
+			}
+			const all = `"main.go","docs/new.md","docs/old.md"]`
 			const target = `{"handle":"sample-1","head":"89abcdef0123456789abcdef0123456789abcdef"`
 			for _, tc := range []struct{ op, args, want string }{
 				{"hold", target + "}", "ok  "},
 				{"release_hold", target + `,"hold":5}`, "ok  "},
 				{"release_hold", target + `,"hold":6}`, "refused not_found hold"},
+				{"publish", publish("sample-2", "absent", all+`,"title":"Example","inputs":{"risk":"None.","areas":["docs"]}`), "ok  "},
+				{"publish", publish("sample-2", "absent", all+`,"title":"Example"`), "refused requirements_not_met "},
+				{"publish", publish("sample-2", "absent", all+`,"inputs":{"other":"x"}`), "invalid_request invalid_value inputs"},
+				{"publish", publish("sample-2", "absent", "]"), "refused requirements_not_met "},
+				{"publish", publish("sample-1", "89abcdef0123456789abcdef0123456789abcdef", "]"), "ok  "},
+				{"publish", publish("sample-1", "absent", "]"), "refused stale_revision expected_tip"},
 				{"refresh", `{"handle":"sample-1"}`, "ok  "},
 				{"retire", `{"handle":"sample-1"}`, "refused pull_request_open "},
 				{"retire", `{"handle":"sample-2"}`, "refused local_changes "},
@@ -192,6 +204,7 @@ func TestConformance(t *testing.T) {
 				{"resolve", `{"handle":"sample-3","step":"abort"}`, "ok  "},
 				{"hold", strings.Replace(target, "sample-1", "sample-3", 1) + "}", "refused unresolved "},
 				{"retire", `{"handle":"sample-3","discard":"` + snapshot + `"}`, "refused unresolved "},
+				{"publish", publish("sample-3", "absent", "]"), "refused unresolved "},
 			} {
 				res := askSession(t, path, testSession, tc.op, tc.args)
 				if got := fmt.Sprintf("%s %s %s", res.Outcome, res.Reason, res.Field); got != tc.want {
@@ -285,6 +298,9 @@ func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]
 	}{
 		{"hold", fmt.Sprintf(`{"handle":%q,"head":%q}`, created.Handle, base), unpublished},
 		{"release_hold", fmt.Sprintf(`{"handle":%q,"head":%q,"hold":1}`, created.Handle, base), unpublished},
+		// The path does not exist either, so there is nothing that a faulty program could publish.
+		{"publish", fmt.Sprintf(`{"handle":%q,"base":%q,"expected_tip":"absent","snapshot":%q,"paths":["pr-guard-does-not-exist"]}`,
+			created.Handle, base, strings.Repeat("0", 64)), []string{"stale_revision snapshot", "stale_revision expected_tip"}},
 		{"resolve", fmt.Sprintf(`{"handle":%q,"step":"abort"}`, created.Handle), []string{"requirements_not_met "}},
 		{"retire", fmt.Sprintf(`{"handle":%q,"discard":%q}`, created.Handle, strings.Repeat("0", 64)), []string{"stale_revision discard"}},
 	} {
@@ -405,6 +421,8 @@ func askSession(t *testing.T, path, session, op, args string) (res contract.Resp
 		res = contract.Prepare(ctx, func(context.Context, contract.PrepareRequest) contract.Response { return reply }, version, []byte(args))
 	case contract.OpClaim:
 		res = contract.Claim(ctx, func(context.Context, contract.ClaimRequest) contract.Response { return reply }, version, []byte(args))
+	case contract.OpPublish:
+		res = contract.Publish(ctx, func(context.Context, contract.PublishRequest) contract.Response { return reply }, version, []byte(args))
 	case contract.OpHold:
 		res = contract.Hold(ctx, func(context.Context, contract.HoldRequest) contract.Response { return reply }, version, []byte(args))
 	case contract.OpReleaseHold:
@@ -450,6 +468,8 @@ var formats = map[string]string{
 	"base":       `^([0-9a-f]{40}|[0-9a-f]{64})$`,
 	"repository": `^[a-z0-9][a-z0-9_-]{0,63}$`,
 	"handle":     `^[a-z0-9][a-z0-9_-]{0,63}$`,
+	"commit":     `^([0-9a-f]{40}|[0-9a-f]{64})$`,
+	"remote_tip": `^([0-9a-f]{40}|[0-9a-f]{64})$`,
 	"snapshot":   `^[0-9a-f]{64}$`,
 	"evidence":   `^(missing|passed|failed)$`,
 	"status":     `^( [MTADRC]|[MTARC][ MTD]|D |DD|AU|UD|UA|DU|AA|UU|\?\?)$`,

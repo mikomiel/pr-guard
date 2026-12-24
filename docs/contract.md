@@ -454,14 +454,15 @@ only on its two new workspaces:
 - It claims one of them from its own session and from another one, which the program
   must refuse.
 - It refreshes one of them.
-- It asks for a hold, for the end of a merge and for a `retire` with a wrong snapshot.
-  The program must refuse all of these.
+- It asks for a hold, for the end of a merge, and for a `publish` and a `retire` with a
+  wrong snapshot. The program must refuse all of these.
 - At the end, it retires both, also with `discard` for the added file. It does this
   only if `lanes` shows that they are new. If the program does not support `retire` or
   the test fails, you must remove them yourself.
 
-The test never places or releases a hold and never ends a merge. Try that yourself on
-a pull request for tests. The test skips operations that the program does not support.
+The test never publishes, never places or releases a hold and never ends a merge. Try
+that yourself in a repository for tests. The test skips operations that the program
+does not support.
 
 It checks the format and the refusals, but cannot tell whether an answer is true
 or a list is complete. A failure shows what is wrong, often with the program's
@@ -471,8 +472,8 @@ exit status. Both can contain private data.
 ## Workspace operations
 
 With a [backend program](#backend-programs), the MCP server also offers the tools
-`prepare`, `claim`, `preview`, `hold`, `release_hold`, `refresh`, `resolve` and
-`retire`. They have no command line form. `publish` is only a contract so far. The
+`prepare`, `claim`, `preview`, `publish`, `hold`, `release_hold`, `refresh`, `resolve`
+and `retire`. They have no command line form. The
 [ownership design](design/ownership-recovery.md) explains why the rules below
 exist. A backend must check these conditions in this order, before those of the
 operation itself:
@@ -700,7 +701,7 @@ remote before each claim, preview and write:
 | --- | --- |
 | No commit was made. | The record is closed. Start again with a preview. |
 | The remote branch contains the commit, also below newer ones. | The push is confirmed and the record is closed. Empty `paths` open a missing pull request. |
-| The commit is only in the workspace. | It stays `unresolved`, but `publish` is accepted: a repeat, empty `paths`, or a new change on top of the commit. |
+| The commit is only in the workspace. | It stays `unresolved`, but `publish` is accepted: a repeat, empty `paths`, or a new change on top of the commit. [`refresh`](#refresh-and-resolve) and [`retire`](#retire) with `discard` are accepted too. |
 | The remote cannot be read, or the workspace has another commit. | It stays `unresolved`, and writes are refused. |
 
 Without a record, empty `paths` can only confirm a pull request that already exists.

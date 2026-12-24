@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -18,6 +19,8 @@ const merged = `{"repository":"alpha","handle":"work-1","base":"` + exampleHead 
 
 const exampleSnapshot = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 
+const revisions = `"handle":"work-1","base":"` + exampleHead + `","expected_tip":"absent","snapshot":"` + exampleSnapshot + `"`
+
 // writeTools are the tools that change a pull request or a published workspace.
 // The data fits an ok and an uncertain result.
 var writeTools = []struct {
@@ -26,6 +29,8 @@ var writeTools = []struct {
 }{
 	{"hold", `{"handle":"work-1","head":"` + exampleHead + `"}`, heldTarget + `"hold":3}`, uncertainHold, false, true},
 	{"release_hold", `{"handle":"work-1","head":"` + exampleHead + `","hold":3}`, heldTarget + `"hold":3,"remaining":"other"}`, uncertainRelease, true, true},
+	{"publish", `{` + revisions + `,"paths":["main.go"],"title":"Fix it","body":"One line.\nAnother.","inputs":{"areas":["docs"],"risk":"None."}}`,
+		`{` + revisions + `,"commit":"` + otherHead[:40] + `","remote_tip":"` + otherHead[:40] + `","repository":"alpha","pull_request":7}`, uncertainPublish, false, true},
 	{"refresh", `{"handle":"work-1"}`, merged + `"state":"resolving","paths":["main.go"]}`, uncertainRefresh, false, true},
 	{"resolve", `{"handle":"work-1","step":"abort"}`, merged + `"state":"aborted"}`, uncertainRefresh, true, false},
 	{"retire", `{"handle":"work-1","discard":"` + exampleSnapshot + `"}`, `{"repository":"alpha","handle":"work-1","kept":[{"kind":"branch","name":"task/one"}]}`, uncertainRetire, true, true},
@@ -97,5 +102,31 @@ func TestWriteTools(t *testing.T) {
 			t.Errorf("%s: the canceled call has a result", tc.name)
 		}
 		eventually(t, tc.name+" did not run to its end after a cancellation", func() bool { return exists(done) && len(p.slots) == 0 })
+	}
+}
+
+// Empty paths finish a publication, so they must reach the program as they are.
+// A problem can name an input, which is not an argument.
+func TestPublishWithoutPaths(t *testing.T) {
+	p, dir := testProgram(t, `cat > "$d/request"; echo '{"version":1,"outcome":"refused","reason":"requirements_not_met","problems":[{"field":"risk","message":"Say it."}]}'`)
+	ctx, cs := connect(t, NewProgramServer(p))
+	for paths, want := range map[string]string{
+		`[]`:   `[{"field":"risk","message":"Say it."}]`,
+		`null`: "", // Never reaches the program.
+	} {
+		os.Remove(filepath.Join(dir, "request"))
+		r, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "publish", Arguments: json.RawMessage(`{` + revisions + `,"paths":` + paths + `}`)})
+		must(t, err)
+		raw, _ := os.ReadFile(filepath.Join(dir, "request"))
+		if strings.Contains(string(raw), `"paths":[]`) != (want != "") || (len(raw) > 0) != (want != "") {
+			t.Errorf("paths %s: got request %q", paths, raw)
+		}
+		var problems any
+		if want != "" {
+			must(t, json.Unmarshal([]byte(want), &problems))
+		}
+		if !r.IsError || !equalJSON(r.Meta[problemsKey], problems) {
+			t.Errorf("paths %s: got %v, want problems %s", paths, r.Meta, want)
+		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 )
 
@@ -21,6 +22,7 @@ const (
 	merging     = "sample-3"                                 // A refresh has left a merge with a conflict.
 	oldBase     = "00000000fedcba9876543210fedcba9876543210" // Where merging started.
 	mergeCommit = "11111111fedcba9876543210fedcba9876543210"
+	newCommit   = "22222222fedcba9876543210fedcba9876543210"
 	snapshot    = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 	lastCursor  = 3
 	holdID      = 5
@@ -45,6 +47,12 @@ type arguments struct {
 	Hold        int64  `json:"hold"`
 	Step        string `json:"step"`
 	Discard     string `json:"discard"`
+
+	ExpectedTip string         `json:"expected_tip"`
+	Snapshot    string         `json:"snapshot"`
+	Paths       []string       `json:"paths"`
+	Title       string         `json:"title"`
+	Inputs      map[string]any `json:"inputs"`
 }
 
 type reply struct {
@@ -86,6 +94,8 @@ func answer(r request) reply {
 		return prepare(r.Session, args)
 	case "claim":
 		return claim(r, args)
+	case "publish":
+		return publish(r, args)
 	case "hold", "release_hold":
 		return hold(r, args)
 	case "refresh", "resolve":
@@ -200,6 +210,53 @@ func claim(r request, args arguments) reply {
 	return reply{Outcome: "ok", Data: data}
 }
 
+// publish has no records and does not use the body. A real program records the
+// request before it commits, so that a repeat finishes the first publication.
+func publish(r request, args arguments) reply {
+	if refusal, ok := checkHolder(r, args.Handle); !ok {
+		return refusal
+	}
+	for name := range args.Inputs {
+		if name != "risk" && name != "areas" {
+			return reply{Outcome: "invalid_request", Reason: "invalid_value", Field: "inputs", Problems: []object{
+				{"field": "inputs", "message": "The preview has no input with one of these names."},
+			}}
+		}
+	}
+	report := preview(args).Data
+	switch {
+	case args.Base != report["base"]:
+		return reply{Outcome: "refused", Reason: "stale_revision", Field: "base"}
+	case args.ExpectedTip != report["tip"]:
+		return reply{Outcome: "refused", Reason: "stale_revision", Field: "expected_tip"}
+	case args.Snapshot != snapshot:
+		return reply{Outcome: "refused", Reason: "stale_revision", Field: "snapshot"}
+	}
+	commit, number, problems := newCommit, pullRequest+1, []object{}
+	switch {
+	case args.Handle == reviewed && len(args.Paths) == 0: // Already published.
+		commit, number = head, pullRequest
+	case args.Handle == reviewed || len(args.Paths) == 0:
+		problems = append(problems, object{"message": "There is nothing to publish."})
+	default:
+		slices.Sort(args.Paths)
+		if !slices.Equal(args.Paths, []string{"docs/new.md", "docs/old.md", "main.go"}) {
+			problems = append(problems, object{"field": "paths", "message": "Send all paths of the preview."})
+		}
+		if args.Title == "" {
+			problems = append(problems, object{"field": "title", "message": "A new pull request needs a title."})
+		}
+		if args.Inputs["risk"] == nil {
+			problems = append(problems, object{"field": "risk", "message": "Say what can go wrong."})
+		}
+	}
+	if len(problems) > 0 {
+		return reply{Outcome: "refused", Reason: "requirements_not_met", Problems: problems}
+	}
+	return reply{Outcome: "ok", Data: object{"handle": args.Handle, "base": args.Base, "expected_tip": args.ExpectedTip,
+		"snapshot": snapshot, "commit": commit, "remote_tip": commit, "repository": repository, "pull_request": number}}
+}
+
 // hold answers for both operations. A real program looks at the forge first, so
 // that a repeated request does not place a second hold.
 func hold(r request, args arguments) reply {
@@ -277,7 +334,7 @@ func preview(args arguments) reply {
 	}
 	return reply{Outcome: "ok", Data: object{
 		"repository": repository, "base": start, "handle": args.Handle, "tip": tip, "snapshot": snapshot, "changes": changes,
-		"requirements": []object{{"name": "test", "evidence": "missing"}},
+		"requirements": []object{{"name": "test", "evidence": "passed"}},
 		"inputs": []object{
 			{"name": "risk", "description": "What can go wrong, in one sentence.", "required": true},
 			{"name": "areas", "description": "The parts of the project that change.", "required": false, "value": []string{"docs"}},

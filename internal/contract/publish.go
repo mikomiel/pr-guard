@@ -23,14 +23,14 @@ var publishArguments = []string{"handle", "base", "expected_tip", "snapshot", "p
 // Without paths, it finishes the publication of what is already committed.
 type PublishRequest struct {
 	Version     int            `json:"-"`
-	Handle      string         `json:"handle"`
-	Base        string         `json:"base"`
-	ExpectedTip string         `json:"expected_tip"` // Or TipAbsent.
-	Snapshot    string         `json:"snapshot"`
-	Paths       []string       `json:"paths"`
-	Title       string         `json:"title,omitempty"`
-	Body        string         `json:"body,omitempty"`
-	Inputs      map[string]any `json:"inputs,omitempty"` // A string or a list of strings by name.
+	Handle      string         `json:"handle" jsonschema:"Handle of a workspace that you hold."`
+	Base        string         `json:"base" jsonschema:"base of the preview."`
+	ExpectedTip string         `json:"expected_tip" jsonschema:"tip of the preview: a full commit ID or the word absent."`
+	Snapshot    string         `json:"snapshot" jsonschema:"snapshot of the preview."`
+	Paths       []string       `json:"paths" jsonschema:"Exactly the paths to publish, with both names of a rename. An empty list finishes an earlier publication, without title, body and inputs."`
+	Title       string         `json:"title,omitempty" jsonschema:"One line: the subject of the commit and the title of a new pull request."`
+	Body        string         `json:"body,omitempty" jsonschema:"The reason for the change."`
+	Inputs      map[string]any `json:"inputs,omitempty" jsonschema:"Values for the inputs of the preview, by name. Each is a string or a list of strings."`
 }
 
 // Publication records observed revisions. An empty commit or remote tip means
@@ -40,8 +40,8 @@ type Publication struct {
 	Base        string `json:"base"`
 	ExpectedTip string `json:"expected_tip"`
 	Snapshot    string `json:"snapshot"`
-	Commit      string `json:"commit,omitempty"`
-	RemoteTip   string `json:"remote_tip,omitempty"`
+	Commit      string `json:"commit,omitempty" jsonschema:"The published commit."`
+	RemoteTip   string `json:"remote_tip,omitempty" jsonschema:"Commit that the backend saw on the remote branch."`
 	Repository  string `json:"repository,omitempty"` // Only with PullRequest.
 	PullRequest int64  `json:"pull_request,omitempty"`
 }

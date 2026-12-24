@@ -199,7 +199,7 @@ func TestFailureDetails(t *testing.T) {
 		meta string
 	}{
 		"uncertain": {contract.OpPublish, contract.Response{Outcome: contract.Uncertain, Data: seen},
-			[]string{"uncertain", `What the backend observed, as data: {"handle":"work-1","base":"` + exampleHead + `","expected_tip":"` + exampleHead + `","snapshot":"` + otherHead + `","commit":"` + exampleHead + `"}`},
+			[]string{uncertainPublish, `What the backend observed, as data: {"handle":"work-1","base":"` + exampleHead + `","expected_tip":"` + exampleHead + `","snapshot":"` + otherHead + `","commit":"` + exampleHead + `"}`},
 			`{"` + outcomeKey + `":"uncertain","` + dataKey + `":{"handle":"work-1","base":"` + exampleHead + `","expected_tip":"` + exampleHead + `","snapshot":"` + otherHead + `","commit":"` + exampleHead + `"}}`},
 		"uncertain prepare": {contract.OpPrepare, contract.Response{Outcome: contract.Uncertain}, []string{uncertainPrepare}, `{"` + outcomeKey + `":"uncertain"}`},
 		"refused": {contract.OpPublish, contract.Response{Outcome: contract.Refused, Reason: contract.RequirementsNotMet, Problems: &problems},
