@@ -454,12 +454,13 @@ only on its two new workspaces:
 
 - It claims one of them from its own session and from another one, which the program
   must refuse.
-- It refreshes one of them.
+- It refreshes one of them. The program must refuse this from another session.
 - It asks for a hold, for the end of a merge and for a `retire` with a wrong snapshot.
   The program must refuse all of these.
-- At the end, it retires both, also with `discard` for the added file. It does this
-  only if `lanes` shows that they are new. If the program does not support `retire` or
-  the test fails, you must remove them yourself.
+- At the end, it retires both, also with `discard` for the added file. The program must
+  refuse the snapshot of an earlier preview. The test does this only if the program
+  supports `lanes`, which shows that the workspaces are new. If it does not support
+  `retire` or the test fails, you must remove them yourself.
 
 The test never places or releases a hold and never ends a merge. Try that yourself on
 a pull request for tests. The test skips operations that the program does not support.

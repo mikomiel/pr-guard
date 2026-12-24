@@ -91,7 +91,7 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 			"Remove one hold of yours. The pull request can then be merged, which cannot be undone. Does not approve or merge anything itself.",
 			&mcp.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true}, contract.ReleaseHold, p.releaseHold)
 		addWorkspaceTool[refreshInput, contract.Refreshed](s, tools, label, contract.OpRefresh,
-			"Bring the current tip of the target branch into a workspace. If the workspace has a remote branch, also push the result, never forced. If the state is resolving, edit the files in paths and call resolve. You can repeat it.",
+			"Bring the current tip of the target branch into a workspace. If the workspace has a remote branch, also push the result, never forced. If the state is resolving, edit the files in paths and call resolve. You can repeat it. If it refuses with local_changes, publish the changes first. If publish refuses too, save them as a patch outside the workspace, restore the files, refresh, then apply the patch.",
 			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true}, contract.Refresh, p.refresh)
 		addWorkspaceTool[resolveInput, contract.Refreshed](s, tools, label, contract.OpResolve,
 			"End the merge that refresh left in a workspace. complete commits your edits and pushes them if there is a remote branch. abort gives up your edits in the files of the merge.",
@@ -156,6 +156,7 @@ const (
 	uncertainHold    = "uncertain: the hold may be in place. Repeat this call to get its ID."
 	uncertainRelease = "uncertain: the hold may be gone. Repeat this call until the result is ok, not_found for hold, or pull_request_closed. After stale_revision, first read the current head. Do not call hold before that."
 	uncertainRefresh = "uncertain: the workspace may have changed. Call refresh to get its current state. You can repeat refresh."
+	uncertainResolve = "uncertain: the merge may have ended. After abort, repeat abort. requirements_not_met then means that no merge is held. After complete, call refresh to get the current state."
 	uncertainRetire  = "uncertain: the workspace may be gone. Repeat the same call. unknown_workspace then means that it is gone."
 )
 
@@ -166,7 +167,7 @@ var uncertainTexts = map[string]string{
 	string(contract.OpHold):        uncertainHold,
 	string(contract.OpReleaseHold): uncertainRelease,
 	string(contract.OpRefresh):     uncertainRefresh,
-	string(contract.OpResolve):     uncertainRefresh,
+	string(contract.OpResolve):     uncertainResolve,
 	string(contract.OpRetire):      uncertainRetire,
 }
 

@@ -299,7 +299,9 @@ func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]
 		}
 	}
 	if supported["refresh"] {
-		res := askSession(t, path, testSession, "refresh", fmt.Sprintf(`{"handle":%q}`, created.Handle))
+		args := fmt.Sprintf(`{"handle":%q}`, created.Handle)
+		checkNotHolder(t, path, "refresh", args)
+		res := askSession(t, path, testSession, "refresh", args)
 		if r, _ := res.Data.(contract.Refreshed); r.State == contract.RefreshCurrent || r.State == contract.RefreshUpdated {
 			created.Base = r.Base // The tip can have moved.
 		} else {
@@ -321,6 +323,9 @@ func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]
 		checkRetire(t, path, unchangedHandle, "")
 	}
 	if first.Handle == "" || created.Path == "" {
+		if retire && !t.Failed() {
+			checkRetire(t, path, created.Handle, "")
+		}
 		return
 	}
 	const name = "pr-guard-conformance"
@@ -336,6 +341,7 @@ func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]
 		last = next.Snapshot
 	}
 	if retire && !t.Failed() {
+		checkRefused(t, path, "retire", fmt.Sprintf(`{"handle":%q,"discard":%q}`, created.Handle, first.Snapshot), []string{"stale_revision discard"})
 		checkRetire(t, path, created.Handle, last)
 	}
 }
@@ -375,6 +381,11 @@ func checkRefused(t *testing.T, path, op, args string, want []string) {
 	if res.Outcome != contract.Refused || !slices.Contains(want, string(res.Reason)+" "+res.Field) {
 		t.Errorf("%s %s: got %+v, want refused with one of %q", op, args, res, want)
 	}
+	checkNotHolder(t, path, op, args)
+}
+
+// checkNotHolder makes a request for a workspace of testSession in another one.
+func checkNotHolder(t *testing.T, path, op, args string) {
 	if *backendPath == "" {
 		return // The example has no records of its holders.
 	}

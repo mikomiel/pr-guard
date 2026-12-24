@@ -43,10 +43,10 @@ type Refreshed struct {
 	Handle     string `json:"handle"`
 	Base       string `json:"base" jsonschema:"Commit of the target branch that the request was about."`
 	Head       string `json:"head" jsonschema:"Commit of the workspace after the request."`
-	State      string `json:"state" jsonschema:"current: the workspace already has base. updated: it has base now, and earlier checks and reviews do not count for the new commit. conflicted: nothing was changed. Publish or undo the local changes, then refresh again. If there are none, prepare a new workspace. resolving: the files hold an unfinished merge. Edit those in paths, then call resolve. aborted: as before the merge. A new value never means current."`
+	State      string `json:"state" jsonschema:"current: the workspace already had base, and nothing was pushed. updated: it has base now or its commit was pushed, and earlier checks and reviews do not count for the new commit. conflicted: nothing was changed. Publish or undo the local changes, then refresh again. If there are none, prepare a new workspace. resolving: the files hold an unfinished merge. Edit those in paths, then call resolve. aborted: as before the merge. A new value never means current."`
 	// Paths are the files in conflict. While resolving, an empty list means that
 	// none is left. In other states than conflicted and resolving, it is absent.
-	Paths     []string `json:"paths,omitzero" jsonschema:"Files in conflict. Only with conflicted and resolving."`
+	Paths     []string `json:"paths,omitzero" jsonschema:"Files in conflict. Only with conflicted and resolving, and empty if none is left."`
 	Truncated bool     `json:"truncated,omitempty" jsonschema:"The list of paths is not complete."`
 }
 

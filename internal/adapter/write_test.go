@@ -27,7 +27,7 @@ var writeTools = []struct {
 	{"hold", `{"handle":"work-1","head":"` + exampleHead + `"}`, heldTarget + `"hold":3}`, uncertainHold, false, true},
 	{"release_hold", `{"handle":"work-1","head":"` + exampleHead + `","hold":3}`, heldTarget + `"hold":3,"remaining":"other"}`, uncertainRelease, true, true},
 	{"refresh", `{"handle":"work-1"}`, merged + `"state":"resolving","paths":["main.go"]}`, uncertainRefresh, false, true},
-	{"resolve", `{"handle":"work-1","step":"abort"}`, merged + `"state":"aborted"}`, uncertainRefresh, true, false},
+	{"resolve", `{"handle":"work-1","step":"abort"}`, merged + `"state":"aborted"}`, uncertainResolve, true, false},
 	{"retire", `{"handle":"work-1","discard":"` + exampleSnapshot + `"}`, `{"repository":"alpha","handle":"work-1","kept":[{"kind":"branch","name":"task/one"}]}`, uncertainRetire, true, true},
 }
 
