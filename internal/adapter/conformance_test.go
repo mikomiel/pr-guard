@@ -300,7 +300,7 @@ func TestConformanceWritesOnlyToNewWorkspace(t *testing.T) {
 		"path of an old lane":   {`new="$d/mine"`, "the workspaces mine and w2 have the same path", ""},
 		"link to an old lane":   {`new="$d/link"`, "the workspaces mine and w2 have the same path", ""},
 		"path used twice":       {`new="$d/first"`, "the workspaces w1 and w2 have the same path", ""},
-		"existing file":         {`echo theirs >"$d/new/pr-guard-conformance"`, "file exists", "theirs\n"},
+		"existing file":         {`f="$d/new/pr-guard-conformance"; [ -e "$f" ] || echo theirs >"$f"`, "file exists", "theirs\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p, dir := testProgram(t, `tip=`+tip+`
