@@ -84,7 +84,7 @@ type previewInput struct {
 }
 
 func (p *Program) prepare(ctx context.Context, id Identity, r contract.PrepareRequest) contract.Response {
-	return p.call(ctx, programRequest{r.Version, hex.EncodeToString(id[:]), contract.OpPrepare, prepareInput{r.Repository, r.Base}}, writeLimit)
+	return p.call(ctx, programRequest{r.Version, hex.EncodeToString(id[:]), contract.OpPrepare, prepareInput{r.Repository, r.Base}}, timeLimit(contract.OpPrepare, 0))
 }
 
 func (p *Program) claim(ctx context.Context, id Identity, r contract.ClaimRequest) contract.Response {
@@ -92,7 +92,7 @@ func (p *Program) claim(ctx context.Context, id Identity, r contract.ClaimReques
 }
 
 func (p *Program) preview(ctx context.Context, id Identity, r contract.PreviewRequest) contract.Response {
-	return p.call(ctx, programRequest{r.Version, hex.EncodeToString(id[:]), contract.OpPreview, previewInput{r.Handle}}, readLimit)
+	return p.call(ctx, programRequest{r.Version, hex.EncodeToString(id[:]), contract.OpPreview, previewInput{r.Handle}}, timeLimit(contract.OpPreview, 0))
 }
 
 // Read is a backend for a caller without a connection. The program gets no
@@ -120,7 +120,7 @@ func (p *Program) Drain() {
 // The leases end by themselves, so a failure changes nothing.
 func (p *Program) End(ss *mcp.ServerSession) {
 	p.Drain()
-	ctx, cancel := context.WithTimeout(context.Background(), endLimit)
+	ctx, cancel := context.WithTimeout(context.Background(), timeLimit(contract.OpRelease, 0))
 	defer cancel()
 	id := p.label(ss)
 	contract.ReleaseLeases(ctx, func(ctx context.Context, r contract.ReleaseLeasesRequest) contract.Response {
@@ -172,15 +172,27 @@ type programRequest struct {
 
 func (p *Program) read(ctx context.Context, session string, r contract.Request) contract.Response {
 	pull := pullInput{Repository: r.Repository, PullRequest: r.PullRequest}
-	req, limit := programRequest{r.Version, session, r.Operation, pull}, readLimit
+	req := programRequest{r.Version, session, r.Operation, pull}
 	switch r.Operation {
 	case contract.Lanes:
 		req.Arguments = lanesInput{Repository: r.Repository}
 	case contract.WaitEvent:
 		req.Arguments = waitInput{pullInput: pull, After: r.After, TimeoutMS: r.TimeoutMS, Until: r.Until}
-		limit = time.Duration(r.TimeoutMS)*time.Millisecond + waitMargin
 	}
-	return p.call(ctx, req, limit)
+	return p.call(ctx, req, timeLimit(r.Operation, time.Duration(r.TimeoutMS)*time.Millisecond))
+}
+
+// timeLimit is the time for one request. wait is the timeout of a wait_event.
+func timeLimit(op contract.Operation, wait time.Duration) time.Duration {
+	switch op {
+	case contract.WaitEvent:
+		return wait + waitMargin
+	case contract.OpRelease:
+		return endLimit
+	case contract.OpPrepare:
+		return writeLimit
+	}
+	return readLimit
 }
 
 // The adapter can stop these at any time. Any other operation is a write.
