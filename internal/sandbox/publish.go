@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os/exec"
@@ -17,6 +18,7 @@ type Publisher struct {
 	Remote, Ref     string            // Destination, fixed by NewPublisher.
 	Checked         string            // Snapshot that Checks belongs to.
 	Checks          map[string]string // Evidence by requirement name.
+	Inputs          []contract.Input  // What Preview asks for.
 	Lose            string            // Drop the reply after "commit" or "push".
 	BeforeCommit    func()            // Runs after the checks, before the first effect.
 	BeforePush      func()            // Runs after the commit, during the write.
@@ -73,6 +75,26 @@ func revision(ctx context.Context, dir, ref string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// remoteTip returns the commit of the branch. An empty answer proves that there
+// is no branch. A failed command does not.
+func (p *Publisher) remoteTip(ctx context.Context) (string, error) {
+	out, err := Git(ctx, p.Remote, "for-each-ref", "--format=%(objectname)", p.Ref).Output()
+	if err != nil {
+		return "", err
+	}
+	return cmp.Or(strings.TrimSpace(string(out)), contract.TipAbsent), nil
+}
+
+// Preview adds the remote tip and the inputs to the report of the sandbox.
+func (p *Publisher) Preview(ctx context.Context, by Caller, req contract.PreviewRequest) contract.Response {
+	res := p.preview(ctx, by, req, p.remoteTip)
+	if r, ok := res.Data.(contract.Report); ok {
+		r.Inputs = p.Inputs
+		res.Data = r
+	}
+	return res
+}
+
 // Publish commits the staged change and pushes it once.
 func (p *Publisher) Publish(ctx context.Context, by Caller, req contract.PublishRequest) contract.Response {
 	end, reason := p.begin(by, req.Handle)
@@ -82,16 +104,21 @@ func (p *Publisher) Publish(ctx context.Context, by Caller, req contract.Publish
 	accepted := false
 	defer func() { end(accepted) }()
 	refused := contract.Response{Version: req.Version, Outcome: contract.Refused}
-	observed := p.report(ctx, by, contract.PreviewRequest{Version: req.Version, Handle: req.Handle})
+	observed := p.report(ctx, by, contract.PreviewRequest{Version: req.Version, Handle: req.Handle}, p.remoteTip)
 	r, ok := observed.Data.(contract.Report)
 	if !ok || observed.Outcome != contract.OK || r.Base != req.Base || r.Snapshot != req.Snapshot ||
 		p.Checked != r.Snapshot || !matchesScope(r.Changes, req.Paths) {
 		return refused
 	}
+	var problems []contract.ProblemEntry
 	for _, check := range r.Requirements {
 		if p.Checks[check.Name] != "passed" {
-			return refused
+			problems = append(problems, contract.ProblemEntry{Message: "Check " + check.Name + " has not passed for this snapshot."})
 		}
+	}
+	if problems != nil {
+		refused.Reason, refused.Problems = contract.RequirementsNotMet, &problems
+		return refused
 	}
 	path := filepath.Join(p.root, req.Handle)
 	// This sandbox publishes a single detached change onto a pre-seeded branch.

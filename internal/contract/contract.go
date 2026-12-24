@@ -64,14 +64,15 @@ type Payload interface {
 	Operation() Operation
 }
 
-// Response has a Reason only if invalid or refused, and a Field only if the
-// reason is about one known argument.
+// Response has a Reason and Problems only if invalid or refused, and a Field only
+// if the reason is about one known argument.
 type Response struct {
-	Version int     `json:"version"`
-	Outcome Outcome `json:"outcome"`
-	Reason  Reason  `json:"reason,omitempty"`
-	Field   string  `json:"field,omitempty"`
-	Data    Payload `json:"data,omitempty"`
+	Version  int             `json:"version"`
+	Outcome  Outcome         `json:"outcome"`
+	Reason   Reason          `json:"reason,omitempty"`
+	Field    string          `json:"field,omitempty"`
+	Problems *[]ProblemEntry `json:"problems,omitempty"` // A pointer, so that == can compare responses.
+	Data     Payload         `json:"data,omitempty"`
 }
 
 type Backend func(context.Context, Request) Response
@@ -111,7 +112,11 @@ func dispatch[T any](ctx context.Context, backend func(context.Context, T) Respo
 			}
 		case Invalid, Refused, Canceled:
 			if res.Data == nil {
-				return rejection(version, res.Outcome, problem{res.Reason, res.Field})
+				out := rejection(version, res.Outcome, problem{res.Reason, res.Field})
+				if out.Outcome != Canceled {
+					out.Problems = entries(res.Problems)
+				}
+				return out
 			}
 		}
 	}

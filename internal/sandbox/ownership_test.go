@@ -391,6 +391,12 @@ func (p *publisher) publish(by Caller) contract.Response {
 	}, 1, args)
 }
 
+func (p *publisher) preview(by Caller, handle string) contract.Response {
+	return contract.Preview(p.t.Context(), func(ctx context.Context, req contract.PreviewRequest) contract.Response {
+		return p.Preview(ctx, by, req)
+	}, 1, fmt.Appendf(nil, `{"handle":%q}`, handle))
+}
+
 func (p *publisher) tip() string { return revision(p.t.Context(), p.Remote, p.Ref) }
 
 func TestOwnershipWrite(t *testing.T) {
