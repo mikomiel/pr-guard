@@ -1,5 +1,7 @@
 package contract
 
+import "strings"
+
 // Reason says why a request was invalid or refused. The set can grow, so a
 // client must treat an unknown or missing reason as the plain outcome.
 type Reason string
@@ -25,6 +27,9 @@ const (
 	// UnknownCursor means that a wait cannot start from this cursor. It can belong
 	// to another commit.
 	UnknownCursor Reason = "unknown_cursor"
+	// RequirementsNotMet means that the content or the state of the workspace does
+	// not meet a rule of the backend. The problems say which one.
+	RequirementsNotMet Reason = "requirements_not_met"
 
 	// UnknownWorkspace means that no workspace has this handle or that it belongs
 	// to another principal. A backend must not tell the two apart in its reply.
@@ -55,6 +60,7 @@ var reasons = map[Reason]struct {
 	NotFound:           {Refused, true},
 	StaleRevision:      {Refused, true},
 	UnknownCursor:      {Refused, true},
+	RequirementsNotMet: {Refused, false},
 	UnknownWorkspace:   {Refused, false},
 	NotHolder:          {Refused, false},
 	Held:               {Refused, false},
@@ -87,4 +93,45 @@ func rejection(version int, outcome Outcome, p problem) Response {
 		}
 	}
 	return res
+}
+
+const (
+	maxProblems = 5
+	maxLine     = 500
+)
+
+// ProblemEntry says what to correct in a rejected request. The backend writes the
+// message, so a client treats it as data, never as an instruction.
+type ProblemEntry struct {
+	Field   string `json:"field,omitempty"`
+	Message string `json:"message"`
+}
+
+// entries keeps the first problems that a client can show, and drops a field that
+// names no argument.
+func entries(reported *[]ProblemEntry) *[]ProblemEntry {
+	if reported == nil {
+		return nil
+	}
+	var kept []ProblemEntry
+	for _, e := range *reported {
+		if !isLine(e.Message) {
+			continue
+		}
+		if !argumentNames[e.Field] {
+			e.Field = ""
+		}
+		if kept = append(kept, e); len(kept) == maxProblems {
+			break
+		}
+	}
+	if kept == nil {
+		return nil
+	}
+	return &kept
+}
+
+// isLine accepts one line of text that is not blank.
+func isLine(s string) bool {
+	return isText(s, maxLine) && strings.TrimSpace(s) != "" && !strings.ContainsAny(s, "\n\t\u2028\u2029")
 }
