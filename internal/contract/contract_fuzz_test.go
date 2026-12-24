@@ -108,6 +108,7 @@ func FuzzRead(f *testing.F) {
 
 func FuzzWorkspace(f *testing.F) {
 	f.Add([]byte(`{"repository":"example","base":"1111111111111111111111111111111111111111"}`))
+	f.Add([]byte(`{"repository":"example"}`))
 	f.Add([]byte(`{"handle":"workspace-1"}`))
 	f.Add([]byte(`{"handle":"workspace-1","handle":"workspace-2"}`))
 	f.Add([]byte(`{"handle":null}`))
@@ -121,10 +122,14 @@ func FuzzWorkspace(f *testing.F) {
 			return refused
 		}, Version, args)
 		if dispatched(t, calls, res) {
-			if !alias.MatchString(prepare.Repository) || !fullID.MatchString(prepare.Base) {
+			want := map[string]any{"repository": prepare.Repository}
+			if prepare.Base != "" {
+				want["base"] = prepare.Base
+			}
+			if !alias.MatchString(prepare.Repository) || prepare.Base != "" && !fullID.MatchString(prepare.Base) {
 				t.Fatalf("unchecked value: %+v", prepare)
 			}
-			accepted(t, args, map[string]any{"repository": prepare.Repository, "base": prepare.Base})
+			accepted(t, args, want)
 		}
 
 		calls = 0
