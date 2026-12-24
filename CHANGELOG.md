@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/mikomiel/pr-guard/compare/v0.1.0...v0.2.0) (2026-12-23)
+
+
+### Features
+
+* answer reads from a backend program of your choice ([#68](https://github.com/mikomiel/pr-guard/issues/68)) ([016ccee](https://github.com/mikomiel/pr-guard/commit/016ccee5e5358412213046d5daf3ba50cf25abb1))
+
 ## 0.1.0 (2026-12-22)
 
 
