@@ -115,7 +115,9 @@ func answer(r request) reply {
 	if r.Operation == "wait_event" {
 		switch {
 		case args.After > lastCursor:
-			return reply{Outcome: "refused", Reason: "unknown_cursor", Field: "after"}
+			return reply{Outcome: "refused", Reason: "unknown_cursor", Field: "after", Problems: []object{
+				{"field": "after", "message": "This cursor is not from the current head. Start again with 0."},
+			}}
 		case args.Until == "settled": // The next step is known and is not wait.
 			data["event"], data["cursor"] = "settled", args.After
 		case args.Until != "":

@@ -84,6 +84,7 @@ func TestConformance(t *testing.T) {
 				}
 				// A program can also limit the size of a cursor.
 				res := askRead(t, path, tc.op, pr+`,"after":9007199254740991,"timeout_ms":1}`)
+				res.Problems = nil // Allowed with every refusal.
 				unknown := contract.Response{Version: 1, Outcome: contract.Refused, Reason: contract.UnknownCursor, Field: "after"}
 				if *backendPath == "" && res != unknown {
 					t.Errorf("the example: got %+v, want %+v", res, unknown)
