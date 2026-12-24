@@ -41,24 +41,19 @@ func (resolve Resolver) dispatch(ctx context.Context, id Identity, req contract.
 
 // Stdio session IDs are empty. Use the actual SDK session as a weak key
 // so a disconnected session can be collected even if its server stays up.
-func (resolve Resolver) sessions() func(*mcp.ServerSession) contract.Backend {
+func sessionLabels() func(*mcp.ServerSession) Identity {
 	var ids sync.Map
-	return func(ss *mcp.ServerSession) contract.Backend {
-		if ss == nil {
-			return nil
-		}
-		return func(ctx context.Context, req contract.Request) contract.Response {
-			key := weak.Make(ss)
-			value, ok := ids.Load(key)
-			if !ok {
-				id := Identity(sha256.Sum256([]byte(rand.Text())))
-				var loaded bool
-				value, loaded = ids.LoadOrStore(key, id)
-				if !loaded {
-					runtime.AddCleanup(ss, ids.Delete, any(key))
-				}
+	return func(ss *mcp.ServerSession) Identity {
+		key := weak.Make(ss)
+		value, ok := ids.Load(key)
+		if !ok {
+			id := Identity(sha256.Sum256([]byte(rand.Text())))
+			var loaded bool
+			value, loaded = ids.LoadOrStore(key, id)
+			if !loaded {
+				runtime.AddCleanup(ss, ids.Delete, any(key))
 			}
-			return resolve.dispatch(ctx, value.(Identity), req)
 		}
+		return value.(Identity)
 	}
 }

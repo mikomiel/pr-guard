@@ -79,8 +79,9 @@ connection.
   [repository alias](#repositories). Each entry also has `repository`, `base` (the
   commit that the workspace started from), `created_at` (UTC, in the form
   `2026-01-01T00:00:00Z`), `holder` and `unresolved` (an earlier write has no
-  confirmed end). `pull_request` and `head` are both absent if the workspace has
-  no pull request. A backend without workspaces returns an empty list.
+  confirmed end). An optional [`path`](#preparation) says where its files are.
+  `pull_request` and `head` are both absent if the workspace has no pull request.
+  A backend without workspaces returns an empty list.
 - **`status`:** the backend decides how it combines all checks into one
   `conclusion`. Without any check, it is `pending`, never `success`.
 - **`publish_requirements`:** different required checks can have the same `name`.
@@ -184,7 +185,7 @@ For `refused`:
 | `busy` | A write to the workspace is running. | | Try again later. |
 | `unresolved` | An earlier write to the workspace has no confirmed end. | | Find out what that write did. Do not repeat it. |
 
-The last five are only for [workspace operations](#workspace-operations-contract-only).
+The last five are only for [workspace operations](#workspace-operations).
 
 A response can omit the reason or the field. More reasons can be added, so
 treat an unknown or missing reason as the plain outcome. Do not repeat an
@@ -225,7 +226,7 @@ This label grants no permissions. The client cannot choose it or select the
 backend. The executable uses the built-in synthetic example or the one
 [program](#backend-programs) that the operator selected. Only
 the [upgrade tests](../internal/adapter/resolver_test.go) substitute backends
-and simulate a mutation. No write operation is exposed.
+and simulate a mutation.
 
 ## Backend programs
 
@@ -240,9 +241,11 @@ The program reads one JSON object from stdin, up to the end of the stream:
 {"version":1,"session":"4d7a…","operation":"status","arguments":{"repository":"sample","pull_request":7}}
 ```
 
-- `arguments` has only the validated [arguments](#read-operations) of the operation.
-- `session` labels the connection with 64 hex digits. It is absent for the
-  command line. It identifies no user and grants nothing: the program authorizes
+- `arguments` has only the validated [arguments](#read-operations) of the
+  operation. [`prepare`, `preview` and `release`](#workspace-operations) have their
+  own.
+- `session` labels the connection with 64 hex digits. Only a read from the
+  command line has none. It identifies no user and grants nothing: the program authorizes
   every request from its own configuration.
 - Later versions of the adapter can add fields. Ignore unknown ones.
 
@@ -259,11 +262,12 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
 - `version` repeats the version of the request.
 - Names are case-sensitive. A repeated name makes the reply invalid.
 - `data` has all [fields](#read-operations) of the result with the allowed
-  [values](#results), and `synthetic: false` for real data. Its text reaches the
-  model. Never put error or log text there, and treat names that come from a
-  forge as untrusted.
+  [values](#results). In a read, real data has `synthetic: false`. `prepare` and
+  `preview` have no such field. The text in `data` reaches the model. Never put
+  error or log text there, and treat names that come from a forge as untrusted.
 - A program that does not support the version or the operation does nothing and
-  answers `refused` with `backend_unavailable`. It may support only some reads.
+  answers `refused` with `backend_unavailable`. It may support only some reads
+  and no workspace operation.
 - Leave out `reason`, `field` and `data` if they have no value, and add no other
   names.
 - If `after` does not fit the current head, also when the head changes during
@@ -275,12 +279,14 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
 | --- | --- |
 | The program cannot start, or too many are running | `refused` with `backend_unavailable` |
 | The request is too large. The program does not start. | `invalid_request` with `arguments_too_large` |
-| The client cancels a read | `canceled` |
+| The client cancels a read or `preview` | `canceled` |
 | After the start: a crash, another exit status, the time limit, or a missing, invalid or oversized reply. Also a reply that claims `canceled`. | `uncertain` |
 
 | Limit | Value |
 | --- | --- |
-| Run time of a read | 60 seconds |
+| Run time of a read or `preview` | 60 seconds |
+| Run time of `prepare` | 5 minutes |
+| Run time of `release` | 5 seconds |
 | Run time of `wait_event` | `timeout_ms` plus 10 seconds |
 | Request and reply | 1 MiB each |
 | Programs at the same time | 16 for each adapter, at most 8 of them `wait_event` |
@@ -297,8 +303,26 @@ adapter itself is killed. Choose shorter time limits of your own. A helper that
 must outlive the program must leave the group and not keep its stdout.
 
 If the client disconnects, or the adapter gets SIGINT, SIGTERM or SIGHUP, the
-adapter stops running reads in this way and then exits. Their results can be
-lost. A second signal ends the adapter at once and can leave programs running.
+adapter refuses new requests and stops running reads in this way. Their results
+can be lost. It then waits for a running [write](#a-program-that-writes), sends
+[`release`](#holder-and-lease) and exits. A second signal ends the adapter at
+once and can leave programs running.
+
+A client that closes the adapter's stdin must also read or close its stdout.
+Otherwise the adapter can wait to write a reply and does not end before a signal.
+
+### A program that writes
+
+`prepare` is a write. Only its time limit stops it, not a cancellation, a
+disconnect or the first signal. The adapter can therefore run up to 5 minutes
+longer than its client. A client can also kill it earlier. The write then
+continues without a time limit from the adapter, so the program needs its own.
+
+The program must check the conditions of [workspace operations](#workspace-operations)
+and keep the records and locks that [Holder and lease](#holder-and-lease)
+describes. Several adapters can start it at the same time.
+
+A client that cancels or loses a `prepare` must assume that it may have happened.
 
 ### Write and check a program
 
@@ -321,10 +345,12 @@ or a list is complete. A failure shows what is wrong, often with the program's
 reply. It shows stderr only if the program itself fails, for example with another
 exit status. Both can contain private data.
 
-## Workspace operations (contract only)
+## Workspace operations
 
-Neither the CLI nor the MCP server exposes workspace operations. Only test
-backends implement these contracts. The
+With a [backend program](#backend-programs), the MCP server also offers the tools
+`prepare` and `preview`. They have no command line form. The other operations here
+are only contracts so far, and only test backends implement them. Until `claim` is
+a tool, no other connection can take over a workspace. The
 [ownership design](design/ownership-recovery.md) explains why the rules below
 exist. A backend must check these conditions in this order, before those of the
 operation itself:
@@ -396,21 +422,31 @@ keeps its records in memory.
 
 ### Preparation
 
-The [prepare contract](../internal/contract/prepare.go) version 1 accepts
-exactly two arguments, for example:
+The [prepare contract](../internal/contract/prepare.go) version 1 needs a
+repository alias, not a path, and accepts a `base`, for example:
 
 ```json
 {"repository":"sample","base":"0123456789abcdef0123456789abcdef01234567"}
 ```
 
-Use a repository alias, not a path, and the full lowercase commit ID
-(40 or 64 hex digits). The backend checks the session's access and compares
-that ID with the current authorized tip before reserving a new workspace.
-On success it returns `repository`, `base` and a backend-assigned `handle`.
-A handle has the same form as a [repository alias](#repositories). It is not
-proof of ownership and must not reveal other workspaces. After a lost or
-uncertain reply, look for the workspace in `lanes` by its `base` and
-`created_at` rather than repeating the request.
+Without `base`, the workspace starts from the current authorized tip. No read
+returns that tip. With `base`, a full lowercase commit ID (40 or 64 hex digits),
+the backend refuses the request if the tip is another commit.
+
+The backend checks the session's access before reserving a new workspace. On
+success it returns `repository`, the `base` that it used and a backend-assigned
+`handle`. A handle has the same form as a [repository alias](#repositories). It
+is not proof of ownership and must not reveal other workspaces.
+
+If the client can reach the files, the backend can also return their absolute
+directory in `path`, here and in `lanes`. It is information only: no request
+accepts it, and the adapter checks only its form. Without `path`, the operator
+must tell the client where the files are, for example in its instructions.
+
+After a lost or uncertain reply, do not repeat the request. Look in `lanes` for a
+workspace of this repository with a handle that no earlier reply named. Its
+`holder` is `self` if you still have the same connection. If several match, ask
+the operator.
 
 Run `go test -race ./internal/... -run TestPrepare` to exercise two sessions
 and real linked Git worktrees. Only the [test backend](../internal/sandbox/sandbox.go)
@@ -421,6 +457,25 @@ substitution between calls, not a hostile process racing filesystem access.
 
 [Preview](../internal/contract/preview.go) version 1 takes only `{"handle":"work-1"}`.
 It is separate from the example PR's `publish_requirements` read.
+
+A program answers, for example:
+
+```json
+{"version":1,"outcome":"ok","data":{"repository":"sample","base":"0123456789abcdef0123456789abcdef01234567","handle":"work-1","snapshot":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff","changes":[{"status":" M","path":"main.go"},{"status":"R ","path":"docs/new.md","from":"docs/old.md"}],"requirements":[{"name":"CI / test","evidence":"missing"}]}}
+```
+
+- `snapshot` is 64 lowercase hex digits. It must change with everything that a
+  publication would send: content, file mode and the target of a symbolic link.
+- `changes` and `requirements` are always present, also when empty.
+- `status` is one of Git's pairs for an ordinary change, a conflict or an untracked
+  file: a space and one of `MTADRC`; one of `MTARC` and a space, `M`, `T` or `D`;
+  or `D `, `DD`, `AU`, `UD`, `UA`, `DU`, `AA`, `UU` or `??`.
+- A path is relative and clean: valid UTF-8, no leading or trailing `/`, no `.` or
+  `..` element and no empty element. Git lists an untracked nested repository as
+  `dir/`. If the program cannot express a change, it answers `refused`.
+- `from` is present only for a rename or a copy, and differs from `path`.
+- The `name` of a requirement is any text that is not empty, like the name of a
+  check. Each name appears only once.
 
 The backend checks ownership and reports the workspace, a snapshot ID,
 changes and requirements. Each change includes Git's two status columns

@@ -1,7 +1,7 @@
 # Contributing to pr-guard
 
 We welcome reproducible bug reports, documentation fixes and small changes
-that help ship a read-only MCP adapter. Start a [discussion in an issue](https://github.com/mikomiel/pr-guard/issues/new/choose)
+that help ship an MCP adapter that is read-only by default. Start a [discussion in an issue](https://github.com/mikomiel/pr-guard/issues/new/choose)
 before adding an operation or dependency. This is a volunteer project. Review
 may take time and there is no guaranteed response deadline.
 

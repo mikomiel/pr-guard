@@ -291,7 +291,7 @@ func TestOwnershipHandles(t *testing.T) {
 	o.Sandbox = s
 	seen := map[string]bool{}
 	for _, by := range []Caller{alice, copied, alice} {
-		got, ok := o.prepare(by).Data.(contract.Workspace)
+		got, ok := o.prepare(by).Data.(contract.Prepared)
 		if !ok || !regexp.MustCompile(`^work-[a-z2-7]{26}$`).MatchString(got.Handle) || seen[got.Handle] {
 			t.Fatalf("got %+v", got)
 		}
@@ -304,11 +304,15 @@ func TestOwnershipNumbering(t *testing.T) {
 	o := newOwnership(t)
 	foreign := record{Principal: "bob", Base: o.base}
 	o.records.save(map[string]record{"work-2": foreign})
-	if got, ok := o.prepare(alice).Data.(contract.Workspace); !ok || got.Handle != "work-3" {
+	if got, ok := o.prepare(alice).Data.(contract.Prepared); !ok || got.Handle != "work-3" {
 		t.Fatalf("got %+v", got)
 	}
 	if lanes, _ := o.records.load(); lanes["work-2"] != foreign {
 		t.Fatalf("got %+v", lanes)
+	}
+	res := o.Prepare(t.Context(), alice, contract.PrepareRequest{Version: 1, Repository: "sample"})
+	if got, ok := res.Data.(contract.Prepared); !ok || got.Handle != "work-4" || got.Base != o.base {
+		t.Fatalf("without a base: got %+v", res)
 	}
 }
 

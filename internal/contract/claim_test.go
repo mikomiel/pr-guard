@@ -69,7 +69,7 @@ func TestClaimOnce(t *testing.T) {
 		with(func(c *Claimed) { c.LeaseSeconds = 0 }), // Nothing was claimed.
 		with(func(c *Claimed) { c.LeaseSeconds = 1 << 53 }),
 		Response{Version: 1, Outcome: OK},
-		Response{Version: 1, Outcome: OK, Data: ok.Workspace},
+		Response{Version: 1, Outcome: OK, Data: Prepared{Workspace: ok.Workspace}},
 		Response{Version: 1, Outcome: Uncertain, Data: ok},
 		Response{Version: 1, Outcome: Refused, Reason: Held, Data: ok},
 	) {
@@ -143,6 +143,7 @@ func TestLaneFields(t *testing.T) {
 		with(func(l *Lane) { l.Base = strings.Repeat("b", 64) }),
 		with(func(l *Lane) { l.Holder, l.Unresolved = "self", true }),
 		with(func(l *Lane) { l.Holder = "other" }),
+		with(func(l *Lane) { l.Path = "/srv/work 1" }),
 	}
 	lanes := slices.Clone(valid)
 	for _, base := range []string{"", "main", strings.Repeat("a", 39), strings.Repeat("A", 40)} {
@@ -154,6 +155,9 @@ func TestLaneFields(t *testing.T) {
 	}
 	for _, holder := range []string{"", "Self", "4d7a"} {
 		lanes = append(lanes, with(func(l *Lane) { l.Holder = holder }))
+	}
+	for _, path := range []string{"/", "work-1", "/a/../work-1", "/srv/", "//srv", "/srv/\xff", "/srv/\x00"} {
+		lanes = append(lanes, with(func(l *Lane) { l.Path = path }))
 	}
 	for i, lane := range lanes {
 		want := Uncertain

@@ -14,7 +14,7 @@ func TestPrepareValidation(t *testing.T) {
 	base := strings.Repeat("a", 40)
 	args := `{"repository":"sample","base":"` + base + `"}`
 	for _, invalid := range []string{
-		`{}`, `{"base":"` + base + `"}`, `{"repository":"sample"}`,
+		`{}`, `{"base":"` + base + `"}`, strings.Replace(args, base, "", 1),
 		args + `{}`, args[:len(args)-1] + `,"owner":"other"}`,
 		args[:len(args)-1] + `,"handle":"mine"}`, args[:len(args)-1] + `,"path":"here"}`,
 		args[:len(args)-1] + `,"command":"other"}`,
@@ -47,7 +47,7 @@ func TestPrepareValidation(t *testing.T) {
 func TestPrepareOnce(t *testing.T) {
 	base := strings.Repeat("b", 64)
 	args := []byte(`{"base":"` + base + `","repository":"sample"}`)
-	ok := Workspace{Repository: "sample", Base: base, Handle: "work-1"}
+	ok := Prepared{Workspace: Workspace{Repository: "sample", Base: base, Handle: "work-1"}, Path: "/srv/work-1"}
 	for _, tc := range []struct {
 		reply Response
 		want  Outcome
@@ -59,9 +59,11 @@ func TestPrepareOnce(t *testing.T) {
 		{Response{Version: 1, Outcome: Refused, Data: ok}, Uncertain},
 		{Response{Version: 1, Outcome: Uncertain, Data: ok}, Uncertain},
 		{Response{Version: 1, Outcome: OK, Data: fixture{"prepare"}}, Uncertain},
-		{Response{Version: 1, Outcome: OK, Data: Workspace{"other", base, "work-1"}}, Uncertain},
-		{Response{Version: 1, Outcome: OK, Data: Workspace{"sample", base[:40], "work-1"}}, Uncertain},
-		{Response{Version: 1, Outcome: OK, Data: Workspace{"sample", base, "../work"}}, Uncertain},
+		{Response{Version: 1, Outcome: OK, Data: Prepared{Workspace: Workspace{"other", base, "work-1"}}}, Uncertain},
+		{Response{Version: 1, Outcome: OK, Data: Prepared{Workspace: Workspace{"sample", base[:40], "work-1"}}}, Uncertain},
+		{Response{Version: 1, Outcome: OK, Data: Prepared{Workspace: Workspace{"sample", base, "../work"}}}, Uncertain},
+		{Response{Version: 1, Outcome: OK, Data: Prepared{Workspace: ok.Workspace, Path: "work-1"}}, Uncertain},
+		{Response{Version: 1, Outcome: OK, Data: Prepared{Workspace: ok.Workspace, Path: "/a/../work-1"}}, Uncertain},
 	} {
 		calls := 0
 		got := Prepare(t.Context(), func(_ context.Context, req PrepareRequest) Response {
@@ -73,6 +75,20 @@ func TestPrepareOnce(t *testing.T) {
 		}, 1, args)
 		if calls != 1 || got.Version != 1 || got.Outcome != tc.want || (tc.want == OK && got.Data != ok) || (tc.want != OK && got.Data != nil) {
 			t.Errorf("reply %+v: got %+v after %d calls", tc.reply, got, calls)
+		}
+	}
+}
+
+func TestPrepareAtTheTip(t *testing.T) {
+	for base, want := range map[string]Outcome{strings.Repeat("a", 40): OK, "": Uncertain, "main": Uncertain} {
+		got := Prepare(t.Context(), func(_ context.Context, req PrepareRequest) Response {
+			if req.Base != "" {
+				t.Fatal(req)
+			}
+			return Response{Version: 1, Outcome: OK, Data: Prepared{Workspace: Workspace{"sample", base, "work-1"}}}
+		}, 1, []byte(`{"repository":"sample"}`))
+		if got.Outcome != want {
+			t.Errorf("result with base %q: %+v", base, got)
 		}
 	}
 }

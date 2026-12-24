@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -21,8 +23,11 @@ const (
 	maxMessage  = 1 << 20 // Request and reply, each.
 	maxStderr   = 64 << 10
 	readLimit   = 60 * time.Second
+	writeLimit  = 5 * time.Minute
 	waitMargin  = 10 * time.Second // Beyond the timeout of a wait_event.
 	stopGrace   = 2 * time.Second  // Between SIGTERM and SIGKILL.
+	replyGrace  = time.Second      // For a client that reads its last replies slowly.
+	endLimit    = 5 * time.Second  // For release, which delays the exit.
 	maxPrograms = 16
 	maxWaits    = 8 // Less than maxPrograms, so that waits never block a read.
 )
@@ -36,10 +41,12 @@ type Program struct {
 	path         string
 	stop         context.Context
 	slots, waits chan struct{}
+	replies      atomic.Int64 // Tool calls whose result is not written yet.
+	label        func(*mcp.ServerSession) Identity
 }
 
 // NewProgram takes the absolute path of a regular file. Canceling stop ends
-// running reads and refuses new ones.
+// running reads and refuses new requests.
 func NewProgram(stop context.Context, path string) (*Program, error) {
 	if !programsSupported {
 		return nil, errors.New("a backend program needs Linux or macOS")
@@ -48,16 +55,35 @@ func NewProgram(stop context.Context, path string) (*Program, error) {
 	if err != nil || !filepath.IsAbs(path) || !info.Mode().IsRegular() {
 		return nil, errors.New("a backend program needs the absolute path of a regular file")
 	}
-	return &Program{path: path, stop: stop, slots: make(chan struct{}, maxPrograms), waits: make(chan struct{}, maxWaits)}, nil
+	return &Program{path: path, stop: stop, label: sessionLabels(),
+		slots: make(chan struct{}, maxPrograms), waits: make(chan struct{}, maxWaits)}, nil
 }
 
-// NewProgramServer serves the same catalog as NewServer from a program.
+// NewProgramServer serves the reads of NewServer and the workspace operations
+// from a program.
 func NewProgramServer(p *Program) *mcp.Server {
-	return resolvedServer(func(id Identity) Target {
+	return serve(func(id Identity) Target {
 		return Target{Version: contract.Version, Backend: func(ctx context.Context, r contract.Request) contract.Response {
 			return p.read(ctx, hex.EncodeToString(id[:]), r)
 		}}
-	})
+	}, p)
+}
+
+type prepareInput struct {
+	Repository string `json:"repository" jsonschema:"One of the repositories that lanes returns."`
+	Base       string `json:"base,omitempty" jsonschema:"Omit it to start from the current tip, which the result names. Otherwise a full lowercase commit ID that must be the current tip."`
+}
+
+type previewInput struct {
+	Handle string `json:"handle" jsonschema:"Handle of a workspace, from prepare or lanes."`
+}
+
+func (p *Program) prepare(ctx context.Context, id Identity, r contract.PrepareRequest) contract.Response {
+	return p.call(ctx, programRequest{r.Version, hex.EncodeToString(id[:]), contract.OpPrepare, prepareInput{r.Repository, r.Base}}, writeLimit)
+}
+
+func (p *Program) preview(ctx context.Context, id Identity, r contract.PreviewRequest) contract.Response {
+	return p.call(ctx, programRequest{r.Version, hex.EncodeToString(id[:]), contract.OpPreview, previewInput{r.Handle}}, readLimit)
 }
 
 // Read is a backend for a caller without a connection. The program gets no
@@ -66,11 +92,65 @@ func (p *Program) Read(ctx context.Context, r contract.Request) contract.Respons
 	return p.read(ctx, "", r)
 }
 
-// Drain waits until all running reads have ended and refuses new ones. Cancel
-// the stop context first.
+// Drain waits until all running programs have ended and refuses new requests.
+// It then gives their results on Transport a moment to be written, because the
+// SDK drops them when the session closes. Cancel the stop context first.
 func (p *Program) Drain() {
 	for range cap(p.slots) {
 		p.slots <- struct{}{}
+	}
+	if p.stop.Err() == nil {
+		return // The client has gone.
+	}
+	for end := time.Now().Add(replyGrace); p.replies.Load() > 0 && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// End calls Drain and then tells the program once that the connection has ended.
+// The leases end by themselves, so a failure changes nothing.
+func (p *Program) End(ss *mcp.ServerSession) {
+	p.Drain()
+	ctx, cancel := context.WithTimeout(context.Background(), endLimit)
+	defer cancel()
+	id := p.label(ss)
+	contract.ReleaseLeases(ctx, func(ctx context.Context, r contract.ReleaseLeasesRequest) contract.Response {
+		return p.run(ctx, programRequest{r.Version, hex.EncodeToString(id[:]), contract.OpRelease, struct{}{}})
+	}, contract.Version)
+}
+
+// Transport is the SDK's stdio transport, but it notes which results are
+// written. It wraps the stream and not the connection, because the SDK tells
+// only its own connection type which protocol version applies.
+func (p *Program) Transport() mcp.Transport {
+	return &mcp.IOTransport{Reader: os.Stdin, Writer: replyWriter{p}}
+}
+
+type replyWriter struct{ p *Program }
+
+// Write gets whole messages. Quotes inside a JSON string are escaped, so only
+// the metadata of a result can match.
+func (w replyWriter) Write(b []byte) (int, error) {
+	n, err := os.Stdout.Write(b)
+	w.p.replies.Add(-int64(bytes.Count(b, []byte(`"`+outcomeKey+`":`))))
+	return n, err
+}
+
+func (replyWriter) Close() error { return nil }
+
+// countReplies counts a call from its start. The SDK writes no result for some
+// canceled calls. These stay in the count and cost Drain its full grace.
+func (p *Program) countReplies(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if method != "tools/call" {
+			return next(ctx, method, req)
+		}
+		p.replies.Add(1)
+		result, err := next(ctx, method, req)
+		if r, ok := result.(*mcp.CallToolResult); !ok || err != nil || r == nil || r.Meta[outcomeKey] == nil {
+			p.replies.Add(-1)
+		}
+		return result, err
 	}
 }
 
@@ -82,7 +162,6 @@ type programRequest struct {
 }
 
 func (p *Program) read(ctx context.Context, session string, r contract.Request) contract.Response {
-	unavailable := contract.Response{Version: r.Version, Outcome: contract.Refused, Reason: contract.BackendUnavailable}
 	pull := pullInput{Repository: r.Repository, PullRequest: r.PullRequest}
 	req, limit := programRequest{r.Version, session, r.Operation, pull}, readLimit
 	switch r.Operation {
@@ -91,6 +170,13 @@ func (p *Program) read(ctx context.Context, session string, r contract.Request) 
 	case contract.WaitEvent:
 		req.Arguments = waitInput{pullInput: pull, After: r.After, TimeoutMS: r.TimeoutMS}
 		limit = time.Duration(r.TimeoutMS)*time.Millisecond + waitMargin
+	}
+	return p.call(ctx, req, limit)
+}
+
+func (p *Program) call(ctx context.Context, req programRequest, limit time.Duration) contract.Response {
+	unavailable := contract.Response{Version: req.Version, Outcome: contract.Refused, Reason: contract.BackendUnavailable}
+	if req.Operation == contract.WaitEvent {
 		if !acquire(p.waits) {
 			return unavailable
 		}
@@ -101,9 +187,16 @@ func (p *Program) read(ctx context.Context, session string, r contract.Request) 
 	}
 	defer release(p.slots)
 
+	// Only its time limit ends a write. Its caller may be gone by then.
+	write := req.Operation == contract.OpPrepare
+	if write {
+		ctx = context.WithoutCancel(ctx)
+	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	defer context.AfterFunc(p.stop, cancel)()
+	if !write {
+		defer context.AfterFunc(p.stop, cancel)()
+	}
 	if p.stop.Err() != nil {
 		return unavailable
 	}
@@ -275,6 +368,10 @@ func decodePayload(op contract.Operation, raw json.RawMessage) (contract.Payload
 		return decode[contract.CheckList](raw)
 	case contract.WaitEvent:
 		return decode[contract.Event](raw)
+	case contract.OpPrepare:
+		return decode[contract.Prepared](raw)
+	case contract.OpPreview:
+		return decode[contract.Report](raw)
 	}
 	return nil, errors.New("no result type")
 }
