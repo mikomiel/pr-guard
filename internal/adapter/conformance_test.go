@@ -446,19 +446,11 @@ func wrongValue(path string, value any) string {
 // ask runs the program like the adapter, but shows what went wrong.
 func ask(t *testing.T, path string, version int, session, op, args string) []byte {
 	t.Helper()
-	limit := readLimit
-	switch contract.Operation(op) {
-	case contract.OpPrepare:
-		limit = writeLimit
-	case contract.OpRelease:
-		limit = endLimit
-	case contract.WaitEvent:
-		var wait waitInput
-		if err := json.Unmarshal([]byte(args), &wait); err != nil {
-			t.Fatal(err)
-		}
-		limit = time.Duration(wait.TimeoutMS)*time.Millisecond + waitMargin
+	var wait waitInput // Other operations have no timeout.
+	if err := json.Unmarshal([]byte(args), &wait); err != nil {
+		t.Fatal(err)
 	}
+	limit := timeLimit(contract.Operation(op), time.Duration(wait.TimeoutMS)*time.Millisecond)
 	if session != "" {
 		session = fmt.Sprintf(`"session":%q,`, session)
 	}
