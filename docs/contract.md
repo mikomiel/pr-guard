@@ -725,7 +725,8 @@ seen what it gives up. A program answers, for example:
 ```
 
 `kept` names the work of this workspace that still exists and is not in the target
-branch. It is always present, also when empty. Each entry appears once:
+branch, for example its remote branch. It is always present, also when empty. Each
+entry appears once:
 
 | `kind` | `name` |
 | --- | --- |
@@ -742,8 +743,8 @@ these in this order:
 | --- | --- |
 | The workspace has an open pull request, also with `discard`. | `pull_request_open` |
 | `discard` is not the current snapshot. | `stale_revision` for `discard` |
-| Without `discard`: there are uncommitted changes, or commits that are neither in the target branch nor in a closed or merged pull request. | `local_changes` |
-| There is an ignored file that the backend can neither keep nor create again, also with `discard`. | `local_changes` |
+| Without `discard`: there are uncommitted changes, or commits that exist only in the workspace. | `local_changes` |
+| There is an ignored file that the backend can neither keep nor create again, also with `discard`. `problems` names the file, relative to the workspace. Move or delete it, then retire again. | `local_changes` |
 | A program still uses the files. | `busy` |
 
 - **Without `discard`,** no work is lost. Without an entry in `kept`, the backend
@@ -761,6 +762,10 @@ these in this order:
 
 After `ok`, `lanes` no longer has the workspace. A backend must never use its handle
 again, so that a late repeat cannot remove another workspace.
+
+An interruption must leave the workspace either whole or gone, for example because the
+backend moves the directory away before it deletes it. Otherwise the backend records
+the accepted request and finishes the removal when the client repeats it.
 
 After an uncertain or lost reply, repeat the same request. `unknown_workspace` then
 means that the workspace is gone. An `uncertain` result can have a `kept` list, which
