@@ -500,9 +500,8 @@ If it is lost, the leases end by themselves.
 The backend's records of principals, holders, leases and writes outlive its
 process. It holds one lock per workspace for a whole write, until the processes
 that the write started have also ended. `prepare` and `publish` record the
-intended write before its first effect, and its end only when every effect is
-confirmed. Without that end, and with no write running, the workspace is
-`unresolved`.
+intended write before its first effect, and its end only when the evidence shows
+it. Without that end, and with no write running, the workspace is `unresolved`.
 
 Run `go test -race ./internal/sandbox -run TestOwnership` to exercise two
 principals, several connections, a changed clock, a restarted backend and
