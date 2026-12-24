@@ -22,6 +22,11 @@ const (
 	// StaleRevision reveals that the target exists, so a backend may use it only
 	// after it has authorized the caller.
 	StaleRevision Reason = "stale_revision"
+	// AmbiguousMatch means that more than one open pull request matches. A
+	// backend must never choose one.
+	AmbiguousMatch Reason = "ambiguous_match"
+	// PullRequestClosed means that the match is closed or merged.
+	PullRequestClosed Reason = "pull_request_closed"
 
 	// UnknownWorkspace means that no workspace has this handle or that it belongs
 	// to another principal. A backend must not tell the two apart in its reply.
@@ -51,6 +56,8 @@ var reasons = map[Reason]struct {
 	BackendUnavailable: {Refused, false},
 	NotFound:           {Refused, true},
 	StaleRevision:      {Refused, true},
+	AmbiguousMatch:     {Refused, true},
+	PullRequestClosed:  {Refused, true},
 	UnknownWorkspace:   {Refused, false},
 	NotHolder:          {Refused, false},
 	Held:               {Refused, false},
@@ -63,6 +70,7 @@ var argumentNames = map[string]bool{
 	"pull_request": true, "after": true, "timeout_ms": true,
 	"repository": true, "base": true, "handle": true,
 	"expected_tip": true, "snapshot": true, "paths": true,
+	"head": true, "hold": true,
 }
 
 // problem explains a rejected request. It never holds text from the caller:
