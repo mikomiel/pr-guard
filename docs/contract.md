@@ -187,8 +187,9 @@ For `refused`:
 | --- | --- | --- | --- |
 | `backend_unavailable` | No compatible backend is available. | | Try again later or report the problem. |
 | `not_found` | The target does not exist, or the caller may not know that it does. | yes | Check the argument. Do not conclude that the target does not exist. |
-| `stale_revision` | A commit ID or snapshot in the request is no longer current. | yes | Read the current state and decide again. Do not only replace the value. |
+| `stale_revision` | A commit ID or snapshot in the request is no longer current, or the forge does not show it yet. Reads do not use it. | yes | Read the current state and decide again. Do not only replace the value. |
 | `requirements_not_met` | The content or the state of the workspace does not meet a rule of the backend. | | Correct what [`problems`](#problems) says, then look at the current state. |
+| `ambiguous_match` | More than one open pull request matches the workspace. | yes | Ask a maintainer. Do not repeat the request. |
 | `pull_request_closed` | The pull request for this commit is closed or merged. | yes | Do not repeat the request. Read `lanes` and `workflow_status` to see which. |
 | `unknown_workspace` | No workspace has this handle, or the caller may not know that one does. | | Look for the workspace with `lanes`. Do not conclude that it does not exist. |
 | `not_holder` | Your connection does not [hold](#holder-and-lease) the workspace. | | Claim it, then look at its current state. |
@@ -196,7 +197,7 @@ For `refused`:
 | `busy` | A write to the workspace is running. | | Try again later. |
 | `unresolved` | An earlier write to the workspace has no confirmed end. | | For a publication, see [how to finish it](#an-unfinished-publication). Do not repeat another write. |
 
-The last seven are only for [workspace operations](#workspace-operations).
+The last eight are only for [workspace operations](#workspace-operations).
 
 A response can omit the reason or the field. More reasons can be added, so
 treat an unknown or missing reason as the plain outcome. Do not repeat an
@@ -371,10 +372,11 @@ go test ./internal/adapter -run TestConformance -v -args \
 
 With these flags, the test creates nothing. To also check `prepare`, add `-base`
 with the full commit ID of the repository's current tip. The test then creates
-two workspaces, which you must remove yourself. If the program returns their
-`path`, the test also adds a file to one and previews it. Otherwise, check the
-preview of a changed workspace yourself. The test skips operations that the
-program does not support.
+two workspaces, which you must remove yourself. It stops if `prepare` returns the
+same workspace twice or one that `lanes` already had. If the program returns their
+`path`, the test also adds a file to one, changes it and previews it each time.
+Otherwise, check the preview of a changed workspace yourself. The test skips
+operations that the program does not support.
 
 It checks the format and the refusals, but cannot tell whether an answer is true
 or a list is complete. A failure shows what is wrong, often with the program's
@@ -627,3 +629,109 @@ Run `go test -race ./internal/... -run TestPublish`. The [test backend](../inter
 owns a temporary worktree and a local bare remote. It accepts one fully staged
 change from a detached HEAD onto a branch already at the prepared base. It
 rechecks ownership, revisions, scope, snapshot and simulated checks before writing.
+
+### Forge writes
+
+These rules apply to every operation that makes one write to the forge:
+
+- The backend sets a time limit for its request to the forge. It answers
+  `uncertain` only after that request has ended or the backend has given it up.
+- You can then repeat the same request. The backend looks at the forge before it
+  writes.
+- An uncertain forge write does not make the workspace `unresolved`, so it does not
+  prevent a publication.
+
+Known limit: forges have no compare-and-swap for these writes. A write whose reply
+was lost can still arrive after its repeat. The effect is visible in the forge:
+
+| Late write | Effect | What the client does next |
+| --- | --- | --- |
+| `hold` | Another hold of yours, also after you released the first one. | Call `hold` to get its ID, then release it. |
+| `release_hold` | The hold is gone, even if a later `hold` confirmed it. The pull request can then be merged, and that cannot be undone. | Prevent this: repeat `release_hold` before a new [`hold`](#holds). |
+
+### Holds
+
+A hold keeps a pull request out of the merge queue. [Hold and release](../internal/contract/hold.go)
+version 1 place and remove one:
+
+```json
+{"handle":"work-1","head":"0123456789abcdef0123456789abcdef01234567"}
+{"handle":"work-1","head":"0123456789abcdef0123456789abcdef01234567","hold":3}
+```
+
+The first line is for `hold`, the second for `release_hold`. The backend checks the
+conditions below. Both are requests: they never approve or merge anything and never
+change permissions. Both results have `handle`, `head`, `repository`,
+`pull_request` and `hold`, the ID of the hold.
+
+`head` is the full ID of the published commit. The backend owns the repository,
+branch and target branch. The client cannot name a pull request. After the
+[conditions for every write](#workspace-operations), the backend
+checks that `head` is the current tip of the branch. It then looks for pull
+requests with the same repository, branch and target branch:
+
+- **One is open:** it is the match. If the forge still shows another head for it,
+  the backend refuses with `stale_revision`.
+- **More than one is open:** the backend refuses with `ambiguous_match`.
+- **None is open, but one with this exact head is closed or merged:** the backend
+  refuses with `pull_request_closed`.
+- **None matches:** the backend refuses with `not_found` for `handle`.
+
+The backend reads all matching pull requests, closed ones too, before it decides
+that none matches. If it cannot, it writes nothing and refuses with
+`backend_unavailable`. The forge can be behind right after a publication. The
+result is then `stale_revision`. If the published commit has not changed, repeat
+the same request after a short wait.
+
+The owner of a hold is the [principal](#holder-and-lease), not the connection.
+A new connection of the same principal can release it after it has claimed the
+workspace. The backend stores the owner so that it survives a restart. The client
+cannot name an owner.
+
+- **`hold`:** there is one hold for each owner and pull request. If the caller
+  already has one, the backend places nothing and answers `ok` with its ID, also
+  after new commits. If the caller has several, it returns the lowest ID.
+- **`release_hold`:** the backend removes only the named hold, and only if the
+  caller owns it. It checks the owner itself, because a forge can let anyone
+  release a hold. `remaining` tells which holds are left on the pull request:
+
+| `remaining` | Meaning | What the client does next |
+| --- | --- | --- |
+| `none` | No hold is left. | |
+| `self` | The caller has another hold, for example from a late write. Others can have one too. | Call `hold` to get its ID, then release it. |
+| `other` | Only other owners have a hold. | Leave it to them or ask a maintainer. |
+
+A later version can add values. Never treat an unknown one as `none`.
+
+After an uncertain `release_hold`, repeat it until the result is `ok` or `not_found`
+for `hold` before you call `hold` again. Otherwise the late release can remove the
+hold that `hold` confirmed, and the pull request can be merged.
+
+A backend must never use a hold ID again, so that a late release cannot remove a
+newer hold. A backend that cannot promise this must not offer `release_hold`.
+
+If the forge has only one shared hold for a pull request, for example a label, the
+backend keeps a record with its own ID for each hold. It removes the shared hold
+only when no hold is left. A shared hold that someone placed without the backend
+counts as a hold of another owner.
+
+A hold that does not exist and a hold of another owner give the same refusal,
+`not_found` for `hold`. There is one exception to the rule not to conclude
+anything from `not_found`: an ID that your own `hold` returned can only be missing
+because you or a maintainer released it. This is true only if the workspace still
+has the same `pull_request` as in that result. Otherwise the hold can still exist
+on the earlier, closed pull request. A repeated `release_hold` after a lost reply
+can also end with `not_found`.
+
+Only `ok` confirms a change, after the backend has read the holds back. An
+`uncertain` result names the pull request. For `hold` it has the ID if the hold was
+seen. For `release_hold` it has `remaining` if the holds could be read. The rules
+for every [forge write](#forge-writes) apply.
+
+Known limits of version 1:
+
+- An old repeated `hold` can place a hold again after a maintainer released the
+  first one.
+- The backend keeps no record of an uncertain `release_hold`. It cannot refuse a
+  `hold` that comes too early, and another connection of the same principal may
+  not know about the release.

@@ -268,6 +268,19 @@ func TestOwnershipPrincipal(t *testing.T) {
 	}
 }
 
+// Git must not run in the current directory of the caller.
+func TestNewNeedsAbsolutePath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, dir := range []string{"", "."} {
+		if _, err := New(t.Context(), dir, "alice"); err == nil {
+			t.Errorf("%q was accepted", dir)
+		}
+		if entries, err := os.ReadDir("."); err != nil || len(entries) != 0 {
+			t.Fatalf("%q changed the current directory: %v, %v", dir, entries, err)
+		}
+	}
+}
+
 // A handle must not show how many workspaces other principals have.
 func TestOwnershipHandles(t *testing.T) {
 	o := newOwnership(t)

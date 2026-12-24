@@ -29,11 +29,13 @@ const (
 	WaitEvent           Operation = "wait_event"
 
 	// Workspace operations. Read does not accept them.
-	OpPrepare Operation = "prepare"
-	OpPreview Operation = "preview"
-	OpPublish Operation = "publish"
-	OpClaim   Operation = "claim"
-	OpRelease Operation = "release"
+	OpPrepare     Operation = "prepare"
+	OpPreview     Operation = "preview"
+	OpPublish     Operation = "publish"
+	OpHold        Operation = "hold"
+	OpReleaseHold Operation = "release_hold"
+	OpClaim       Operation = "claim"
+	OpRelease     Operation = "release"
 )
 
 // Request contains only validated arguments for the selected operation. An empty
