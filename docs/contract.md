@@ -195,7 +195,7 @@ For `refused`:
 | `not_holder` | Your connection does not [hold](#holder-and-lease) the workspace. | | Claim it, then look at its current state. |
 | `held` | Another connection holds the workspace and its lease has not ended. | | Leave the files alone. Claim again later. |
 | `busy` | A write to the workspace is running. | | Try again later. |
-| `unresolved` | An earlier write to the workspace has no confirmed end. | | Find out what that write did. Do not repeat it. |
+| `unresolved` | An earlier write to the workspace has no confirmed end. | | For a publication, see [how to finish it](#an-unfinished-publication). Do not repeat another write. |
 
 The last eight are only for [workspace operations](#workspace-operations).
 
@@ -214,11 +214,11 @@ at most 5 entries:
 
 - `message` is one line of 1 to 500 characters for people and models. It is
   [text from the backend](#text-from-a-backend). A program must not depend on it.
-- `field` is optional. It names the argument to correct.
+- `field` is optional. It names the argument to correct or, for a
+  [publication](#publication), an input.
 
 The adapter leaves out an entry whose message breaks these rules, and every entry
-after the fifth. If `field` is not the name of an argument, it keeps only the
-message. The other outcomes have no problems. The command line shows them in its JSON output. MCP results do not show
+after the fifth. If `field` has no such name, it keeps only the message. The other outcomes have no problems. The command line shows them in its JSON output. MCP results do not show
 them yet.
 
 ## Contract version
@@ -407,7 +407,7 @@ operation itself:
 | `claim` and writes: a write to the workspace is running. | `busy` |
 | `claim`: another connection has a current lease. | `held` |
 | Writes: the caller is not the holder. | `not_holder` |
-| Writes: an earlier write is unresolved. | `unresolved` |
+| Writes: an earlier write is unresolved. [`publish`](#an-unfinished-publication) has an exception. | `unresolved` |
 
 A call without a label, such as one from the command line, can still read. `lanes`
 then never reports `self`, and `preview` works but does not renew a lease.
@@ -536,7 +536,7 @@ A program answers, for example:
     sends it.
 
 An input never asks for a permission. Only the operator can give one, outside this
-contract. Clients cannot send inputs yet.
+contract. The client sends the values with [`publish`](#publication).
 
 The backend checks ownership and reports the workspace, a snapshot ID,
 changes and requirements. Each change includes Git's two status columns
@@ -551,28 +551,90 @@ its remote, it also reports the tip and the inputs.
 It reports missing evidence rather than running checks. It compares against
 the prepared commit, refuses a moved HEAD and uses Git's rename detection.
 A move Git does not pair appears as separate removal and addition entries.
-The snapshot covers the base, index entries, status and working files in
+The snapshot covers the base, `tip`, index entries, status and working files in
 this fixture. It grants no permission: a publisher must recheck the current
 state and evidence independently.
 
 ### Publication
 
-[Publish](../internal/contract/publish.go) version 1 takes a workspace `handle`,
-full commit IDs `base` and `expected_tip`, the preview `snapshot` and an exact
-list of intended `paths` (both names for a rename). The backend owns the
-branch, destination and check evidence.
+[Publish](../internal/contract/publish.go) version 1 commits the change of a
+workspace, pushes the commit and opens a pull request if there is none:
+
+```json
+{"handle":"work-1","base":"0123456789abcdef0123456789abcdef01234567","expected_tip":"absent","snapshot":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff","paths":["main.go"],"title":"Fix the parser","body":"It failed on an empty line.","inputs":{"risk":"Only the parser changes."}}
+```
+
+| Argument | Value |
+| --- | --- |
+| `handle`, `base`, `snapshot` | As in the [preview](#preview). |
+| `expected_tip` | The `tip` of the preview: a full commit ID or `absent`. |
+| `paths` | Exactly the paths to publish, with both names of a rename. An empty list [finishes a publication](#an-unfinished-publication). |
+| `title` | Optional. The subject of the new commit and the title of a pull request that this call opens. An open pull request keeps its title. One line of 1 to 256 characters, without white space at the ends. |
+| `body` | Optional. The reason for the change, up to 60,000 bytes. It is not blank and has no control characters except line feeds and tabs. |
+| `inputs` | Optional. 1 to 32 values for the inputs of the preview, by name. Each has the form of `value` there. |
+
+The backend owns the branch, the destination and the check evidence. It never drops
+an input that it does not know. It answers `invalid_request` with `invalid_value` for
+`inputs` and says so in [`problems`](#problems). If it needs a title or an input that
+is missing, it answers `refused` with `requirements_not_met` and names it there.
+
+A program answers, for example:
+
+```json
+{"version":1,"outcome":"ok","data":{"handle":"work-1","base":"0123456789abcdef0123456789abcdef01234567","expected_tip":"absent","snapshot":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff","commit":"89abcdef0123456789abcdef0123456789abcdef","remote_tip":"89abcdef0123456789abcdef0123456789abcdef","repository":"sample","pull_request":7}}
+```
+
+- Only `ok` confirms a publication. `remote_tip` then equals `commit`.
+- `repository` and `pull_request` name the pull request. They are present together, or
+  both absent if the backend opens none.
+- An `uncertain` result can have `commit`, `remote_tip` or both. Its `remote_tip` is
+  the commit that the backend saw on the remote branch. That can be another commit, so
+  always compare the two. An absent or different tip does not prove that the push
+  failed.
+
+#### An unfinished publication
+
+The adapter and the backend never repeat a publication by themselves. The client
+decides, after an uncertain or lost reply:
+
+- **Repeat the same request** if nothing in the workspace has changed since.
+- **Send empty `paths`** to finish what is committed, also from another connection
+  after a [claim](#holder-and-lease). Take the other values from a new preview, and
+  leave out `title`, `body` and `inputs`: the backend uses those of its record. No new
+  commit is made.
+
+If the remote branch already has the commit, `commit` and `remote_tip` of the result
+are its current tip, which can equal `expected_tip`.
+
+The commit itself changes the snapshot. The backend therefore accepts an old
+`snapshot` if the workspace has no changes and its current commit is the recorded one.
+With paths, the request must also equal the recorded one. In every other case the
+snapshot must be current, or the answer is `stale_revision`. The same holds for
+`expected_tip`, unless the remote branch already has the commit. A repeat can therefore
+never publish a later edit.
+
+The backend records the request, the expected tip and the commit before each takes
+effect. If no write is running, it compares this record with the workspace and the
+remote before each claim, preview and write:
+
+| Evidence | Meaning |
+| --- | --- |
+| No commit was made. | The record is closed, and that of an unfinished publication below it applies again. Start again with a preview. |
+| The remote branch contains the commit, also below newer ones. | The push is confirmed and the record is closed. Empty `paths` open a missing pull request. |
+| The commit is only in the workspace, also below newer ones. | It stays `unresolved`, but `publish` is accepted: a repeat, empty `paths`, or a new change on top of the commit. |
+| The remote cannot be read, or the workspace's commit does not contain the recorded one. | It stays `unresolved`, and writes are refused. |
+
+Before `publish` pushes or opens a pull request, the backend reads the matching ones,
+closed ones too. If one with the recorded commit as its head is closed or merged, it
+closes the record, writes nothing and refuses with `pull_request_closed` for `handle`.
+
+Without a record, empty `paths` can only confirm a pull request that already exists.
+Otherwise the answer is `requirements_not_met`.
 
 Run `go test -race ./internal/... -run TestPublish`. The [test backend](../internal/sandbox/publish.go)
 owns a temporary worktree and a local bare remote. It accepts one fully staged
 change from a detached HEAD onto a branch already at the prepared base. It
 rechecks ownership, revisions, scope, snapshot and simulated checks before writing.
-
-Only `ok` confirms publication: `remote_tip` equals the new local `commit`. An
-`uncertain` result can include `commit`, `remote_tip` or both. Its `remote_tip`
-is the commit that the backend observed on the remote branch. That can be
-another commit, so always compare it with `commit`. An absent or different tip
-does not prove that the push failed. Reconcile before taking another action.
-The contract never retries automatically.
 
 ### Forge writes
 

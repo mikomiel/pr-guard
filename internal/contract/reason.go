@@ -76,6 +76,7 @@ var argumentNames = map[string]bool{
 	"pull_request": true, "after": true, "timeout_ms": true,
 	"repository": true, "base": true, "handle": true,
 	"expected_tip": true, "snapshot": true, "paths": true,
+	"title": true, "body": true, "inputs": true,
 	"head": true, "hold": true,
 }
 
@@ -112,8 +113,8 @@ type ProblemEntry struct {
 }
 
 // entries keeps the first problems that a client can show, and drops a field that
-// names no argument.
-func entries(reported *[]ProblemEntry) *[]ProblemEntry {
+// names no argument. For a publication it can also name an input.
+func entries(reported *[]ProblemEntry, inputs bool) *[]ProblemEntry {
 	if reported == nil {
 		return nil
 	}
@@ -122,7 +123,7 @@ func entries(reported *[]ProblemEntry) *[]ProblemEntry {
 		if !isLine(e.Message) {
 			continue
 		}
-		if !argumentNames[e.Field] {
+		if !argumentNames[e.Field] && !(inputs && isInputName(e.Field)) {
 			e.Field = ""
 		}
 		if kept = append(kept, e); len(kept) == maxProblems {
