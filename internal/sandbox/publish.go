@@ -135,15 +135,21 @@ func (p *Publisher) Publish(ctx context.Context, by Caller, req contract.Publish
 	if p.BeforeCommit != nil {
 		p.BeforeCommit()
 	}
+	// Commit exactly what the checks have seen, not a later edit.
+	tree, err := Git(ctx, path, "write-tree").Output()
+	r, ok = p.report(ctx, by, contract.PreviewRequest{Version: req.Version, Handle: req.Handle}, p.remoteTip).Data.(contract.Report)
+	if err != nil || !ok {
+		return refuse(req.Version, contract.BackendUnavailable)
+	}
+	if r.Snapshot != req.Snapshot {
+		refused.Reason, refused.Field = contract.StaleRevision, "snapshot"
+		return refused
+	}
 	if !p.mark(req.Handle, true) {
 		return refuse(req.Version, contract.BackendUnavailable)
 	}
 	accepted = true
 	unknown := contract.Response{Version: req.Version, Outcome: contract.Uncertain}
-	tree, err := Git(ctx, path, "write-tree").Output()
-	if err != nil {
-		return unknown
-	}
 	// Import a synthetic object without depending on the contributor's identity.
 	const who = "Example <example@example.com> 1000000002 +0000"
 	cmd := Git(ctx, path, "hash-object", "-w", "-t", "commit", "--stdin")

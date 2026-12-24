@@ -103,6 +103,12 @@ func (s *Sandbox) report(ctx context.Context, by Caller, req contract.PreviewReq
 	if err != nil || !ok {
 		return refused
 	}
+	for _, c := range list {
+		// The contract cannot name a nested repository or a path that is not UTF-8.
+		if !fs.ValidPath(c.Path) || (c.From != "" && !fs.ValidPath(c.From)) {
+			return refused
+		}
+	}
 	index, err := Git(ctx, path, "ls-files", "--stage", "-z").Output()
 	if err != nil {
 		return refused
