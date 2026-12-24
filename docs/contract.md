@@ -709,16 +709,18 @@ snapshot must be current, or the answer is `stale_revision`. The same holds for
 `expected_tip`, unless the remote branch already has the commit. A repeat can therefore
 never publish a later edit.
 
-The backend records the request, the expected tip and the commit before each takes
-effect. If no write is running, it compares this record with the workspace and the
-remote before each claim, preview and write:
+The backend records the request and the expected tip before the first effect. It
+records the commit before the push, or proves afterwards from the record, including the
+content, that the commit in the workspace is the recorded one. If no write is running,
+it compares this record with the workspace and the remote before each claim, preview and
+write:
 
 | Evidence | Meaning |
 | --- | --- |
 | No commit was made. | The record is closed, and that of an unfinished publication below it applies again. Start again with a preview. |
 | The remote branch contains the commit, also below newer ones. | The push is confirmed and the record is closed. Empty `paths` open a missing pull request. |
-| The commit is only in the workspace, also below newer ones. | It stays `unresolved`, but `publish` is accepted: a repeat, empty `paths`, or a new change on top of the commit. [`refresh`](#refresh-and-resolve) and [`retire`](#retire) with `discard` are accepted too. |
-| The remote cannot be read, or the workspace's commit does not contain the recorded one. | It stays `unresolved`, and writes are refused. |
+| The commit is only in the workspace, also below newer ones. | It stays `unresolved`, but `publish` finishes it with a repeat or with empty `paths`. [`refresh`](#refresh-and-resolve) and [`retire`](#retire) with `discard` are accepted too. A backend can also accept a new change on top of the commit. If it does not, it refuses that with `requirements_not_met` and says in [`problems`](#problems) what to do first. |
+| The remote cannot be read, the workspace's commit does not contain the recorded one, or the backend cannot prove which commit that is. | It stays `unresolved`, and writes are refused. |
 
 Before `publish` pushes or opens a pull request, the backend reads the matching ones,
 closed ones too. If one with the recorded commit as its head is closed or merged, it

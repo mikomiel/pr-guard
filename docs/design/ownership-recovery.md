@@ -110,9 +110,11 @@ connection, its process and its lock are gone.
   no reply. The write still runs to its end, and the client treats this like any
   other lost reply.
 - `prepare` and `publish` have several steps, so the backend keeps a record of
-  them. It records the intended write before its first effect, and each step
-  before it starts. It records the end only when the evidence shows it. Without an
-  end, and with no process still running, the write is *unresolved*.
+  them. It records the intended write before its first effect. For `publish`, it
+  records the commit before the push, or proves afterwards from the record, including
+  the content, that the commit in the workspace is the recorded one. It records the
+  end only when the evidence shows it. Without an end, and with no process still
+  running, the write is *unresolved*.
 - `claim` stays possible after the lease and reports an unresolved write. Until
   it is resolved, other writes to that workspace are refused, with the exceptions
   below. Reads still work.
@@ -133,13 +135,15 @@ remote, and closes the record if they prove the result. The
 [contract](../contract.md#an-unfinished-publication) lists the evidence. What is left is
 a commit that exists only in the workspace. The way out is one of these requests:
 
-- `publish`: the same request again, empty `paths`, or a new change on top;
+- `publish`: the same request again, empty `paths` or, if the backend accepts it, a new
+  change on top;
 - `refresh`, which brings in the target branch;
 - `retire` with `discard`, which gives the commit up.
 
 Only the client repeats a publication, and only an unchanged one: the rule that a
 write is never repeated automatically stays. If the remote cannot be read, the write
 stays unresolved, because neither an absent tip nor silence proves that a push failed.
+It also stays unresolved if the backend cannot prove which commit is the recorded one.
 
 An unfinished `prepare` stays unresolved and visible in `lanes`. No request continues
 it, so the operator removes it.
