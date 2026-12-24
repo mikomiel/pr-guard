@@ -16,7 +16,7 @@ report observations, not permission to publish or merge.
 | `status` | `{"pull_request":1}` | `conclusion`: one result for all checks together (`success`) |
 | `publish_requirements` | `{"pull_request":1}` | `required_checks`: `[{"name":"test"}]` |
 | `workflow_status` | `{"pull_request":1}` | `state` (`open`) and `draft` (`false`). A backend can add [`next_step`](#next-step) and [`findings`](#findings-and-excerpts). |
-| `ci_status` | `{"pull_request":1}` | `checks`: one entry with `name` (`test`), `run` and `attempt` (both 1) and `conclusion` (`success`). A backend can add an [`excerpt`](#findings-and-excerpts) to a failed check. |
+| `ci_status` | `{"pull_request":1}` | `checks`: one entry with `name` (`test`), `run` and `attempt` (both 1) and `conclusion` (`success`). A backend can add an [`excerpt`](#findings-and-excerpts) to a failed or canceled check. |
 | `wait_event` | `{"pull_request":1,"after":0,"timeout_ms":100}` | `cursor` and `event`. Except for a timeout, also `run` and `attempt`. |
 
 Every operation also accepts an optional [`repository`](#repositories). Missing
