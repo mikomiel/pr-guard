@@ -74,7 +74,7 @@ A backend that has no principals must refuse `claim`. Ownership then ends with
 the connection, as it does today. A backend that uses principals but finds none
 for a call refuses the call.
 
-Writes and `claim` are available only over MCP for now. A command line read has
+Writes and `claim` need the label of an MCP connection. A command line read has
 no label, so it shows `holder` as `other` during a live lease and `none`
 otherwise, never `self`.
 
