@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"time"
 )
 
@@ -19,6 +20,7 @@ const (
 	reviewed    = "sample-1"                                 // Its pull request has all changes.
 	workspace   = "sample-2"
 	merging     = "sample-3"                                 // A refresh has left a merge with a conflict.
+	logo        = "logo.png"                                 // In conflict there: one side has deleted it.
 	oldBase     = "00000000fedcba9876543210fedcba9876543210" // Where merging started.
 	mergeCommit = "11111111fedcba9876543210fedcba9876543210"
 	snapshot    = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
@@ -45,6 +47,8 @@ type arguments struct {
 	Hold        int64  `json:"hold"`
 	Step        string `json:"step"`
 	Discard     string `json:"discard"`
+
+	Keep []string `json:"keep"`
 }
 
 type reply struct {
@@ -225,10 +229,16 @@ func refresh(r request, args arguments) reply {
 	if refusal, ok := checkHolder(r, args.Handle); !ok {
 		return refusal
 	}
-	data := object{"repository": repository, "handle": args.Handle, "base": base, "head": oldBase, "state": "resolving", "paths": []string{"main.go"}}
+	data := object{"repository": repository, "handle": args.Handle, "base": base, "head": oldBase, "state": "resolving", "paths": []string{"main.go", logo}}
 	switch {
 	case r.Operation == "resolve" && args.Handle != merging:
 		return reply{Outcome: "refused", Reason: "requirements_not_met", Problems: []object{{"message": "No merge is held."}}}
+	// A real program also accepts an edit of this file, and refuses if main.go
+	// still has conflict markers.
+	case args.Step == "complete" && !slices.Equal(args.Keep, []string{logo}):
+		return reply{Outcome: "refused", Reason: "requirements_not_met", Problems: []object{
+			{"field": "keep", "message": "Only " + logo + " has a conflict without markers. Edit it, or send it in keep."},
+		}}
 	case r.Operation == "resolve":
 		delete(data, "paths")
 		if data["state"] = "aborted"; args.Step == "complete" {
@@ -271,7 +281,7 @@ func preview(args arguments) reply {
 			object{"status": "R ", "path": "docs/new.md", "from": "docs/old.md"})
 	case merging:
 		tip, start = "absent", oldBase
-		changes = append(changes, object{"status": "UU", "path": "main.go"})
+		changes = append(changes, object{"status": "UU", "path": "main.go"}, object{"status": "DU", "path": logo})
 	default:
 		return reply{Outcome: "refused", Reason: "unknown_workspace"}
 	}

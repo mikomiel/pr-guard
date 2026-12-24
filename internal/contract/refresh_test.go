@@ -19,7 +19,7 @@ func TestRefreshArguments(t *testing.T) {
 			if len(sent) != 0 || got != (Response{Version: 1, Outcome: Invalid, Reason: want.reason, Field: want.field}) {
 				t.Errorf("%s: sent %+v, got %+v", args, sent, got)
 			}
-		} else if len(sent) != 1 || sent[0] != req {
+		} else if len(sent) != 1 || !reflect.DeepEqual(sent[0], req) {
 			t.Errorf("%s: sent %+v, want %+v", args, sent, req)
 		}
 	}
@@ -50,15 +50,35 @@ func TestRefreshArguments(t *testing.T) {
 		`{"handle":"work-1","step":"advance"}`:                     {InvalidValue, "step"},
 		`{"handle":"work-1","step":true}`:                          {InvalidValue, "step"},
 		`{"handle":"work-1","step":"complete","paths":["a file"]}`: {UnknownField, ""},
+
+		`{"handle":"work-1","step":"complete","keep":["a file","docs/b"]}`:  {},
+		`{"handle":"work-1","step":"complete","keep":[]}`:                   {},
+		`{"handle":"work-1","step":"abort","keep":[]}`:                      {},
+		`{"handle":"work-1","step":"abort","keep":["a file"]}`:              {InvalidValue, "keep"},
+		`{"handle":"work-1","step":"complete","keep":null}`:                 {InvalidValue, "keep"},
+		`{"handle":"work-1","step":"complete","keep":"a file"}`:             {InvalidValue, "keep"},
+		`{"handle":"work-1","step":"complete","keep":[null]}`:               {InvalidValue, "keep"},
+		`{"handle":"work-1","step":"complete","keep":[1]}`:                  {InvalidValue, "keep"},
+		`{"handle":"work-1","step":"complete","keep":["a","b","a"]}`:        {InvalidValue, "keep"},
+		`{"handle":"work-1","step":"complete","keep":["../a"]}`:             {InvalidValue, "keep"},
+		`{"handle":"work-1","step":"complete","keep":["/srv/a"]}`:           {InvalidValue, "keep"},
+		`{"handle":"work-1","step":"complete","keep":["a/"]}`:               {InvalidValue, "keep"},
+		"{\"handle\":\"work-1\",\"step\":\"complete\",\"keep\":[\"\xff\"]}": {InvalidValue, "keep"},
+		`{"handle":"work-1","step":"complete","keep":["a"],"keep":["b"]}`:   {DuplicateField, "keep"},
 	} {
 		var sent []any
 		got := Resolve(t.Context(), func(_ context.Context, r ResolveRequest) Response {
 			sent = append(sent, r)
 			return refused
 		}, 1, []byte(args))
-		req := ResolveRequest{1, "work-1", "complete"}
+		req := ResolveRequest{Version: 1, Handle: "work-1", Step: "complete"}
 		if strings.Contains(args, "abort") {
 			req.Step = "abort"
+		}
+		if strings.Contains(args, `[]`) {
+			req.Keep = []string{}
+		} else if strings.Contains(args, "keep") {
+			req.Keep = []string{"a file", "docs/b"}
 		}
 		check(args, want, sent, req, got)
 	}

@@ -464,8 +464,8 @@ only on its two new workspaces:
 - It claims one of them from its own session and from another one, which the program
   must refuse.
 - It refreshes one of them. The program must refuse this from another session.
-- It asks for a hold, for the end of a merge and for a `retire` with a wrong snapshot.
-  The program must refuse all of these.
+- It asks for a hold, for the end of a merge that does not exist, and for a `retire` with
+  a wrong snapshot. The program must refuse all of these.
 - If the program returns the `path`, it adds a file, changes it and previews it each
   time. It never overwrites a file. Without `path`, check the preview of a changed
   workspace yourself.
@@ -854,11 +854,12 @@ conflict, `resolve` completes or aborts the merge:
 
 ```json
 {"handle":"work-1"}
-{"handle":"work-1","step":"complete"}
+{"handle":"work-1","step":"complete","keep":["logo.png"]}
 ```
 
 The first line is for `refresh`, the second for `resolve`. `step` is `complete` or
-`abort`. Both operations have the same kind of result, for example:
+`abort`. [`keep`](#conflicts-without-markers) is optional. Both operations have the same
+kind of result, for example:
 
 ```json
 {"version":1,"outcome":"ok","data":{"repository":"sample","handle":"work-1","base":"89abcdef0123456789abcdef0123456789abcdef","head":"0123456789abcdef0123456789abcdef01234567","state":"resolving","paths":["main.go"]}}
@@ -872,13 +873,13 @@ target branch that the request was about.
 | `current` | The workspace already had `base`, and nothing was pushed. | |
 | `updated` | The workspace now has `base`, or its commit was pushed. | Look at the result. Checks and reviews of an earlier commit do not count for the new one. |
 | `conflicted` | Local changes or commits conflict with `base` in `paths`. Nothing was changed. | Publish or undo the local changes, then refresh again. If there are none, prepare a new workspace. |
-| `resolving` | The files hold an unfinished merge with conflicts in `paths`. `head` has not changed. | Edit these files, then call `resolve`. |
+| `resolving` | The files hold an unfinished merge with conflicts in `paths`. `head` has not changed. | Edit these files or decide to [keep](#conflicts-without-markers) them, then call `resolve`. |
 | `aborted` | Only after `abort`: the workspace is as it was before the merge. | |
 
 `paths` is present only for `conflicted` and `resolving`, and then always. A backend can
-leave out files that are already resolved, so for `resolving` the list can be empty.
-`truncated` is `true` if the list is not complete, and left out otherwise. Never treat an
-unknown `state` as `current`.
+leave out files that are already resolved, so for `resolving` the list can be empty. It
+never leaves out one that still needs an edit or `keep`. `truncated` is `true` if the list
+is not complete, and left out otherwise. Never treat an unknown `state` as `current`.
 
 - **Push:** if the workspace has a remote branch, `refresh` and `complete` also push
   their result to it, never forced. With `ok`, the push is confirmed. A commit that an
@@ -893,7 +894,8 @@ unknown `state` as `current`.
 - **During a resolution,** the workspace is `unresolved`, and every write except
   `claim`, `refresh` and `resolve` is refused. `refresh` then returns the held merge.
   If the target branch has moved, it first moves the merge to the new tip and keeps
-  the resolved files.
+  the resolved files, or it refuses as described below. It never returns the merge with
+  the old tip, because `complete` would refuse that one again.
 - **`complete`** commits the merge. The client only edits files, or deletes them. It
   does not need to stage or commit anything.
 - **`abort`** gives up the edits in the files of the merge.
@@ -912,7 +914,7 @@ After the [conditions for every write](#workspace-operations), the backend check
 | `refresh`: the workspace has commits of its own but no remote branch, and the target branch has moved. The backend may refuse this or merge in the workspace. If the target branch has not moved, the state is `current`. | `requirements_not_met`. `problems` says to finish the publication first. |
 | `refresh`: a merge is held, and the backend cannot keep the resolved files on the new tip. Abort, then refresh again. | `requirements_not_met` |
 | `resolve`: a file outside the merge has changed. | `local_changes` |
-| `complete`: a conflict is not resolved. | `requirements_not_met` |
+| `complete`: a conflict is not resolved, or `keep` names a file that is not in conflict or still has markers. | `requirements_not_met`. `problems` names the file. |
 | `complete`: the target branch has moved. | `stale_revision`. Call `refresh`. |
 
 A refused request changes nothing. In three cases, a repeat alone does not help:
@@ -928,6 +930,27 @@ A refused request changes nothing. In three cases, a repeat alone does not help:
 - **Both sides have commits:** prepare a new workspace, copy the changes into it, and
   [retire](#retire) the old one. If the old one has an open pull request, first ask a
   maintainer to close it.
+
+#### Conflicts without markers
+
+A text conflict leaves conflict markers in the file. It is resolved when no marker is
+left. Other conflicts leave none, for example if one side has deleted the file, if it is
+a binary file or if its type has changed. Then an unchanged file can mean that the client
+wants it like this, or that nobody has looked at it. The client must therefore edit or
+delete the file, or name it in `keep`:
+
+- `keep` is a list of files in conflict that are right as they are now in the workspace,
+  or right to be absent. The [rules for paths](#preview) apply, and no path is there
+  twice. An empty list means the same as no list.
+- `keep` is only for `complete`. With `abort`, a path in it is `invalid_request` with
+  `invalid_value` for `keep`.
+- If such a file is unchanged and not in `keep`, the backend refuses `complete`.
+  `problems` then names the file and says to edit it or to send it in `keep`.
+- A file that the client has edited can also be in `keep`, but it does not have to be.
+- A refused `complete` does not record `keep`. After a `refresh`, look at the files again
+  and send the list again.
+
+#### After a lost reply
 
 After an uncertain or lost reply to `refresh` or to `complete`, call `refresh`. It is
 safe to repeat and returns the current state. After `abort`, repeat `abort`, because

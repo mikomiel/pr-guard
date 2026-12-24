@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -28,6 +29,7 @@ var writeTools = []struct {
 	{"release_hold", `{"handle":"work-1","head":"` + exampleHead + `","hold":3}`, heldTarget + `"hold":3,"remaining":"other"}`, uncertainRelease, true, true},
 	{"refresh", `{"handle":"work-1"}`, merged + `"state":"resolving","paths":["main.go"]}`, uncertainRefresh, false, true},
 	{"resolve", `{"handle":"work-1","step":"abort"}`, merged + `"state":"aborted"}`, uncertainResolve, true, false},
+	{"resolve", `{"handle":"work-1","step":"complete","keep":["logo.png"]}`, merged + `"state":"updated"}`, uncertainResolve, true, false},
 	{"retire", `{"handle":"work-1","discard":"` + exampleSnapshot + `"}`, `{"repository":"alpha","handle":"work-1","kept":[{"kind":"branch","name":"task/one"}]}`, uncertainRetire, true, true},
 }
 
@@ -39,6 +41,10 @@ func TestWriteTools(t *testing.T) {
 	hints := map[string]*mcp.ToolAnnotations{}
 	for _, tool := range list.Tools {
 		hints[tool.Name] = tool.Annotations
+		schema, _ := json.Marshal(tool.InputSchema)
+		if strings.Contains(string(schema), `"null"`) || !strings.Contains(string(schema), `"additionalProperties":false`) {
+			t.Errorf("%s allows null or unknown arguments: %s", tool.Name, schema)
+		}
 	}
 	for _, tc := range writeTools {
 		if h := hints[tc.name]; h == nil || h.ReadOnlyHint || h.IdempotentHint != tc.idempotent || h.DestructiveHint == nil || *h.DestructiveHint != tc.destructive || !*h.OpenWorldHint {
