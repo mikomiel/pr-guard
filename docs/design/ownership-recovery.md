@@ -4,11 +4,11 @@ Status: accepted by the maintainer on 2026-12-22 for
 [#40](https://github.com/mikomiel/pr-guard/issues/40). The
 [contract](../contract.md#workspace-operations) defines `claim`, `release` and
 leases. Only the synthetic [test backend](../../internal/sandbox/ownership.go)
-implements all of them. The adapter sends `release` to a
-[backend program](../contract.md#backend-programs), but no client can use `claim`
-yet. No live backend exists. The test backend also implements the part for #18, as
-[decided on 2026-12-24](#decided-on-2026-12-24). The parts for #17, #19 and #20 do not
-exist yet.
+implements all of them. With a
+[backend program](../contract.md#backend-programs), `claim` is a tool and the adapter
+sends `release`. No live backend exists. The test backend also implements the part for
+#18, as [decided on 2026-12-24](#decided-on-2026-12-24). The parts for #17, #19 and #20
+do not exist yet.
 
 ## Problem
 

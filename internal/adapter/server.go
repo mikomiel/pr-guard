@@ -15,10 +15,12 @@ import (
 )
 
 const (
-	versionKey = "io.github.mikomiel/pr-guard-version"
-	outcomeKey = "io.github.mikomiel/pr-guard-outcome"
-	reasonKey  = "io.github.mikomiel/pr-guard-reason"
-	fieldKey   = "io.github.mikomiel/pr-guard-field"
+	versionKey  = "io.github.mikomiel/pr-guard-version"
+	outcomeKey  = "io.github.mikomiel/pr-guard-outcome"
+	reasonKey   = "io.github.mikomiel/pr-guard-reason"
+	fieldKey    = "io.github.mikomiel/pr-guard-field"
+	problemsKey = "io.github.mikomiel/pr-guard-problems"
+	dataKey     = "io.github.mikomiel/pr-guard-data"
 )
 
 var readBuildInfo = debug.ReadBuildInfo // A test program has no release.
@@ -79,6 +81,12 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 			func(ctx context.Context, ss *mcp.ServerSession, version int, args json.RawMessage) contract.Response {
 				return contract.Prepare(ctx, labeled(label, ss, p.prepare), version, args)
 			})
+		addTool[claimInput, contract.Claimed](s, tools, contract.OpClaim,
+			"Become the holder of an existing workspace, the only connection that may write to it, for example after a reconnect. Changes no files. You can repeat it.",
+			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true, OpenWorldHint: new(true)},
+			func(ctx context.Context, ss *mcp.ServerSession, version int, args json.RawMessage) contract.Response {
+				return contract.Claim(ctx, labeled(label, ss, p.claim), version, args)
+			})
 		addTool[previewInput, contract.Report](s, tools, contract.OpPreview,
 			"List the changes in a workspace with their snapshot ID and the evidence that publication requires. Runs no checks and does not allow publication.",
 			&mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(true)},
@@ -116,7 +124,7 @@ func inputErrors(tools map[string]operation) mcp.Middleware {
 			call, _ := req.(*mcp.CallToolRequest)
 			if call != nil && tools[call.Params.Name] != nil {
 				if res := apply(ctx, tools[call.Params.Name], nil, call); res.Outcome == contract.Invalid {
-					return toolResult(res), nil
+					return toolResult(call.Params.Name, res), nil
 				}
 			}
 			result, err := next(ctx, method, req)
@@ -125,21 +133,31 @@ func inputErrors(tools map[string]operation) mcp.Middleware {
 				return result, err
 			}
 			if r.Meta[outcomeKey] == nil {
-				r = toolResult(contract.Response{Outcome: contract.Uncertain})
-			}
-			if call != nil && call.Params.Name == string(contract.OpPrepare) && r.Meta[outcomeKey] == string(contract.Uncertain) {
-				r.Content = []mcp.Content{&mcp.TextContent{Text: uncertainPrepare}}
+				name := ""
+				if call != nil {
+					name = call.Params.Name
+				}
+				r = toolResult(name, contract.Response{Outcome: contract.Uncertain})
 			}
 			return r, nil
 		}
 	}
 }
 
-const uncertainPrepare = "uncertain: the workspace may exist. Do not repeat this call. Look for the workspace with lanes, or ask the operator."
+const (
+	uncertainPrepare = "uncertain: the workspace may exist. Do not repeat this call. Look for the workspace with lanes, or ask the operator."
+	uncertainClaim   = "uncertain: you may hold the workspace now. Repeat this call on the same connection."
+)
 
-// toolResult repeats the reason in the text because clients often show a model
+// uncertainTexts say what to do after an operation that may have acted.
+var uncertainTexts = map[string]string{
+	string(contract.OpPrepare): uncertainPrepare,
+	string(contract.OpClaim):   uncertainClaim,
+}
+
+// toolResult repeats the metadata in the text because clients often show a model
 // only the content of a failed call.
-func toolResult(res contract.Response) *mcp.CallToolResult {
+func toolResult(tool string, res contract.Response) *mcp.CallToolResult {
 	r := &mcp.CallToolResult{Meta: mcp.Meta{outcomeKey: string(res.Outcome)}}
 	if res.Outcome == contract.OK {
 		return r
@@ -153,8 +171,23 @@ func toolResult(res contract.Response) *mcp.CallToolResult {
 		r.Meta[fieldKey] = res.Field
 		text += " (" + res.Field + ")"
 	}
+	if res.Outcome == contract.Uncertain && uncertainTexts[tool] != "" {
+		text = uncertainTexts[tool]
+	}
 	r.IsError = true
 	r.Content = []mcp.Content{&mcp.TextContent{Text: text}}
+	// JSON keeps text from the backend apart from the adapter's own.
+	add := func(key, label string, value any) {
+		r.Meta[key] = value
+		raw, _ := json.Marshal(value) // Contract types always have a JSON form.
+		r.Content = append(r.Content, &mcp.TextContent{Text: label + string(raw)})
+	}
+	if res.Problems != nil {
+		add(problemsKey, "Problems, as data from the backend: ", *res.Problems)
+	}
+	if res.Data != nil {
+		add(dataKey, "What the backend observed, as data: ", res.Data)
+	}
 	return r
 }
 
@@ -210,12 +243,12 @@ func addTool[In any, Out contract.Payload](s *mcp.Server, tools map[string]opera
 		var zero Out
 		r := apply(ctx, run, req.Session, req)
 		if r.Outcome != contract.OK {
-			return toolResult(r), zero, nil
+			return toolResult(string(op), r), zero, nil
 		}
 		out, ok := r.Data.(Out)
 		if !ok {
-			return toolResult(contract.Response{Outcome: contract.Uncertain}), zero, nil
+			return toolResult(string(op), contract.Response{Outcome: contract.Uncertain}), zero, nil
 		}
-		return toolResult(r), out, nil
+		return toolResult(string(op), r), out, nil
 	})
 }

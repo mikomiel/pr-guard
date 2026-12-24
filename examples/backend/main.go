@@ -76,6 +76,8 @@ func answer(r request) reply {
 	switch r.Operation {
 	case "prepare":
 		return prepare(r.Session, args)
+	case "claim":
+		return claim(r.Session, args)
 	case "preview":
 		return preview(args)
 	case "release":
@@ -84,11 +86,15 @@ func answer(r request) reply {
 	data := object{"synthetic": true, "repository": repository, "pull_request": pullRequest, "head": head}
 	switch r.Operation {
 	case "lanes":
+		holder := "none"
+		if r.Session != "" {
+			holder = "self" // See prepare.
+		}
 		data = object{"synthetic": true, "repositories": []string{repository}, "lanes": []object{
 			{"handle": reviewed, "repository": repository, "base": base, "created_at": "2026-01-01T00:00:00Z",
 				"holder": "none", "unresolved": false, "pull_request": pullRequest, "head": head},
 			{"handle": workspace, "repository": repository, "base": base, "created_at": "2026-01-02T00:00:00Z",
-				"holder": "none", "unresolved": false},
+				"holder": holder, "unresolved": false},
 		}}
 	case "status":
 		data["conclusion"] = "failure"
@@ -133,7 +139,8 @@ func answer(r request) reply {
 }
 
 // prepare always answers with the same workspace. A real program creates a new
-// one, makes the session its holder and records both. It can add the path.
+// one, makes the session its holder and records both. It can add the path. This
+// one has no records, so it treats every session as the holder of the workspace.
 func prepare(session string, args arguments) reply {
 	switch {
 	case session == "":
@@ -146,6 +153,18 @@ func prepare(session string, args arguments) reply {
 		}}
 	}
 	return reply{Outcome: "ok", Data: object{"repository": repository, "base": base, "handle": workspace}}
+}
+
+// claim refuses a workspace that another session holds, if the program has records.
+func claim(session string, args arguments) reply {
+	switch {
+	case session == "":
+		return reply{Outcome: "refused", Reason: "backend_unavailable"}
+	case args.Handle != reviewed && args.Handle != workspace:
+		return reply{Outcome: "refused", Reason: "unknown_workspace"}
+	}
+	return reply{Outcome: "ok", Data: object{"repository": repository, "base": base, "handle": args.Handle,
+		"lease_seconds": 1800, "unresolved": false, "taken_over": args.Handle == reviewed}}
 }
 
 func preview(args arguments) reply {

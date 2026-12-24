@@ -172,11 +172,11 @@ then pass the `cursor` of the last result. Reads do not consume events.
   `unknown_cursor` for `after`, or without a reason. Read the current state, for
   example with `status`, and start again with `after: 0`, which fits every head.
 - Cursors are ordered, but can have gaps. Do not calculate the next one.
-- An event has a higher cursor than `after`, and the `run` and `attempt` that
+- `ci_completed` has a higher cursor than `after`, and the `run` and `attempt` that
   it is about. Its `head` is the commit of that run.
-- If no event arrives within `timeout_ms`, `event` is `timeout`. The result then
-  has the cursor from `after`, no `run` or `attempt`, and the `head` at the end
-  of the wait. A timeout is not a failed check.
+- `timeout` and [`settled`](#waiting-until-settled) have the cursor from `after`, no
+  `run` or `attempt`, and the `head` at the end of the wait. A timeout is not a
+  failed check.
 
 If your client has a shorter timeout of its own, use a smaller `timeout_ms`.
 After a lost reply, repeat the wait with the same cursor.
@@ -207,7 +207,7 @@ the outcome is `uncertain`.
 
 | Outcome | Meaning |
 | --- | --- |
-| `ok` | The operation succeeded. Only this outcome has structured data. |
+| `ok` | The operation succeeded. Only this outcome has a structured result. |
 | `invalid_request` | The input was rejected. |
 | `refused` | The backend declined the request or was unavailable. |
 | `canceled` | The operation stopped before it had a result. |
@@ -224,10 +224,12 @@ MCP tool results carry these keys in `_meta`:
 | `io.github.mikomiel/pr-guard-outcome` | The outcome. Always present. |
 | `io.github.mikomiel/pr-guard-reason` | A [reason](#reasons), if one is known |
 | `io.github.mikomiel/pr-guard-field` | The argument that the reason is about, if one is known |
+| `io.github.mikomiel/pr-guard-problems` | The [`problems`](#problems) of an `invalid_request` or `refused`, if there are any |
+| `io.github.mikomiel/pr-guard-data` | Only for `uncertain`: what the backend observed, if it reports that. It does not confirm the operation. |
 
 The text of a failed call repeats these values for people and models. It can
 change, so a program must read them from `_meta`. The command line returns
-them as `outcome`, `reason` and `field` in its JSON output.
+them as `outcome`, `reason`, `field`, `problems` and `data` in its JSON output.
 
 ## Reasons
 
@@ -287,8 +289,8 @@ at most 5 entries:
   [publication](#publication), an input.
 
 The adapter leaves out an entry whose message breaks these rules, and every entry
-after the fifth. If `field` has no such name, it keeps only the message. The other outcomes have no problems. The command line shows them in its JSON output. MCP results do not show
-them yet.
+after the fifth. If `field` has no such name, it keeps only the message. The other
+outcomes have no problems.
 
 ## Contract version
 
@@ -361,9 +363,9 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
 - `version` repeats the version of the request.
 - Names are case-sensitive. A repeated name makes the reply invalid.
 - `data` has all [fields](#read-operations) of the result with the allowed
-  [values](#results). In a read, real data has `synthetic: false`. `prepare` and
-  `preview` have no such field. The text in `data` reaches the model, so follow the
-  rules for [text from a backend](#text-from-a-backend) and for
+  [values](#results). In a read, real data has `synthetic: false`. `prepare`,
+  `claim` and `preview` have no such field. The text in `data` reaches the model, so
+  follow the rules for [text from a backend](#text-from-a-backend) and for
   [findings and excerpts](#findings-and-excerpts). Never put errors or logs of the
   program itself there, and treat names that come from a forge as untrusted.
 - A program that does not support the version or the operation does nothing and
@@ -387,7 +389,7 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
 | Limit | Value |
 | --- | --- |
 | Run time of a read or `preview` | 5 minutes |
-| Run time of `prepare` | 10 minutes |
+| Run time of `prepare` or `claim` | 10 minutes |
 | Run time of `release` | 5 seconds |
 | Run time of `wait_event` | `timeout_ms` plus 60 seconds |
 | Request and reply | 1 MiB each |
@@ -415,8 +417,8 @@ Otherwise the adapter can wait to write a reply and does not end before a signal
 
 ### A program that writes
 
-`prepare` is a write. Only its time limit stops it, not a cancellation, a
-disconnect or the first signal. The adapter can therefore run up to 10 minutes
+`prepare` and `claim` are writes. Only the time limit stops them, not a cancellation,
+a disconnect or the first signal. The adapter can therefore run up to 10 minutes
 longer than its client. A client can also kill it earlier. The write then
 continues without a time limit from the adapter, so the program needs its own.
 
@@ -424,7 +426,8 @@ The program must check the conditions of [workspace operations](#workspace-opera
 and keep the records and locks that [Holder and lease](#holder-and-lease)
 describes. Several adapters can start it at the same time.
 
-A client that cancels or loses a `prepare` must assume that it may have happened.
+A client that cancels or loses a write must assume that it may have happened. After a
+`claim`, the same connection can repeat the call. After a `prepare`, it must not.
 
 ### Write and check a program
 
@@ -437,9 +440,11 @@ adapter. Name a repository and a pull request that the program can read. Choose
 one that gets no push during the test, because a push can make a cursor invalid:
 
 ```sh
-go test ./internal/adapter -run TestConformance -v -args \
+go test ./internal/adapter -run TestConformance -timeout 0 -v -args \
   -backend=/usr/local/bin/my-backend -repository=sample -pull-request=7
 ```
+
+Keep `-timeout 0`: each request has its own time limit, so the test process needs none.
 
 With these flags, the test creates nothing. To also check `prepare`, add `-base`
 with the full commit ID of the repository's current tip. The test then creates
@@ -448,12 +453,14 @@ same workspace twice or one that `lanes` already had.
 
 The test also adds a file to the second one, changes it and previews it each time. It
 does this only if the program supports `lanes` and returns a `path`. `lanes` must show
-the workspace with the same `repository`, `base` and `path`, and not with the `holder`
-`other`. No other workspace may have the same directory. If one of these is wrong, the
+the workspace with the same `repository`, `base` and `path`, and with the `holder`
+`self`. No other workspace may have the same directory. If one of these is wrong, the
 test stops before it writes. It never overwrites a file. If the program has no `lanes`
 or no `path`, check the preview of a changed workspace yourself.
 
-The test skips operations that the program does not support.
+If the program supports `claim`, the test claims the second workspace from its own
+session and from another one, which the program must refuse. The test skips operations
+that the program does not support.
 
 It checks the format and the refusals, but cannot tell whether an answer is true
 or a list is complete. A failure shows what is wrong, often with the program's
@@ -463,9 +470,8 @@ exit status. Both can contain private data.
 ## Workspace operations
 
 With a [backend program](#backend-programs), the MCP server also offers the tools
-`prepare` and `preview`. They have no command line form. The other operations here
-are only contracts so far. Test backends implement `claim`, `publish` and `release`.
-Until `claim` is a tool, no other connection can take over a workspace. The
+`prepare`, `claim` and `preview`. They have no command line form. The other operations
+here are only contracts so far. Test backends implement `publish`. The
 [ownership design](design/ownership-recovery.md) explains why the rules below
 exist. A backend must check these conditions in this order, before those of the
 operation itself:
@@ -515,6 +521,10 @@ forge state and does not continue unfinished work. It returns `repository`,
 
 After a lost or uncertain reply, the same connection can repeat the claim. It
 gets the same `taken_over`.
+
+After a reconnect, find the workspace with `lanes` and claim it. While the lease of
+the old connection lasts, the answer is `held`. After a claim with `taken_over`, look
+at the files and the preview before you change anything.
 
 When a connection has ended and its writes have finished, the adapter sends
 `release` once. It has no arguments and returns no data. The backend removes this

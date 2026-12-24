@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -39,8 +40,10 @@ func callTool(t *testing.T, ctx context.Context, cs *mcp.ClientSession, name, ar
 
 func TestWorkspaceTools(t *testing.T) {
 	report := strings.Replace(workspaceData, `{`, `{"snapshot":"`+otherHead+`","changes":[{"status":"R ","path":"b","from":"a"}],"requirements":[{"name":"CI / test","evidence":"missing"}],`, 1)
+	claimed := strings.Replace(workspaceData, `{`, `{"lease_seconds":1800,"unresolved":true,"taken_over":true,`, 1)
 	p, dir := testProgram(t, `cat > "$d/request"; case "$(cat "$d/request")" in
 		*'"prepare"'*) echo '`+prepareReply+`';;
+		*'"claim"'*) echo '{"version":1,"outcome":"ok","data":`+claimed+`}';;
 		*'"preview"'*) echo '{"version":1,"outcome":"ok","data":`+report+`}';;
 		*) echo '`+statusReply+`';; esac`)
 	server := NewProgramServer(p)
@@ -51,14 +54,14 @@ func TestWorkspaceTools(t *testing.T) {
 	}
 	found := 0
 	for _, tool := range list.Tools {
-		if hints := tool.Annotations; tool.Name == "prepare" || tool.Name == "preview" {
+		if hints := tool.Annotations; tool.Name == "prepare" || tool.Name == "claim" || tool.Name == "preview" {
 			found++
-			if hints.ReadOnlyHint != (tool.Name == "preview") || hints.IdempotentHint || (tool.Name == "prepare" && (hints.DestructiveHint == nil || *hints.DestructiveHint)) {
+			if hints.ReadOnlyHint != (tool.Name == "preview") || hints.IdempotentHint != (tool.Name == "claim") || (tool.Name != "preview" && (hints.DestructiveHint == nil || *hints.DestructiveHint)) {
 				t.Errorf("%s: %+v", tool.Name, hints)
 			}
 		}
 	}
-	if found != 2 || len(list.Tools) != 8 {
+	if found != 3 || len(list.Tools) != 9 {
 		t.Errorf("%d tools, %d for workspaces", len(list.Tools), found)
 	}
 
@@ -67,6 +70,7 @@ func TestWorkspaceTools(t *testing.T) {
 		{"status", `{"pull_request":1}`, ""},
 		{"prepare", prepareArgs, locatedData},
 		{"prepare", `{"repository":"alpha"}`, locatedData},
+		{"claim", `{"handle":"work-1"}`, claimed},
 		{"preview", `{"handle":"work-1"}`, report},
 	} {
 		_, data := callTool(t, ctx, cs, tc.name, tc.args)
@@ -94,6 +98,7 @@ func TestWorkspaceTools(t *testing.T) {
 		{"prepare", `{"base":"` + exampleHead + `"}`, "invalid_request: missing_field (repository)"},
 		{"prepare", strings.Replace(prepareArgs, "{", `{"path":"synthetic-marker",`, 1), "invalid_request: unknown_field"},
 		{"prepare", `{"repository":"alpha","base":"main"}`, "invalid_request: invalid_value (base)"},
+		{"claim", `{"handle":"work-1","session":"synthetic-marker"}`, "invalid_request: unknown_field"},
 		{"preview", `{"handle":"../work-1"}`, "invalid_request: invalid_value (handle)"},
 	} {
 		if text, _ := callTool(t, ctx, cs, tc.name, tc.args); text != tc.want {
@@ -126,7 +131,7 @@ func TestWorkspaceFailures(t *testing.T) {
 	// A program that was written for the reads only.
 	p, _ := testProgram(t, `case "$(cat)" in *'"status"'*) echo '`+statusReply+`';; *) echo '{"version":1,"outcome":"refused","reason":"backend_unavailable"}';; esac`)
 	ctx, cs := connect(t, NewProgramServer(p))
-	for _, tc := range []struct{ name, args string }{{"prepare", prepareArgs}, {"preview", `{"handle":"work-1"}`}} {
+	for _, tc := range []struct{ name, args string }{{"prepare", prepareArgs}, {"claim", `{"handle":"work-1"}`}, {"preview", `{"handle":"work-1"}`}} {
 		if text, _ := callTool(t, ctx, cs, tc.name, tc.args); text != "refused: backend_unavailable" {
 			t.Errorf("%s with an old program: %q", tc.name, text)
 		}
@@ -141,8 +146,90 @@ func TestWorkspaceFailures(t *testing.T) {
 		if text, _ := callTool(t, ctx, cs, "prepare", prepareArgs); text != uncertainPrepare {
 			t.Errorf("%s: %q", name, text)
 		}
+		if text, _ := callTool(t, ctx, cs, "claim", `{"handle":"work-1"}`); text != uncertainClaim {
+			t.Errorf("%s: claim: %q", name, text)
+		}
 		if text, _ := callTool(t, ctx, cs, "preview", `{"handle":"work-1"}`); text != "uncertain" {
 			t.Errorf("%s: preview: %q", name, text)
+		}
+	}
+}
+
+// Each connection has an adapter process of its own.
+func TestClaimAfterReconnect(t *testing.T) {
+	first, dir := testProgram(t, `r=$(cat); s=${r#*'"session":"'}; s=${s%%'"'*}; old=$(cat "$d/holder" 2>/dev/null)
+		case "$r" in
+		*'"prepare"'*) echo "$s" > "$d/holder"; echo '`+prepareReply+`';;
+		*'"release"'*) echo none > "$d/holder"; echo '{"version":1,"outcome":"ok"}';;
+		*) if [ "$old" != "$s" ] && [ "$old" != none ]; then echo '{"version":1,"outcome":"refused","reason":"held"}'; exit; fi
+			echo "$s" > "$d/holder"; [ "$old" = "$s" ] && taken=false || taken=true
+			echo '{"version":1,"outcome":"ok","data":{"lease_seconds":60,"unresolved":false,"taken_over":'$taken',`+workspaceData[1:]+`}';; esac`)
+	second, err := NewProgram(t.Context(), first.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := NewProgramServer(first)
+	ctx, old := connect(t, server)
+	_, cs := connect(t, NewProgramServer(second))
+	const args = `{"handle":"work-1"}`
+	callTool(t, ctx, old, "prepare", prepareArgs)
+	if _, data := callTool(t, ctx, old, "claim", args); !strings.Contains(data, `"taken_over":false`) {
+		t.Errorf("claim by the holder: %s", data)
+	}
+	if text, _ := callTool(t, ctx, cs, "claim", args); text != "refused: held" {
+		t.Errorf("claim before the first connection ends: %q", text)
+	}
+	for ss := range server.Sessions() {
+		first.End(ss)
+	}
+	if text, data := callTool(t, ctx, cs, "claim", args); !strings.Contains(data, `"taken_over":true`) {
+		t.Errorf("claim after a reconnect: %q in %s", text, dir)
+	}
+}
+
+// A client gets everything that the backend says about a failure, in the text and
+// in the metadata.
+func TestFailureDetails(t *testing.T) {
+	seen := contract.Publication{Handle: "work-1", Base: exampleHead, ExpectedTip: exampleHead, Snapshot: otherHead, Commit: exampleHead}
+	problems := []contract.ProblemEntry{{Field: "paths", Message: "Add main.go."}, {Message: "A \"quoted\" rule."}}
+	for name, tc := range map[string]struct {
+		op   contract.Operation
+		res  contract.Response
+		text []string
+		meta string
+	}{
+		"uncertain": {contract.OpPublish, contract.Response{Outcome: contract.Uncertain, Data: seen},
+			[]string{"uncertain", `What the backend observed, as data: {"handle":"work-1","base":"` + exampleHead + `","expected_tip":"` + exampleHead + `","snapshot":"` + otherHead + `","commit":"` + exampleHead + `"}`},
+			`{"` + outcomeKey + `":"uncertain","` + dataKey + `":{"handle":"work-1","base":"` + exampleHead + `","expected_tip":"` + exampleHead + `","snapshot":"` + otherHead + `","commit":"` + exampleHead + `"}}`},
+		"uncertain prepare": {contract.OpPrepare, contract.Response{Outcome: contract.Uncertain}, []string{uncertainPrepare}, `{"` + outcomeKey + `":"uncertain"}`},
+		"refused": {contract.OpPublish, contract.Response{Outcome: contract.Refused, Reason: contract.RequirementsNotMet, Problems: &problems},
+			[]string{"refused: requirements_not_met", `Problems, as data from the backend: [{"field":"paths","message":"Add main.go."},{"message":"A \"quoted\" rule."}]`},
+			`{"` + outcomeKey + `":"refused","` + reasonKey + `":"requirements_not_met","` + problemsKey + `":[{"field":"paths","message":"Add main.go."},{"message":"A \"quoted\" rule."}]}`},
+	} {
+		tools := map[string]operation{}
+		s := mcp.NewServer(&mcp.Implementation{Name: "example", Version: "1"}, nil)
+		addTool[previewInput, contract.Publication](s, tools, tc.op, "", nil,
+			func(context.Context, *mcp.ServerSession, int, json.RawMessage) contract.Response { return tc.res })
+		s.AddReceivingMiddleware(inputErrors(tools))
+		ctx, cs := connect(t, s)
+		r, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: string(tc.op), Arguments: json.RawMessage(`{"handle":"work-1"}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var text []string
+		for _, c := range r.Content {
+			text = append(text, c.(*mcp.TextContent).Text)
+		}
+		var want any
+		must(t, json.Unmarshal([]byte(tc.meta), &want))
+		got := map[string]any{}
+		for key, value := range r.Meta { // The SDK can add keys of its own.
+			if strings.HasPrefix(key, "io.github.mikomiel/") {
+				got[key] = value
+			}
+		}
+		if !r.IsError || r.StructuredContent != nil || !slices.Equal(text, tc.text) || !equalJSON(got, want) {
+			t.Errorf("%s: got %q, %v, want %q, %v", name, text, got, tc.text, want)
 		}
 	}
 }
@@ -151,7 +238,7 @@ func TestWorkspaceFailures(t *testing.T) {
 func TestWriteRunsToItsEnd(t *testing.T) {
 	const script = `touch "$d/started"; sleep 0.4; echo '` + prepareReply + `'`
 	prepare := contract.PrepareRequest{Version: 1, Repository: "alpha", Base: exampleHead}
-	for _, name := range []string{"cancel", "stop"} {
+	for _, name := range []string{"cancel", "stop", "unknown operation"} {
 		p, dir := testProgram(t, script)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -159,7 +246,13 @@ func TestWriteRunsToItsEnd(t *testing.T) {
 			p.stop, ctx = ctx, t.Context()
 		}
 		write, read := make(chan contract.Outcome, 1), make(chan contract.Outcome, 1)
-		go func() { write <- p.prepare(ctx, Identity{}, prepare).Outcome }()
+		go func() {
+			if name == "unknown operation" { // Not known to be a read.
+				write <- p.call(ctx, programRequest{Version: 1, Operation: "other"}, writeLimit).Outcome
+				return
+			}
+			write <- p.prepare(ctx, Identity{}, prepare).Outcome
+		}()
 		go func() {
 			read <- p.preview(ctx, Identity{}, contract.PreviewRequest{Version: 1, Handle: "work-1"}).Outcome
 		}()
@@ -168,7 +261,7 @@ func TestWriteRunsToItsEnd(t *testing.T) {
 		if got := <-read; got != contract.Canceled {
 			t.Errorf("%s: preview %s", name, got)
 		}
-		if got := <-write; got != contract.OK {
+		if got := <-write; got != contract.OK && name != "unknown operation" || got == contract.Canceled {
 			t.Errorf("%s: prepare %s", name, got)
 		}
 		if name == "stop" {

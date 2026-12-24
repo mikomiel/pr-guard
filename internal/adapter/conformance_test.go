@@ -151,11 +151,25 @@ func TestConformance(t *testing.T) {
 			t.Errorf("got %+v, want refused with unknown_workspace", res)
 		}
 	})
+	t.Run("claim of an unknown handle", func(t *testing.T) {
+		const args = `{"handle":"pr-guard-does-not-exist"}`
+		res := askSession(t, path, testSession, "claim", args)
+		if res.Reason == contract.BackendUnavailable {
+			t.Skip("the program does not support claim")
+		}
+		supported["claim"] = true
+		if res.Outcome != contract.Refused || res.Reason != contract.UnknownWorkspace {
+			t.Errorf("got %+v, want refused with unknown_workspace", res)
+		}
+		if res := askSession(t, path, "", "claim", args); res.Outcome != contract.Refused || res.Reason != contract.BackendUnavailable {
+			t.Errorf("without a session: got %+v, want refused with backend_unavailable", res)
+		}
+	})
 	t.Run("workspace", func(t *testing.T) {
 		if base == "" {
 			t.Skip("creates a workspace, so it needs -base")
 		}
-		checkWorkspace(t, path, repo, base, supported["preview"])
+		checkWorkspace(t, path, repo, base, supported)
 	})
 	// Last, because it ends the lease of the new workspace.
 	t.Run("release", func(t *testing.T) {
@@ -173,7 +187,7 @@ const testSession = "00000000000000000000000000000000000000000000000000000000000
 
 // checkWorkspace creates one workspace, but only after the program has refused
 // the requests that must not create one.
-func checkWorkspace(t *testing.T, path, repo, base string, previews bool) {
+func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]bool) {
 	prepare := func(session, repo, base string) contract.Response {
 		return askSession(t, path, session, "prepare", fmt.Sprintf(`{"repository":%q,"base":%q}`, repo, base))
 	}
@@ -240,9 +254,9 @@ func checkWorkspace(t *testing.T, path, repo, base string, previews bool) {
 	if listed {
 		after := lanes()
 		if !slices.ContainsFunc(after, func(l contract.Lane) bool {
-			return l.Handle == created.Handle && l.Repository == repo && l.Base == base && l.Path == created.Path && l.Holder != contract.HolderOther
+			return l.Handle == created.Handle && l.Repository == repo && l.Base == base && l.Path == created.Path && l.Holder == contract.HolderSelf
 		}) {
-			t.Fatalf("lanes does not show the workspace %+v: %+v", created, after)
+			t.Fatalf("lanes does not show the workspace %+v with the holder self: %+v", created, after)
 		}
 		for _, l := range slices.Concat(before, after, []contract.Lane{{Handle: other.Handle, Path: other.Path}}) {
 			if l.Handle != created.Handle && samePath(l.Path, created.Path) {
@@ -250,10 +264,13 @@ func checkWorkspace(t *testing.T, path, repo, base string, previews bool) {
 			}
 		}
 	}
+	if supported["claim"] {
+		checkClaim(t, path, created.Workspace)
+	}
 	preview := func() contract.Report {
 		res := askSession(t, path, testSession, "preview", fmt.Sprintf(`{"handle":%q}`, created.Handle))
 		report, _ := res.Data.(contract.Report)
-		if (previews || res.Reason != contract.BackendUnavailable) && report.Workspace != created.Workspace {
+		if (supported["preview"] || res.Reason != contract.BackendUnavailable) && report.Workspace != created.Workspace {
 			t.Errorf("preview: got %+v, want a report for %+v", res, created)
 		}
 		return report
@@ -282,6 +299,21 @@ func checkWorkspace(t *testing.T, path, repo, base string, previews bool) {
 			t.Errorf("preview after writing %q to %s: got %+v, want this change and another snapshot", content, name, next)
 		}
 		last = next.Snapshot
+	}
+}
+
+// checkClaim claims a workspace that testSession holds.
+func checkClaim(t *testing.T, path string, w contract.Workspace) {
+	args := fmt.Sprintf(`{"handle":%q}`, w.Handle)
+	if *backendPath != "" { // The example has no records of its holders.
+		other := strings.Replace(testSession, "1", "2", 1)
+		if res := askSession(t, path, other, "claim", args); res.Outcome != contract.Refused || res.Reason != contract.Held {
+			t.Errorf("claim by another session: got %+v, want refused with held", res)
+		}
+	}
+	res := askSession(t, path, testSession, "claim", args)
+	if claimed, _ := res.Data.(contract.Claimed); claimed.Workspace != w || claimed.TakenOver || claimed.Unresolved {
+		t.Errorf("claim by the holder: got %+v, want ok for %+v, not taken over or unresolved", res, w)
 	}
 }
 
@@ -379,6 +411,8 @@ func askSession(t *testing.T, path, session, op, args string) (res contract.Resp
 	switch contract.Operation(op) {
 	case contract.OpPrepare:
 		res = contract.Prepare(ctx, func(context.Context, contract.PrepareRequest) contract.Response { return reply }, version, []byte(args))
+	case contract.OpClaim:
+		res = contract.Claim(ctx, func(context.Context, contract.ClaimRequest) contract.Response { return reply }, version, []byte(args))
 	case contract.OpPreview:
 		res = contract.Preview(ctx, func(context.Context, contract.PreviewRequest) contract.Response { return reply }, version, []byte(args))
 	case contract.OpRelease:
