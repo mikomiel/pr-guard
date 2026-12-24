@@ -231,18 +231,28 @@ func apply(ctx context.Context, op operation, ss *mcp.ServerSession, req *mcp.Ca
 	return op(ctx, ss, version, args)
 }
 
-// outputSchema describes Out as the SDK does, with two changes. Lists are never
-// null, because the contract rejects a null list. Objects can have more fields,
-// so that a client with an older schema accepts a result from a newer version.
-func outputSchema[Out any]() *jsonschema.Schema {
-	s, err := jsonschema.For[Out](nil)
+// inputSchema describes In as the SDK does, but lists are never null, because the
+// contract rejects a null list.
+func inputSchema[In any]() *jsonschema.Schema {
+	s, err := jsonschema.For[In](nil)
 	if err != nil {
 		panic(err) // The types are fixed, so this is a programming error.
 	}
-	s.AdditionalProperties = nil
 	for _, p := range s.Properties {
 		if slices.Equal(p.Types, []string{"null", "array"}) {
 			p.Type, p.Types = "array", nil
+		}
+	}
+	return s
+}
+
+// outputSchema is inputSchema for objects that can have more fields, so that a
+// client with an older schema accepts a result from a newer version.
+func outputSchema[Out any]() *jsonschema.Schema {
+	s := inputSchema[Out]()
+	s.AdditionalProperties = nil
+	for _, p := range s.Properties {
+		if p.Type == "array" {
 			p.Items.AdditionalProperties = nil
 		}
 	}
@@ -272,7 +282,7 @@ func addWorkspaceTool[In any, Out contract.Payload, Req any](s *mcp.Server, tool
 func addTool[In any, Out contract.Payload](s *mcp.Server, tools map[string]operation, op contract.Operation, description string, hints *mcp.ToolAnnotations, run operation) {
 	tools[string(op)] = run
 	mcp.AddTool(s, &mcp.Tool{
-		Name: string(op), Description: description, OutputSchema: outputSchema[Out](), Annotations: hints,
+		Name: string(op), Description: description, InputSchema: inputSchema[In](), OutputSchema: outputSchema[Out](), Annotations: hints,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, _ In) (*mcp.CallToolResult, Out, error) {
 		var zero Out
 		r := apply(ctx, run, req.Session, req)

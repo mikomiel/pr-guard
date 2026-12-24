@@ -110,6 +110,14 @@ func TestWriteTools(t *testing.T) {
 func TestPublishWithoutPaths(t *testing.T) {
 	p, dir := testProgram(t, `cat > "$d/request"; echo '{"version":1,"outcome":"refused","reason":"requirements_not_met","problems":[{"field":"risk","message":"Say it."}]}'`)
 	ctx, cs := connect(t, NewProgramServer(p))
+	list, err := cs.ListTools(ctx, nil)
+	must(t, err)
+	for _, tool := range list.Tools {
+		schema, _ := json.Marshal(tool.InputSchema)
+		if strings.Contains(string(schema), `"null"`) || !strings.Contains(string(schema), `"additionalProperties":false`) {
+			t.Errorf("%s allows null or unknown arguments: %s", tool.Name, schema)
+		}
+	}
 	for paths, want := range map[string]string{
 		`[]`:   `[{"field":"risk","message":"Say it."}]`,
 		`null`: "", // Never reaches the program.
