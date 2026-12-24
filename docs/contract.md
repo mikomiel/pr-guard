@@ -51,6 +51,7 @@ target does not exist, the answer is `not_found`, also with the argument in `fie
 | `pull_request` | 1 to 9007199254740991 | Only 1. Others are `not_found`. |
 | `after` | 0 to 9007199254740991 | 0 or 1. Others are `unknown_cursor`. |
 | `timeout_ms` | 1 to 7200000 (2 hours) | 1 to 30000 |
+| `hold` | 1 to 9007199254740991 | Only a [backend program](#backend-programs) has [holds](#holds). |
 
 9007199254740991 is 2^53 - 1, the largest integer that every JSON client can
 represent exactly. Every number in a result has the same limit.
@@ -446,11 +447,15 @@ go test ./internal/adapter -run TestConformance -v -args \
 With these flags, the test creates nothing. To also check `prepare`, add `-base`
 with the full commit ID of the repository's current tip. The test then creates
 two workspaces. It stops if `prepare` returns the same workspace twice or one that
-`lanes` already had. If the program returns their `path`, the test also adds a file to
-one, changes it and previews it each time. Otherwise, check the preview of a changed
-workspace yourself.
+`lanes` already had.
 
-With `-base`, the test also checks the other operations that the program supports, but
+If the program supports `lanes`, it must show both with the same `repository`, `base`
+and `path`, and with the `holder` `self`. No other workspace may have the same
+directory. If one of these is wrong, the test stops before it changes anything. Without
+`lanes`, nothing shows that the workspaces are new, so the test only previews one and
+leaves both. Then check the other operations yourself.
+
+With `lanes`, the test also checks the other operations that the program supports, but
 only on its two new workspaces:
 
 - It claims one of them from its own session and from another one, which the program
@@ -458,10 +463,12 @@ only on its two new workspaces:
 - It refreshes one of them. The program must refuse this from another session.
 - It asks for a hold, for the end of a merge, and for a `publish` and a `retire` with a
   wrong snapshot. The program must refuse all of these.
+- If the program returns the `path`, it adds a file, changes it and previews it each
+  time. It never overwrites a file. Without `path`, check the preview of a changed
+  workspace yourself.
 - At the end, it retires both, also with `discard` for the added file. The program must
-  refuse the snapshot of an earlier preview. The test does this only if the program
-  supports `lanes`, which shows that the workspaces are new. If it does not support
-  `retire` or the test fails, you must remove them yourself.
+  refuse the snapshot of an earlier preview. If the program does not support `retire` or
+  the test fails, you must remove them yourself.
 
 The test never publishes, never places or releases a hold and never ends a merge. Try
 that yourself in a repository for tests. The test skips operations that the program
@@ -725,7 +732,9 @@ request to show that each publication has one effect.
 
 ### Forge writes
 
-These rules apply to every operation that makes one write to the forge:
+The rules in this section do not apply to `publish`, which records its steps and has
+[its own](#an-unfinished-publication). They apply to every operation that makes one
+write to the forge, such as `hold` and `release_hold`:
 
 - The backend sets a time limit for its request to the forge. It answers
   `uncertain` only after that request has ended or the backend has given it up.
