@@ -1,6 +1,7 @@
 // Command backend is an example of a backend program for pr-guard. It answers
-// from fixed data. A real program asks a forge and takes its credentials from
-// its own configuration. See docs/contract.md for the rules.
+// from fixed data and changes nothing. A real program asks a forge, takes its
+// principal and credentials from its own configuration and keeps records of its
+// workspaces. See docs/contract.md for the rules.
 package main
 
 import (
@@ -14,12 +15,16 @@ const (
 	repository  = "sample"
 	pullRequest = 7
 	head        = "89abcdef0123456789abcdef0123456789abcdef"
-	base        = "76543210fedcba9876543210fedcba9876543210"
+	base        = "76543210fedcba9876543210fedcba9876543210" // The current tip.
+	reviewed    = "sample-1"                                 // Its pull request has all changes.
+	workspace   = "sample-2"
+	snapshot    = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 	lastCursor  = 3
 )
 
 type request struct {
 	Version   int             `json:"version"`
+	Session   string          `json:"session"`
 	Operation string          `json:"operation"`
 	Arguments json.RawMessage `json:"arguments"` // Another version can have other types.
 }
@@ -29,6 +34,8 @@ type arguments struct {
 	PullRequest int64  `json:"pull_request"`
 	After       int64  `json:"after"`
 	TimeoutMS   int64  `json:"timeout_ms"`
+	Base        string `json:"base"`
+	Handle      string `json:"handle"`
 }
 
 type reply struct {
@@ -64,13 +71,21 @@ func answer(r request) reply {
 	if json.Unmarshal(r.Arguments, &args) != nil {
 		return reply{Outcome: "invalid_request", Reason: "malformed_arguments"}
 	}
+	switch r.Operation {
+	case "prepare":
+		return prepare(r.Session, args)
+	case "preview":
+		return preview(args)
+	case "release":
+		return reply{Outcome: "ok"} // There are no leases to end.
+	}
 	data := object{"synthetic": true, "repository": repository, "pull_request": pullRequest, "head": head}
 	switch r.Operation {
 	case "lanes":
 		data = object{"synthetic": true, "repositories": []string{repository}, "lanes": []object{
-			{"handle": "sample-1", "repository": repository, "base": base, "created_at": "2026-01-01T00:00:00Z",
+			{"handle": reviewed, "repository": repository, "base": base, "created_at": "2026-01-01T00:00:00Z",
 				"holder": "none", "unresolved": false, "pull_request": pullRequest, "head": head},
-			{"handle": "sample-2", "repository": repository, "base": base, "created_at": "2026-01-02T00:00:00Z",
+			{"handle": workspace, "repository": repository, "base": base, "created_at": "2026-01-02T00:00:00Z",
 				"holder": "none", "unresolved": false},
 		}}
 	case "status":
@@ -106,4 +121,34 @@ func answer(r request) reply {
 		}
 	}
 	return reply{Outcome: "ok", Data: data}
+}
+
+// prepare always answers with the same workspace. A real program creates a new
+// one, makes the session its holder and records both. It can add the path.
+func prepare(session string, args arguments) reply {
+	switch {
+	case session == "":
+		return reply{Outcome: "refused", Reason: "backend_unavailable"}
+	case args.Repository != repository:
+		return reply{Outcome: "refused", Reason: "not_found", Field: "repository"}
+	case args.Base != "" && args.Base != base:
+		return reply{Outcome: "refused", Reason: "stale_revision", Field: "base"}
+	}
+	return reply{Outcome: "ok", Data: object{"repository": repository, "base": base, "handle": workspace}}
+}
+
+func preview(args arguments) reply {
+	changes := []object{}
+	switch args.Handle {
+	case reviewed:
+	case workspace:
+		changes = append(changes, object{"status": " M", "path": "main.go"},
+			object{"status": "R ", "path": "docs/new.md", "from": "docs/old.md"})
+	default:
+		return reply{Outcome: "refused", Reason: "unknown_workspace"}
+	}
+	return reply{Outcome: "ok", Data: object{
+		"repository": repository, "base": base, "handle": args.Handle, "snapshot": snapshot, "changes": changes,
+		"requirements": []object{{"name": "test", "evidence": "missing"}},
+	}}
 }

@@ -41,9 +41,10 @@ Results always name their repository. The built-in example has one, `example`.
 
 ### Limits
 
-Integers outside these bounds are invalid. A backend can allow less, but always
-allows the minimum. It rejects other values with `invalid_value` and the name of
-the argument in `field`, and never changes a value.
+Integers outside these bounds are invalid. A backend can set a lower maximum. It
+rejects a number above it with `invalid_value` and the name of the argument in
+`field`, and never changes a value. If a number is within the bounds, but the
+target does not exist, the answer is `not_found`, also with the argument in `field`.
 
 | Argument | Contract | Built-in example |
 | --- | --- | --- |
@@ -339,7 +340,20 @@ go test ./internal/adapter -run TestConformance -v -args \
   -backend=/usr/local/bin/my-backend -repository=sample -pull-request=7
 ```
 
-The test sends only reads. It skips those that the program does not support.
+With these flags, the test creates nothing. To also check `prepare`, add `-base`
+with the full commit ID of the repository's current tip. The test then creates
+two workspaces, which you must remove yourself. It stops if `prepare` returns the
+same workspace twice or one that `lanes` already had.
+
+The test also adds a file to the second one, changes it and previews it each time. It
+does this only if the program supports `lanes` and returns a `path`. `lanes` must show
+the workspace with the same `repository`, `base` and `path`, and not with the `holder`
+`other`. No other workspace may have the same directory. If one of these is wrong, the
+test stops before it writes. It never overwrites a file. If the program has no `lanes`
+or no `path`, check the preview of a changed workspace yourself.
+
+The test skips operations that the program does not support.
+
 It checks the format and the refusals, but cannot tell whether an answer is true
 or a list is complete. A failure shows what is wrong, often with the program's
 reply. It shows stderr only if the program itself fails, for example with another
@@ -548,7 +562,7 @@ change permissions. Both results have `handle`, `head`, `repository`,
 
 `head` is the full ID of the published commit. The backend owns the repository,
 branch and target branch. The client cannot name a pull request. After the
-[conditions for every write](#workspace-operations-contract-only), the backend
+[conditions for every write](#workspace-operations), the backend
 checks that `head` is the current tip of the branch. It then looks for pull
 requests with the same repository, branch and target branch:
 

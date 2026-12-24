@@ -3,18 +3,19 @@
 package adapter
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -25,19 +26,20 @@ var (
 	backendPath = flag.String("backend", "", "absolute path of the program that TestConformance checks instead of the example")
 	backendRepo = flag.String("repository", "", "repository that the program can read")
 	backendPull = flag.Int64("pull-request", 0, "pull request in that repository")
+	backendBase = flag.String("base", "", "current tip of that repository. With it, the test creates a workspace")
 )
 
 // TestConformance checks a backend program. docs/contract.md tells its author
-// how to run it. Every request is a read.
+// how to run it. Only -base makes it create something.
 func TestConformance(t *testing.T) {
-	path, repo, pull := *backendPath, *backendRepo, *backendPull
-	if path == "" && repo == "" && pull == 0 {
-		path, repo, pull = filepath.Join(t.TempDir(), "backend"), "sample", 7
+	path, repo, pull, base := *backendPath, *backendRepo, *backendPull, *backendBase
+	if path == "" && repo == "" && pull == 0 && base == "" {
+		path, repo, pull, base = filepath.Join(t.TempDir(), "backend"), "sample", 7, "76543210fedcba9876543210fedcba9876543210"
 		if out, err := exec.Command("go", "build", "-o", path, "../../examples/backend").CombinedOutput(); err != nil {
 			t.Fatalf("build the example: %v\n%s", err, out)
 		}
 	} else if path == "" || repo == "" || pull == 0 {
-		t.Fatal("-backend, -repository and -pull-request belong together")
+		t.Fatal("-backend, -repository and -pull-request belong together, and -base needs them")
 	}
 	p, err := NewProgram(t.Context(), path)
 	if err != nil {
@@ -104,13 +106,12 @@ func TestConformance(t *testing.T) {
 	} {
 		t.Run("unknown "+name, func(t *testing.T) {
 			res := askRead(t, path, "status", args)
-			switch {
-			case res.Reason == contract.BackendUnavailable && !supported["status"]:
+			if res.Reason == contract.BackendUnavailable && !supported["status"] {
 				t.Skip("the program does not support status")
-			case res.Outcome == contract.Refused && res.Reason == contract.NotFound:
-			case name == "pull_request" && res.Outcome == contract.Invalid && res.Reason == contract.InvalidValue:
-			default:
-				t.Errorf("got %+v, want refused with not_found", res)
+			}
+			limited := name == "pull_request" && res.Reason == contract.InvalidValue
+			if res.Reason != contract.NotFound && !limited || res.Field != name {
+				t.Errorf("got %+v, want refused with not_found for %s", res, name)
 			}
 		})
 	}
@@ -123,24 +124,248 @@ func TestConformance(t *testing.T) {
 		"unknown operation": {1, "pr_guard_does_not_exist"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := ask(t, path, tc.version, tc.op, "{}")
+			got := ask(t, path, tc.version, testSession, tc.op, "{}")
 			want := fmt.Sprintf(`{"version":%d,"outcome":"refused","reason":"backend_unavailable"}`, tc.version)
 			if !reflect.DeepEqual(jsonValue(t, got), jsonValue(t, []byte(want))) {
 				t.Errorf("got %s, want %s", got, want)
 			}
 		})
 	}
+
+	t.Run("unknown handle", func(t *testing.T) {
+		res := askSession(t, path, testSession, "preview", `{"handle":"pr-guard-does-not-exist"}`)
+		if res.Reason == contract.BackendUnavailable {
+			t.Skip("the program does not support preview")
+		}
+		supported["preview"] = true
+		if res.Outcome != contract.Refused || res.Reason != contract.UnknownWorkspace {
+			t.Errorf("got %+v, want refused with unknown_workspace", res)
+		}
+	})
+	t.Run("workspace", func(t *testing.T) {
+		if base == "" {
+			t.Skip("creates a workspace, so it needs -base")
+		}
+		checkWorkspace(t, path, repo, base, supported["preview"])
+	})
+	// Last, because it ends the lease of the new workspace.
+	t.Run("release", func(t *testing.T) {
+		res := askSession(t, path, testSession, "release", "{}")
+		if res.Reason == contract.BackendUnavailable {
+			t.Skip("the program does not support release")
+		}
+		if res.Outcome != contract.OK {
+			t.Errorf("got %+v, want ok", res)
+		}
+	})
 }
 
-// askRead checks the reply to one valid read with the rules of the adapter. It
-// also rejects fields that the contract does not define, because the adapter
-// drops them silently.
+const testSession = "0000000000000000000000000000000000000000000000000000000000000001"
+
+// checkWorkspace creates one workspace, but only after the program has refused
+// the requests that must not create one.
+func checkWorkspace(t *testing.T, path, repo, base string, previews bool) {
+	prepare := func(session, repo, base string) contract.Response {
+		return askSession(t, path, session, "prepare", fmt.Sprintf(`{"repository":%q,"base":%q}`, repo, base))
+	}
+	listed := false // The program supports lanes. An empty list does not show this.
+	lanes := func() []contract.Lane {
+		res := askRead(t, path, "lanes", "{}")
+		list, ok := res.Data.(contract.LaneList)
+		if !ok && (listed || res.Reason != contract.BackendUnavailable) {
+			t.Fatalf("lanes: got %+v, want ok", res)
+		}
+		listed = ok
+		return list.Lanes
+	}
+	before := lanes()
+	unchanged := func() {
+		if !listed {
+			t.Log("not checked, because the program does not support lanes: refused requests create nothing")
+			return
+		}
+		var added []string
+		for _, l := range lanes() {
+			if !slices.ContainsFunc(before, func(old contract.Lane) bool { return old.Handle == l.Handle }) {
+				added = append(added, l.Handle)
+			}
+		}
+		if added != nil {
+			t.Fatalf("after refused requests, lanes shows new workspaces: %q. Another session could also have created them", added)
+		}
+	}
+	res := prepare(testSession, repo, strings.Repeat("0", len(base)))
+	if res.Reason == contract.BackendUnavailable {
+		unchanged()
+		t.Skip("the program does not support prepare")
+	}
+	if res.Reason != contract.StaleRevision || res.Field != "base" {
+		t.Fatalf("with a base that is not the tip: got %+v, want refused with stale_revision for base", res)
+	}
+	if res := prepare(testSession, "pr-guard-does-not-exist", base); res.Reason != contract.NotFound || res.Field != "repository" {
+		t.Fatalf("in an unknown repository: got %+v, want refused with not_found for repository", res)
+	}
+	if res := prepare("", repo, base); res.Outcome != contract.Refused {
+		t.Fatalf("without a session: got %+v, want refused", res)
+	}
+	unchanged()
+
+	res = askSession(t, path, testSession, "prepare", fmt.Sprintf(`{"repository":%q}`, repo))
+	if res.Outcome != contract.OK || res.Data.(contract.Prepared).Base != base {
+		t.Fatalf("without a base: got %+v, want ok with the tip", res)
+	}
+	other := res.Data.(contract.Prepared)
+	t.Logf("created the workspace %s", other.Handle)
+	res = prepare(testSession, repo, base)
+	if res.Outcome != contract.OK {
+		t.Fatalf("got %+v, want ok", res)
+	}
+	created := res.Data.(contract.Prepared)
+	t.Logf("created the workspace %s", created.Handle)
+	isOld := func(l contract.Lane) bool { return l.Handle == created.Handle || l.Handle == other.Handle }
+	// The example has only one workspace to return. Stop here for any other
+	// program, because the files can be somebody's work.
+	if *backendPath != "" && (created.Handle == other.Handle || slices.ContainsFunc(before, isOld)) {
+		t.Fatalf("prepare returned %s, then %s: want two new workspaces", other.Handle, created.Handle)
+	}
+	if listed {
+		after := lanes()
+		if !slices.ContainsFunc(after, func(l contract.Lane) bool {
+			return l.Handle == created.Handle && l.Repository == repo && l.Base == base && l.Path == created.Path && l.Holder != contract.HolderOther
+		}) {
+			t.Fatalf("lanes does not show the workspace %+v: %+v", created, after)
+		}
+		for _, l := range slices.Concat(before, after, []contract.Lane{{Handle: other.Handle, Path: other.Path}}) {
+			if l.Handle != created.Handle && samePath(l.Path, created.Path) {
+				t.Fatalf("the workspaces %s and %s have the same path %s", l.Handle, created.Handle, created.Path)
+			}
+		}
+	}
+	preview := func() contract.Report {
+		res := askSession(t, path, testSession, "preview", fmt.Sprintf(`{"handle":%q}`, created.Handle))
+		report, _ := res.Data.(contract.Report)
+		if (previews || res.Reason != contract.BackendUnavailable) && report.Workspace != created.Workspace {
+			t.Errorf("preview: got %+v, want a report for %+v", res, created)
+		}
+		return report
+	}
+	first := preview()
+	if first.Handle == "" {
+		return
+	}
+	if !listed || created.Path == "" {
+		t.Log("not checked, because this needs lanes and a path: the preview of a changed workspace")
+		return
+	}
+	const name = "pr-guard-conformance"
+	f, err := os.OpenFile(filepath.Join(created.Path, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatalf("a new file in the workspace: %v", err)
+	}
+	defer f.Close()
+	last := first.Snapshot
+	for _, content := range []string{"", "changed"} {
+		if _, err := f.WriteString(content); err != nil {
+			t.Fatal(err)
+		}
+		next := preview()
+		if next.Snapshot == last || !slices.Contains(next.Changes, contract.Change{Status: "??", Path: name}) {
+			t.Errorf("preview after writing %q to %s: got %+v, want this change and another snapshot", content, name, next)
+		}
+		last = next.Snapshot
+	}
+}
+
+// samePath also recognizes one directory under two names.
+func samePath(a, b string) bool {
+	x, errX := os.Stat(a)
+	y, errY := os.Stat(b)
+	return a != "" && a == b || errX == nil && errY == nil && os.SameFile(x, y)
+}
+
+// Only a workspace that is surely new gets a file. The program has the lane mine
+// and creates two others, in the directories first and new.
+func TestConformanceWritesOnlyToNewWorkspace(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const tip = "1111111111111111111111111111111111111111"
+	for name, tc := range map[string]struct{ fault, says, file string }{
+		"correct":               {"", "created the workspace w2", "changed"},
+		"no lanes":              {"lanes=no", "not checked, because this needs lanes", ""},
+		"lane of another base":  {"base=2222222222222222222222222222222222222222", "lanes does not show", ""},
+		"lane of another path":  {`shown="$d/first"`, "lanes does not show", ""},
+		"lane of somebody else": {"holder=other", "lanes does not show", ""},
+		"path of an old lane":   {`new="$d/mine"`, "the workspaces mine and w2 have the same path", ""},
+		"link to an old lane":   {`new="$d/link"`, "the workspaces mine and w2 have the same path", ""},
+		"path used twice":       {`new="$d/first"`, "the workspaces w1 and w2 have the same path", ""},
+		"existing file":         {`f="$d/new/pr-guard-conformance"; [ -e "$f" ] || echo theirs >"$f"`, "file exists", "theirs\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, dir := testProgram(t, `tip=`+tip+`
+mkdir -p "$d/mine" "$d/first" "$d/new" && ln -sfn "$d/mine" "$d/link"
+base=$tip holder=self new="$d/new" shown= lanes=yes n=$(cat "$d/n" 2>/dev/null)
+`+tc.fault+`
+lane() { echo '{"handle":"'$1'","repository":"sample","base":"'$base'","created_at":"2026-01-01T00:00:00Z","holder":"'$holder'","unresolved":false,"path":"'$2'"}'; }
+reply() { echo '{"version":1,"outcome":"'$1'",'$2'}'; exit; }
+request=$(cat)
+case $request in
+*'"base":"0000'*) reply refused '"reason":"stale_revision","field":"base"' ;;
+*does-not-exist*) reply refused '"reason":"not_found","field":"repository"' ;;
+*'"session"'*'"prepare"'*)
+	n=$((n + 1)) && echo $n >"$d/n" && [ $n = 1 ] && new=$d/first
+	reply ok '"data":{"repository":"sample","base":"'$tip'","handle":"w'$n'","path":"'$new'"}' ;;
+*'"preview"'*) reply ok '"data":{"repository":"sample","base":"'$tip'","handle":"w2","snapshot":"`+strings.Repeat("0", 64)+`","changes":[],"requirements":[]}' ;;
+*'"lanes"'*)
+	list=$(lane mine "$d/mine")
+	[ -z "$n" ] || list=$list,$(lane w1 "$d/first")
+	[ "$n" != 2 ] || list=$list,$(lane w2 "${shown:-$new}")
+	[ $lanes = no ] || reply ok '"data":{"synthetic":false,"repositories":["sample"],"lanes":['"$list"']}' ;;
+esac
+reply refused '"reason":"backend_unavailable"'`)
+			out, _ := exec.Command(exe, "-test.run=^TestConformance$/^workspace$", "-test.v",
+				"-backend="+p.path, "-repository=sample", "-pull-request=7", "-base="+tip).CombinedOutput()
+			if !strings.Contains(string(out), tc.says) {
+				t.Errorf("want %q in the output:\n%s", tc.says, out)
+			}
+			var got string
+			for _, workspace := range []string{"mine", "first", "new"} {
+				content, _ := os.ReadFile(filepath.Join(dir, workspace, "pr-guard-conformance"))
+				got += string(content)
+				if tc.file == "" && exists(filepath.Join(dir, workspace, "pr-guard-conformance")) {
+					t.Errorf("the test wrote to %s", workspace)
+				}
+			}
+			if got != tc.file {
+				t.Errorf("got file content %q, want %q", got, tc.file)
+			}
+		})
+	}
+}
+
 func askRead(t *testing.T, path, op, args string) contract.Response {
 	t.Helper()
-	raw := ask(t, path, contract.Version, op, args)
-	res := contract.Read(t.Context(), func(context.Context, contract.Request) contract.Response {
-		return decodeReply(programRequest{Version: contract.Version, Operation: contract.Operation(op)}, raw)
-	}, contract.Version, contract.Operation(op), []byte(args))
+	return askSession(t, path, testSession, op, args)
+}
+
+// askSession checks the reply to one valid request with the rules of the
+// adapter. It also rejects fields that the contract does not define, because the
+// adapter drops them silently.
+func askSession(t *testing.T, path, session, op, args string) (res contract.Response) {
+	t.Helper()
+	ctx, version, raw := t.Context(), contract.Version, ask(t, path, contract.Version, session, op, args)
+	reply := decodeReply(programRequest{Version: version, Operation: contract.Operation(op)}, raw)
+	switch contract.Operation(op) {
+	case contract.OpPrepare:
+		res = contract.Prepare(ctx, func(context.Context, contract.PrepareRequest) contract.Response { return reply }, version, []byte(args))
+	case contract.OpPreview:
+		res = contract.Preview(ctx, func(context.Context, contract.PreviewRequest) contract.Response { return reply }, version, []byte(args))
+	case contract.OpRelease:
+		res = contract.ReleaseLeases(ctx, func(context.Context, contract.ReleaseLeasesRequest) contract.Response { return reply }, version)
+	default:
+		res = contract.Read(ctx, func(context.Context, contract.Request) contract.Response { return reply }, version, contract.Operation(op), []byte(args))
+	}
 	if res.Outcome == contract.Uncertain {
 		t.Fatalf("the adapter does not accept this reply to %s %s: %s\n%s", op, args, whyRejected(contract.Operation(op), raw), raw)
 	}
@@ -165,6 +390,9 @@ var formats = map[string]string{
 	"base":       `^([0-9a-f]{40}|[0-9a-f]{64})$`,
 	"repository": `^[a-z0-9][a-z0-9_-]{0,63}$`,
 	"handle":     `^[a-z0-9][a-z0-9_-]{0,63}$`,
+	"snapshot":   `^[0-9a-f]{64}$`,
+	"evidence":   `^(missing|passed|failed)$`,
+	"status":     `^( [MTADRC]|[MTARC][ MTD]|D |DD|AU|UD|UA|DU|AA|UU|\?\?)$`,
 	"created_at": `^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$`,
 }
 
@@ -178,7 +406,7 @@ func whyRejected(op contract.Operation, raw []byte) string {
 	if why := wrongValue("", reply); why != "" {
 		return why
 	}
-	return "the values do not fit the request or each other, see Results in docs/contract.md"
+	return "the values do not fit the request or each other, see docs/contract.md"
 }
 
 func wrongValue(path string, value any) string {
@@ -204,21 +432,53 @@ func wrongValue(path string, value any) string {
 }
 
 // ask runs the program like the adapter, but shows what went wrong.
-func ask(t *testing.T, path string, version int, op, args string) []byte {
+func ask(t *testing.T, path string, version int, session, op, args string) []byte {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), readLimit)
+	limit := readLimit
+	switch contract.Operation(op) {
+	case contract.OpPrepare:
+		limit = writeLimit
+	case contract.OpRelease:
+		limit = endLimit
+	case contract.WaitEvent:
+		var wait waitInput
+		if err := json.Unmarshal([]byte(args), &wait); err != nil {
+			t.Fatal(err)
+		}
+		limit = time.Duration(wait.TimeoutMS)*time.Millisecond + waitMargin
+	}
+	if session != "" {
+		session = fmt.Sprintf(`"session":%q,`, session)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path)
 	cmd.Env, cmd.Dir, cmd.WaitDelay = []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, "/", stopGrace
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 	// A later version of the adapter can add a field.
-	cmd.Stdin = strings.NewReader(fmt.Sprintf(`{"version":%d,"session":"%064d","operation":%q,"arguments":%s,"added_later":{}}`, version, 1, op, args))
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	start := time.Now()
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("%s %s: %v after %v\nstdout: %s\nstderr: %s", op, args, err, time.Since(start), &stdout, &stderr)
+	cmd.Stdin = strings.NewReader(fmt.Sprintf(`{"version":%d,%s"operation":%q,"arguments":%s,"added_later":{}}`, version, session, op, args))
+	stdout, err := newStream(maxMessage)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return stdout.Bytes()
+	stderr, err := newStream(maxStderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stdout, cmd.Stderr = stdout.w, stderr.w
+	start := time.Now()
+	if err = cmd.Start(); err == nil {
+		err = cmd.Wait()
+		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // A child of the program can still run.
+	}
+	took := time.Since(start)
+	reply, whole := stdout.finish()
+	text, _ := stderr.finish()
+	if err != nil || !whole {
+		t.Fatalf("%s %s: %v after %v, whole reply: %t\nstdout: %s\nstderr: %s", op, args, err, took, whole, reply, text)
+	}
+	return reply
 }
 
 func jsonValue(t *testing.T, raw []byte) (v any) {
