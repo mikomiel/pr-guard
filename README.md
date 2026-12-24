@@ -21,8 +21,8 @@ results. It sends typed arguments and gets structured results.
   Only an example is included.
 - **Workspaces:** with your own backend, an MCP client can also
   [work with workspaces](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md#workspace-operations):
-  create, claim, preview, publish, refresh and retire them, and hold their pull
-  requests.
+  create, claim, preview, publish, refresh and retire them, resolve conflicts,
+  and hold their pull requests.
 - **Writes:** most of these workspace tools change something, and your backend
   decides whether a request is allowed. pr-guard never repeats a write. If a result is
   uncertain, it says what to do next, and the client decides.
