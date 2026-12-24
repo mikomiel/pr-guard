@@ -446,11 +446,18 @@ go test ./internal/adapter -run TestConformance -v -args \
 With these flags, the test creates nothing. To also check `prepare`, add `-base`
 with the full commit ID of the repository's current tip. The test then creates
 two workspaces, which you must remove yourself. It stops if `prepare` returns the
-same workspace twice or one that `lanes` already had. If the program returns their
-`path`, the test also adds a file to one, changes it and previews it each time.
-Otherwise, check the preview of a changed workspace yourself. If the program supports
-`claim`, the test claims one of them from its own session and from another one, which
-the program must refuse. The test skips operations that the program does not support.
+same workspace twice or one that `lanes` already had.
+
+The test also adds a file to the second one, changes it and previews it each time. It
+does this only if the program supports `lanes` and returns a `path`. `lanes` must show
+the workspace with the same `repository`, `base` and `path`, and with the `holder`
+`self`. No other workspace may have the same directory. If one of these is wrong, the
+test stops before it writes. It never overwrites a file. If the program has no `lanes`
+or no `path`, check the preview of a changed workspace yourself.
+
+If the program supports `claim`, the test claims the second workspace from its own
+session and from another one, which the program must refuse. The test skips operations
+that the program does not support.
 
 It checks the format and the refusals, but cannot tell whether an answer is true
 or a list is complete. A failure shows what is wrong, often with the program's
