@@ -687,13 +687,16 @@ decides, after an uncertain or lost reply:
 - **Send empty `paths`** to finish what is committed, also from another connection
   after a [claim](#holder-and-lease). Take the other values from a new preview, and
   leave out `title`, `body` and `inputs`: the backend uses those of its record. No new
-  commit is made. If the remote branch already has the commit, `commit` and
-  `remote_tip` are its current tip, which can equal `expected_tip`.
+  commit is made.
 
-The commit itself changes the snapshot. The backend therefore accepts the old
-`snapshot` of a repeat, but only if the request equals the recorded one, the workspace
-has no changes and its current commit is the recorded one. In every other case the
-snapshot must be current, or the answer is `stale_revision`. A repeat can therefore
+If the remote branch already has the commit, `commit` and `remote_tip` of the result
+are its current tip, which can equal `expected_tip`.
+
+The commit itself changes the snapshot. The backend therefore accepts an old
+`snapshot` if the workspace has no changes and its current commit is the recorded one.
+With paths, the request must also equal the recorded one. In every other case the
+snapshot must be current, or the answer is `stale_revision`. The same holds for
+`expected_tip`, unless the remote branch already has the commit. A repeat can therefore
 never publish a later edit.
 
 The backend records the request, the expected tip and the commit before each takes
@@ -702,10 +705,14 @@ remote before each claim, preview and write:
 
 | Evidence | Meaning |
 | --- | --- |
-| No commit was made. | The record is closed. Start again with a preview. |
+| No commit was made. | The record is closed, and that of an unfinished publication below it applies again. Start again with a preview. |
 | The remote branch contains the commit, also below newer ones. | The push is confirmed and the record is closed. Empty `paths` open a missing pull request. |
-| The commit is only in the workspace. | It stays `unresolved`, but `publish` is accepted: a repeat, empty `paths`, or a new change on top of the commit. [`refresh`](#refresh-and-resolve) and [`retire`](#retire) with `discard` are accepted too. |
-| The remote cannot be read, or the workspace has another commit. | It stays `unresolved`, and writes are refused. |
+| The commit is only in the workspace, also below newer ones. | It stays `unresolved`, but `publish` is accepted: a repeat, empty `paths`, or a new change on top of the commit. [`refresh`](#refresh-and-resolve) and [`retire`](#retire) with `discard` are accepted too. |
+| The remote cannot be read, or the workspace's commit does not contain the recorded one. | It stays `unresolved`, and writes are refused. |
+
+Before `publish` pushes or opens a pull request, the backend reads the matching ones,
+closed ones too. If one with the recorded commit as its head is closed or merged, it
+closes the record, writes nothing and refuses with `pull_request_closed` for `handle`.
 
 Without a record, empty `paths` can only confirm a pull request that already exists.
 Otherwise the answer is `requirements_not_met`.

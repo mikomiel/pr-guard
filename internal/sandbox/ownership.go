@@ -42,6 +42,8 @@ type record struct {
 
 	// The last publication. Its commit was made only if HEAD is that commit.
 	Request, Parent, Commit string
+	// The request of an unfinished publication of Parent.
+	Previous string
 }
 
 func (r *Records) load() (map[string]record, bool) {

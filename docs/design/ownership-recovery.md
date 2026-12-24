@@ -237,7 +237,7 @@ Use two principals and synthetic Git state.
 | #15, #16 | After a lost reply, `claim` reports no unresolved write and `publish` is accepted. The same request again finds the effect and does not add a second one. While a `publish` is unresolved, these writes are refused. |
 | #17 | A reconnect continues from a cursor and never reports an older attempt as current. A cursor of an older head gives `unknown_cursor`. |
 | #18 | After a reply dropped after the commit, the push or the pull request, a repeat or empty `paths` lead to one effect. A repeat after an edit is refused and commits nothing. An absent tip and an unreachable remote differ. A claim or reconnect alone writes nothing. |
-| Way out | A commit that exists only in the workspace can be published, refreshed or discarded. A failed commit closes the record. |
+| Way out | A commit that exists only in the workspace can be published, refreshed or discarded. A failed commit closes its own record, but not that of an unfinished publication below it. |
 | #20 | A different principal and a connection that is not the holder cannot retire. An ignored file that can be neither kept nor created again prevents it, even if a plain `git status` is clean. A commit that was never pushed prevents it without `discard`. An interrupted cleanup loses no content that was not discarded. |
 
 Existing tests refuse every read from a second connection. With option C that
