@@ -87,6 +87,7 @@ func (r *PublishRequest) parse(args json.RawMessage) problem {
 
 func validTitle(title string) bool {
 	return title != "" && title == strings.TrimSpace(title) && utf8.RuneCountInString(title) <= maxTitle &&
+		!strings.ContainsAny(title, "\u2028\u2029") &&
 		!strings.ContainsFunc(title, func(r rune) bool { return r == utf8.RuneError || unicode.IsControl(r) })
 }
 
