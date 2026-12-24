@@ -84,6 +84,9 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 		addWorkspaceTool[previewInput, contract.Report](s, tools, label, contract.OpPreview,
 			"List the changes in a workspace with their snapshot ID and the evidence that publication requires. Runs no checks and does not allow publication.",
 			&mcp.ToolAnnotations{ReadOnlyHint: true}, contract.Preview, p.preview)
+		addWorkspaceTool[contract.PublishRequest, contract.Publication](s, tools, label, contract.OpPublish,
+			"Commit the change of a workspace, push it, never forced, and open a pull request if there is none. Call preview first and send its values. You can repeat a call only while nothing in the workspace changes.",
+			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true}, contract.Publish, p.publish)
 		addWorkspaceTool[holdInput, contract.PlacedHold](s, tools, label, contract.OpHold,
 			"Keep the open pull request of a workspace out of the merge queue. You can repeat it: if you already have a hold, it places nothing and returns the ID of that one, or the lowest ID of several.",
 			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true}, contract.Hold, p.hold)
@@ -153,6 +156,7 @@ func inputErrors(tools map[string]operation) mcp.Middleware {
 const (
 	uncertainPrepare = "uncertain: the workspace may exist. Do not repeat this call. Look for the workspace with lanes, or ask the operator."
 	uncertainClaim   = "uncertain: you may hold the workspace now. Repeat this call on the same connection."
+	uncertainPublish = "uncertain: the commit, the push or the pull request may exist. Repeat the same call only if nothing in the workspace has changed since. Otherwise call preview first."
 	uncertainHold    = "uncertain: the hold may be in place. Repeat this call to get its ID."
 	uncertainRelease = "uncertain: the hold may be gone. Repeat release_hold until the result is ok, not_found for hold, or pull_request_closed. After stale_revision, repeat it with the current head. Call hold again only after one of those three results."
 	uncertainRefresh = "uncertain: the workspace may have changed. Call refresh to get its current state. You can repeat refresh."
@@ -164,6 +168,7 @@ const (
 var uncertainTexts = map[string]string{
 	string(contract.OpPrepare):     uncertainPrepare,
 	string(contract.OpClaim):       uncertainClaim,
+	string(contract.OpPublish):     uncertainPublish,
 	string(contract.OpHold):        uncertainHold,
 	string(contract.OpReleaseHold): uncertainRelease,
 	string(contract.OpRefresh):     uncertainRefresh,

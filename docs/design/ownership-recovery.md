@@ -5,10 +5,11 @@ Status: accepted by the maintainer on 2026-12-22 for
 [contract](../contract.md#workspace-operations) defines `claim`, `release` and
 leases. Only the synthetic [test backend](../../internal/sandbox/ownership.go)
 implements all of them. With a
-[backend program](../contract.md#backend-programs), `claim`, `refresh`, `resolve` and
-`retire` are tools and the adapter sends `release`. No live backend exists. The test
-backend also implements the part for #18, as [decided on 2026-12-24](#decided-on-2026-12-24).
-The backend parts for #17, #19 and #20 do not exist yet.
+[backend program](../contract.md#backend-programs), `claim`, `publish`, `refresh`,
+`resolve` and `retire` are tools and the adapter sends `release`. No live backend
+exists. The test backend also implements the part for #18, as
+[decided on 2026-12-24](#decided-on-2026-12-24). The backend parts for #17, #19 and #20
+do not exist yet.
 
 ## Problem
 
@@ -109,9 +110,11 @@ connection, its process and its lock are gone.
   no reply. The write still runs to its end, and the client treats this like any
   other lost reply.
 - `prepare` and `publish` have several steps, so the backend keeps a record of
-  them. It records the intended write before its first effect, and each step
-  before it starts. It records the end only when the evidence shows it. Without an
-  end, and with no process still running, the write is *unresolved*.
+  them. It records the intended write before its first effect. For `publish`, it
+  records the commit before the push, or proves afterwards from the record, including
+  the content, that the commit in the workspace is the recorded one. It records the
+  end only when the evidence shows it. Without an end, and with no process still
+  running, the write is *unresolved*.
 - `claim` stays possible after the lease and reports an unresolved write. Until
   it is resolved, other writes to that workspace are refused, with the exceptions
   below. Reads still work.
@@ -132,7 +135,8 @@ remote, and closes the record if they prove the result. The
 [contract](../contract.md#an-unfinished-publication) lists the evidence. What is left is
 a commit that exists only in the workspace. The way out is one of these requests:
 
-- `publish`: the same request again, empty `paths`, or a new change on top;
+- `publish`: the same request again, empty `paths` or, if the backend accepts it, a new
+  change on top;
 - `refresh`, which brings in the target branch. Without a remote branch, the backend can
   ask for `publish` first;
 - `retire` with `discard`, which gives the commit up.
@@ -140,6 +144,9 @@ a commit that exists only in the workspace. The way out is one of these requests
 Only the client repeats a publication, and only an unchanged one: the rule that a
 write is never repeated automatically stays. If the remote cannot be read, the write
 stays unresolved, because neither an absent tip nor silence proves that a push failed.
+It also stays unresolved if the backend cannot prove which commit is the recorded one,
+or if the workspace's commit does not contain it. If the remote can be read, `preview`
+and then `retire` with `discard` are the way out. Other writes are refused.
 
 An unfinished `prepare` stays unresolved and visible in `lanes`. No request continues
 it, so the operator removes it.
@@ -197,9 +204,9 @@ workspace and connection.
 **#19, refresh.** A held conflict is an unresolved write. `claim` works as for every
 other one, and the new holder continues with the files as they are. Only `refresh` and
 `resolve` are accepted then: `refresh` returns the held merge, and `resolve` completes
-or aborts it. `refresh` is also the request after a lost reply. If a conflict leaves no
-markers, an unchanged file can be a decision or an oversight, so the client must say
-which in `keep`.
+or aborts it. `refresh` is also the request after a lost reply, except to `abort`: the
+client repeats that one. If a conflict leaves no markers, an unchanged file can be a
+decision or an oversight, so the client must say which in `keep`.
 
 **#20, cleanup.** `retire` is a write and needs the holder. It names no commit or remote
 tip. Without `discard`, it is accepted only if no work is lost. `discard` is the snapshot
@@ -213,8 +220,8 @@ the client gives up.
 - An open pull request always prevents it. `retire` never closes one.
 - `retire` never deletes a remote branch that has commits which are not in the target
   branch, also with `discard`. It may delete one whose commits are all there.
-- An unresolved write prevents it, except for a publication whose commit exists only in
-  the workspace, with `discard`.
+- An unresolved write prevents it, except for a publication, with `discard`, if the
+  backend can read the remote.
 - The result lists in `kept` the branches, commits and archives that still hold work of
   the workspace, never a path on the host.
 
@@ -240,7 +247,7 @@ Use two principals and synthetic Git state.
 | #15, #16 | After a lost reply, `claim` reports no unresolved write and `publish` is accepted. The same request again finds the effect and does not add a second one. While a `publish` is unresolved, these writes are refused. |
 | #17 | A reconnect continues from a cursor and never reports an older attempt as current. A cursor of an older head gives `unknown_cursor`. |
 | #18 | After a reply dropped after the commit, the push or the pull request, a repeat or empty `paths` lead to one effect. A repeat after an edit is refused and commits nothing. An absent tip and an unreachable remote differ. A claim or reconnect alone writes nothing. |
-| Way out | A commit that exists only in the workspace can be published or discarded. It can also be refreshed, unless the backend asks for `publish` first. Then `publish` works although the target branch has moved. A failed commit closes its own record, but not that of an unfinished publication below it. |
+| Way out | A commit that exists only in the workspace can be published or discarded. It can also be refreshed, unless the backend asks for `publish` first. Then `publish` works although the target branch has moved. If the backend cannot prove which commit is the recorded one, or the workspace's commit does not contain it, a readable remote still allows a preview and `retire` with `discard`. A failed commit closes its own record, but not that of an unfinished publication below it. |
 | #20 | A different principal and a connection that is not the holder cannot retire. An ignored file that can be neither kept nor created again prevents it, even if a plain `git status` is clean. A commit that was never pushed prevents it without `discard`. An interrupted cleanup loses no content that was not discarded. |
 
 Existing tests refuse every read from a second connection. With option C that

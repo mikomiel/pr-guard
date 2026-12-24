@@ -465,8 +465,8 @@ workspaces. Each check needs only the support for the operation that it uses:
   must refuse.
 - It refreshes one of them. The program must refuse this from another session.
 - It asks for `hold` and `release_hold` without a pull request, for the end of a merge that
-  does not exist, and for a `retire` with a wrong snapshot. The program must refuse all of
-  these.
+  does not exist, and for a `publish` and a `retire` with a wrong snapshot. The program
+  must refuse all of these.
 - If the program returns the `path`, it adds a file, changes it and previews it each
   time. It never overwrites a file. Without `path`, check the preview of a changed
   workspace yourself.
@@ -474,8 +474,9 @@ workspaces. Each check needs only the support for the operation that it uses:
   refuse the snapshot of an earlier preview. If the program does not support `retire` or
   the test fails, you must remove them yourself.
 
-The test never places or releases a hold and never ends a merge. Try that yourself on
-a pull request for tests. The test skips operations that the program does not support.
+The test never publishes, never places or releases a hold and never ends a merge. Try
+that yourself in a repository for tests. The test skips operations that the program
+does not support.
 
 It checks the format and the refusals, but cannot tell whether an answer is true
 or a list is complete. A failure shows what is wrong, often with the program's
@@ -485,9 +486,8 @@ exit status. Both can contain private data.
 ## Workspace operations
 
 With a [backend program](#backend-programs), the MCP server also offers the tools
-`prepare`, `claim`, `preview`, `hold`, `release_hold`, `refresh`, `resolve` and
-`retire`. They have no command line form. `publish` is only a contract so far, which
-test backends implement. The
+`prepare`, `claim`, `preview`, `publish`, `hold`, `release_hold`, `refresh`, `resolve`
+and `retire`. They have no command line form. The
 [ownership design](design/ownership-recovery.md) explains why the rules below
 exist. A backend must check these conditions in this order, before those of the
 operation itself:
@@ -712,16 +712,19 @@ snapshot must be current, or the answer is `stale_revision`. The same holds for
 `expected_tip`, unless the remote branch already has the commit. A repeat can therefore
 never publish a later edit.
 
-The backend records the request, the expected tip and the commit before each takes
-effect. If no write is running, it compares this record with the workspace and the
-remote before each claim, preview and write:
+The backend records the request and the expected tip before the first effect. It
+records the commit before the push, or proves afterwards from the record, including the
+content, that the commit in the workspace is the recorded one. If no write is running,
+it compares this record with the workspace and the remote before each claim, preview and
+write:
 
 | Evidence | Meaning |
 | --- | --- |
 | No commit was made. | The record is closed, and that of an unfinished publication below it applies again. Start again with a preview. |
 | The remote branch contains the commit, also below newer ones. | The push is confirmed and the record is closed. Empty `paths` open a missing pull request. |
-| The commit is only in the workspace, also below newer ones. | It stays `unresolved`, but `publish` is accepted: a repeat, empty `paths`, or a new change on top of the commit. [`refresh`](#refresh-and-resolve) and [`retire`](#retire) with `discard` are accepted too. |
-| The remote cannot be read, or the workspace's commit does not contain the recorded one. | It stays `unresolved`, and writes are refused. |
+| The commit is only in the workspace, also below newer ones. | It stays `unresolved`, but `publish` finishes it with a repeat or with empty `paths`. [`refresh`](#refresh-and-resolve) and [`retire`](#retire) with `discard` are accepted too. A backend can also accept a new change on top of the commit. If it does not, it refuses that with `requirements_not_met` and says in [`problems`](#problems) what to do first. |
+| The remote cannot be read. | It stays `unresolved`, and writes are refused. Try again later. |
+| The remote can be read, but the workspace's commit does not contain the recorded one, or the backend cannot prove which commit that is. | It stays `unresolved`, and writes are refused, except [`retire`](#retire) with `discard`. `preview` is accepted and returns the snapshot for it. |
 
 Before `publish` pushes or opens a pull request, the backend reads the matching ones,
 closed ones too. If one with the recorded commit as its head is closed or merged, it
@@ -948,6 +951,12 @@ delete the file, or name it in `keep`:
 - If such a file is unchanged and not in `keep`, the backend refuses `complete`.
   `problems` then names the file and says to edit it or to send it in `keep`.
 - A file that the client has edited can also be in `keep`, but it does not have to be.
+- A backend can be unable to publish the name of a file in conflict, for example
+  `f~HEAD`. Git writes such a file when the type of a file has changed on one side. The
+  backend then refuses `complete` with `requirements_not_met`, also if the file is in
+  `keep`, and `problems` names it. The client deletes this file. If it needs the content,
+  it first copies it into another file in conflict, or saves it outside the workspace and
+  publishes it after the merge.
 - A refused `complete` does not record `keep`. After a `refresh`, look at the files again
   and send the list again.
 
@@ -1003,7 +1012,10 @@ these in this order:
   deletes only what is in the target branch, and ignored files that can be created
   again according to its own configuration, such as build output.
 - **With `discard`,** the backend can delete the work in the snapshot for good.
-  Whatever it keeps is in `kept`.
+  Whatever it keeps is in `kept`. If the recorded commit of a
+  [publication](#an-unfinished-publication) is neither in the snapshot nor on the remote
+  branch, the client has not seen it. If the backend knows that commit and it still
+  exists, the backend keeps it and names it in `kept`.
 - For this use, the snapshot must also change with the current commit of the
   workspace and the tip of its remote branch, and a preview must also work without
   changes.
@@ -1013,9 +1025,9 @@ these in this order:
   branch, and `kept` does not name that one. The backend deletes it last and only at the
   tip that it has checked. An earlier deletion would change the snapshot, and a repeat
   with `discard` would be refused.
-- With `discard`, it is also accepted while a [publication](#publication) is
-  unresolved, if the backend sees that the commit exists only in the workspace. A held
-  merge must be [completed or aborted](#refresh-and-resolve) first.
+- With `discard`, it is also accepted while a [publication](#an-unfinished-publication)
+  is unresolved, if the backend can read the remote. A held merge must be
+  [completed or aborted](#refresh-and-resolve) first.
 
 After `ok`, `lanes` no longer has the workspace. A backend must never use its handle
 again, so that a late repeat cannot remove another workspace.

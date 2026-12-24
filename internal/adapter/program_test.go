@@ -304,6 +304,7 @@ func TestTimeLimits(t *testing.T) {
 		contract.OpPrepare: 10 * time.Minute, contract.OpClaim: 10 * time.Minute,
 		contract.OpHold: 10 * time.Minute, contract.OpReleaseHold: 10 * time.Minute,
 		contract.OpRefresh: 10 * time.Minute, contract.OpResolve: 10 * time.Minute, contract.OpRetire: 10 * time.Minute,
+		contract.OpPublish: 10 * time.Minute,
 	} {
 		if got := timeLimit(op, 2*time.Minute); got != want {
 			t.Errorf("%s: got %s, want %s", op, got, want)

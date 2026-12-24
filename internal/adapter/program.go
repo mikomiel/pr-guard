@@ -120,6 +120,10 @@ func (p *Program) preview(ctx context.Context, id Identity, r contract.PreviewRe
 	return p.workspace(ctx, id, r.Version, contract.OpPreview, previewInput{r.Handle})
 }
 
+func (p *Program) publish(ctx context.Context, id Identity, r contract.PublishRequest) contract.Response {
+	return p.workspace(ctx, id, r.Version, contract.OpPublish, r)
+}
+
 func (p *Program) hold(ctx context.Context, id Identity, r contract.HoldRequest) contract.Response {
 	return p.workspace(ctx, id, r.Version, contract.OpHold, holdInput{r.Handle, r.Head})
 }
@@ -450,6 +454,8 @@ func decodePayload(op contract.Operation, raw json.RawMessage) (contract.Payload
 		return decode[contract.Claimed](raw)
 	case contract.OpPreview:
 		return decode[contract.Report](raw)
+	case contract.OpPublish:
+		return decode[contract.Publication](raw)
 	case contract.OpHold:
 		return decode[contract.PlacedHold](raw)
 	case contract.OpReleaseHold:

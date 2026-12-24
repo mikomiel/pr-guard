@@ -40,8 +40,8 @@ configuration of your MCP client can change it, so protect that file from the
 clients that use it.
 
 With a program, `mcp` also offers the [workspace tools](contract.md#workspace-operations)
-`prepare`, `claim`, `preview`, `hold`, `release_hold`, `refresh`, `resolve` and
-`retire`. All except `preview` change something, so choose the program with care.
+`prepare`, `claim`, `preview`, `publish`, `hold`, `release_hold`, `refresh`, `resolve`
+and `retire`. All except `preview` change something, so choose the program with care.
 `tools --backend` lists them without starting the program.
 
 ## Doctor
