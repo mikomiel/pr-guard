@@ -651,21 +651,22 @@ target branch that the request was about.
 
 | `state` | Meaning | What the client does next |
 | --- | --- | --- |
-| `current` | The workspace already has `base`. | |
-| `updated` | The workspace now has `base`. | Look at the result. Checks and reviews of an earlier commit do not count for the new one. |
+| `current` | The workspace already had `base`, and nothing was pushed. | |
+| `updated` | The workspace now has `base`, or its commit was pushed. | Look at the result. Checks and reviews of an earlier commit do not count for the new one. |
 | `conflicted` | Local changes or commits conflict with `base` in `paths`. Nothing was changed. | Publish or undo the local changes, then refresh again. If there are none, prepare a new workspace. |
 | `resolving` | The files hold an unfinished merge with conflicts in `paths`. `head` has not changed. | Edit these files, then call `resolve`. |
 | `aborted` | Only after `abort`: the workspace is as it was before the merge. | |
 
-`paths` is present only for `conflicted` and `resolving`. A backend can leave out
-files that are already resolved, so for `resolving` the list can be empty.
-`truncated` is `true` if the list is not complete. Never treat an unknown `state` as
-`current`.
+`paths` is present only for `conflicted` and `resolving`, and then always. A backend can
+leave out files that are already resolved, so for `resolving` the list can be empty.
+`truncated` is `true` if the list is not complete, and left out otherwise. Never treat an
+unknown `state` as `current`.
 
 - **Push:** if the workspace has a remote branch, `refresh` and `complete` also push
   their result to it, never forced. With `ok`, the push is confirmed. A commit that an
-  interrupted publication left only in the workspace is pushed with it. Neither
-  operation creates a remote branch or a pull request.
+  interrupted publication left only in the workspace is pushed with it. The state is
+  then `updated`, also if `base` has not moved. Neither operation creates a remote
+  branch or a pull request.
 - **Moved remote branch:** if the remote branch only has more commits than the
   workspace, for example because the forge merged the target branch into it,
   `refresh` first takes them over.
@@ -686,7 +687,7 @@ After the [conditions for every write](#workspace-operations), the backend check
 | Condition | Reason |
 | --- | --- |
 | `resolve`: no merge is held. | `requirements_not_met` |
-| `refresh`: the work is already in the target branch, or its pull request is closed. | `pull_request_closed` for `handle` |
+| `refresh`: the published commit of the workspace is already in the target branch, or its pull request is closed. | `pull_request_closed` for `handle` |
 | `refresh`: the workspace has a remote branch and uncommitted changes, and no merge is held. | `local_changes` |
 | `refresh`: the workspace and its remote branch both have commits that the other does not have. | `requirements_not_met` |
 | `refresh`: a merge is held, and the backend cannot keep the resolved files on the new tip. Abort, then refresh again. | `requirements_not_met` |
@@ -701,11 +702,14 @@ A refused request changes nothing. In two cases, a repeat alone does not help:
   outside the workspace, restore the files, refresh, apply the patch, preview and
   publish.
 - **Both sides have commits:** prepare a new workspace, copy the changes into it, and
-  [retire](#retire) the old one.
+  [retire](#retire) the old one. If the old one has an open pull request, first ask a
+  maintainer to close it.
 
-After an uncertain or lost reply, call `refresh`, also after `resolve`. It is safe to
-repeat and returns the current state. An `uncertain` result can have the same fields.
-They describe the workspace as it was last seen, and its push can be unconfirmed.
+After an uncertain or lost reply to `refresh` or to `complete`, call `refresh`. It is
+safe to repeat and returns the current state. After `abort`, repeat `abort`, because
+`refresh` would start the merge again. `requirements_not_met` then means that no merge
+is held. An `uncertain` result can have the same fields. They describe the workspace as
+it was last seen, and its push can be unconfirmed.
 
 ### Retire
 
