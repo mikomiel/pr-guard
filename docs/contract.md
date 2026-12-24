@@ -41,10 +41,11 @@ Results always name their repository. The built-in example has one, `example`.
 
 ### Limits
 
-Integers outside these bounds are invalid. A backend can set a lower maximum. It
-rejects a number above it with `invalid_value` and the name of the argument in
-`field`, and never changes a value. If a number is within the bounds, but the
-target does not exist, the answer is `not_found`, also with the argument in `field`.
+Integers outside these bounds are invalid. A backend can set a lower maximum, but
+always accepts the minimum. It rejects a number above its maximum with `invalid_value`
+and the name of the argument in `field`, and never changes a value. If a number is
+within the bounds, but the target does not exist, the answer is `not_found`, also with
+the argument in `field`.
 
 | Argument | Contract | Built-in example |
 | --- | --- | --- |
@@ -267,9 +268,9 @@ For `refused`:
 
 The last ten are only for [workspace operations](#workspace-operations).
 
-A response can omit the reason or the field. More reasons can be added, so
-treat an unknown or missing reason as the plain outcome. Do not repeat an
-`invalid_request` unchanged.
+Where this contract names the reason or the field for a case, a backend must send it.
+In other cases a response can omit them. More reasons can be added, so treat an unknown
+or missing reason as the plain outcome. Do not repeat an `invalid_request` unchanged.
 
 ### Problems
 
@@ -544,8 +545,10 @@ repository alias, not a path, and accepts a `base`, for example:
 ```
 
 Without `base`, the workspace starts from the current authorized tip. No read
-returns that tip. With `base`, a full lowercase commit ID (40 or 64 hex digits),
-the backend refuses the request if the tip is another commit.
+returns that tip. `base` is a full lowercase commit ID (40 or 64 hex digits). If the
+tip is another commit, the backend refuses the request with `stale_revision` and the
+`field` `base`. If the repository does not exist or the caller may not know that it
+does, the refusal is `not_found` with the `field` `repository`.
 
 The backend checks the session's access before reserving a new workspace. On
 success it returns `repository`, the `base` that it used and a backend-assigned
