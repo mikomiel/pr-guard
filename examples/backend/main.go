@@ -213,7 +213,9 @@ func claim(r request, args arguments) reply {
 }
 
 // publish has no records and does not use the body. A real program records the
-// request before it commits, so that a repeat finishes the first publication.
+// request before it commits, so that a repeat finishes the first publication. It
+// also records the commit before the push, or proves it afterwards from the
+// record, including the content.
 func publish(r request, args arguments) reply {
 	if refusal, ok := checkHolder(r, args.Handle); !ok {
 		return refusal

@@ -100,7 +100,7 @@ type refreshInput struct {
 type resolveInput struct {
 	refreshInput
 	Step string   `json:"step" jsonschema:"complete or abort."`
-	Keep []string `json:"keep,omitempty" jsonschema:"Only with complete: files in conflict without conflict markers that you have looked at and want as they are now, or absent as they are now."`
+	Keep []string `json:"keep,omitempty" jsonschema:"Only with complete: files in conflict without conflict markers that you have looked at and want as they are now, or absent as they are now. A file whose name the backend cannot publish is refused also here: save its content, then delete it."`
 }
 
 type retireInput struct {
