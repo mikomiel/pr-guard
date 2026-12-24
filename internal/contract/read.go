@@ -78,7 +78,7 @@ type CheckSummary struct {
 type Lane struct {
 	Handle      string `json:"handle"`
 	Repository  string `json:"repository"`
-	Base        string `json:"base" jsonschema:"Commit that the workspace started from."`
+	Base        string `json:"base" jsonschema:"Commit that the workspace started from, or that its last refresh brought in."`
 	CreatedAt   string `json:"created_at" jsonschema:"UTC, for example 2026-01-01T00:00:00Z."`
 	Holder      string `json:"holder" jsonschema:"self: this connection holds the workspace and may write to it. other: another connection has a current lease. none: neither. A later version can add values. Only self means that you hold it."`
 	Unresolved  bool   `json:"unresolved" jsonschema:"An earlier write has no confirmed end."`

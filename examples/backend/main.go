@@ -18,6 +18,9 @@ const (
 	base        = "76543210fedcba9876543210fedcba9876543210" // The current tip.
 	reviewed    = "sample-1"                                 // Its pull request has all changes.
 	workspace   = "sample-2"
+	merging     = "sample-3"                                 // A refresh has left a merge with a conflict.
+	oldBase     = "00000000fedcba9876543210fedcba9876543210" // Where merging started.
+	mergeCommit = "11111111fedcba9876543210fedcba9876543210"
 	snapshot    = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 	lastCursor  = 3
 	holdID      = 5
@@ -40,6 +43,8 @@ type arguments struct {
 	Handle      string `json:"handle"`
 	Head        string `json:"head"`
 	Hold        int64  `json:"hold"`
+	Step        string `json:"step"`
+	Discard     string `json:"discard"`
 }
 
 type reply struct {
@@ -80,9 +85,13 @@ func answer(r request) reply {
 	case "prepare":
 		return prepare(r.Session, args)
 	case "claim":
-		return claim(r.Session, args)
+		return claim(r, args)
 	case "hold", "release_hold":
 		return hold(r, args)
+	case "refresh", "resolve":
+		return refresh(r, args)
+	case "retire":
+		return retire(r, args)
 	case "preview":
 		return preview(args)
 	case "release":
@@ -100,6 +109,8 @@ func answer(r request) reply {
 				"holder": holder, "unresolved": false, "pull_request": pullRequest, "head": head},
 			{"handle": workspace, "repository": repository, "base": base, "created_at": "2026-01-02T00:00:00Z",
 				"holder": holder, "unresolved": false},
+			{"handle": merging, "repository": repository, "base": oldBase, "created_at": "2026-01-03T00:00:00Z",
+				"holder": holder, "unresolved": true},
 		}}
 	case "status":
 		data["conclusion"] = "failure"
@@ -145,7 +156,7 @@ func answer(r request) reply {
 
 // prepare always answers with the same workspace. A real program creates a new
 // one, makes the session its holder and records both. It can add the path. This
-// one has no records, so it treats every session as the holder of both workspaces.
+// one has no records, so it treats every session as the holder of every workspace.
 func prepare(session string, args arguments) reply {
 	switch {
 	case session == "":
@@ -161,30 +172,38 @@ func prepare(session string, args arguments) reply {
 }
 
 // checkHolder has the conditions that come first for claim and for every write.
-// A real program also refuses if another session holds the workspace, a write to
-// it is running or an earlier one is unresolved.
-func checkHolder(session, handle string) (refusal reply, ok bool) {
+// A real program also refuses if another session holds the workspace or a write
+// to it is running.
+func checkHolder(r request, handle string) (refusal reply, ok bool) {
 	switch {
-	case session == "":
+	case r.Session == "":
 		return reply{Outcome: "refused", Reason: "backend_unavailable"}, false
-	case handle != reviewed && handle != workspace:
+	case handle != reviewed && handle != workspace && handle != merging:
 		return reply{Outcome: "refused", Reason: "unknown_workspace"}, false
+	case handle == merging && r.Operation != "claim" && r.Operation != "refresh" && r.Operation != "resolve":
+		return reply{Outcome: "refused", Reason: "unresolved", Problems: []object{
+			{"message": "A merge is not finished. Call refresh, then resolve."},
+		}}, false
 	}
 	return reply{}, true
 }
 
-func claim(session string, args arguments) reply {
-	if refusal, ok := checkHolder(session, args.Handle); !ok {
+func claim(r request, args arguments) reply {
+	if refusal, ok := checkHolder(r, args.Handle); !ok {
 		return refusal
 	}
-	return reply{Outcome: "ok", Data: object{"repository": repository, "base": base, "handle": args.Handle,
-		"lease_seconds": 1800, "unresolved": false, "taken_over": false}}
+	data := object{"repository": repository, "base": base, "handle": args.Handle,
+		"lease_seconds": 1800, "unresolved": false, "taken_over": false}
+	if args.Handle == merging {
+		data["base"], data["unresolved"] = oldBase, true
+	}
+	return reply{Outcome: "ok", Data: data}
 }
 
 // hold answers for both operations. A real program looks at the forge first, so
 // that a repeated request does not place a second hold.
 func hold(r request, args arguments) reply {
-	if refusal, ok := checkHolder(r.Session, args.Handle); !ok {
+	if refusal, ok := checkHolder(r, args.Handle); !ok {
 		return refusal
 	}
 	if args.Handle != reviewed || args.Head != head { // Only one workspace is published.
@@ -200,19 +219,64 @@ func hold(r request, args arguments) reply {
 	return reply{Outcome: "ok", Data: data}
 }
 
+// refresh answers for both operations. A real program fetches the target branch
+// and pushes the result if the workspace has a remote branch.
+func refresh(r request, args arguments) reply {
+	if refusal, ok := checkHolder(r, args.Handle); !ok {
+		return refusal
+	}
+	data := object{"repository": repository, "handle": args.Handle, "base": base, "head": oldBase, "state": "resolving", "paths": []string{"main.go"}}
+	switch {
+	case r.Operation == "resolve" && args.Handle != merging:
+		return reply{Outcome: "refused", Reason: "requirements_not_met", Problems: []object{{"message": "No merge is held."}}}
+	case r.Operation == "resolve":
+		delete(data, "paths")
+		if data["state"] = "aborted"; args.Step == "complete" {
+			data["state"], data["head"] = "updated", mergeCommit
+		}
+	case args.Handle != merging: // The target branch has not moved.
+		delete(data, "paths")
+		if data["state"], data["head"] = "current", base; args.Handle == reviewed {
+			data["head"] = head
+		}
+	}
+	return reply{Outcome: "ok", Data: data}
+}
+
+// retire removes nothing. A real program records what it keeps before it removes
+// the files.
+func retire(r request, args arguments) reply {
+	if refusal, ok := checkHolder(r, args.Handle); !ok {
+		return refusal
+	}
+	switch {
+	case args.Handle == reviewed:
+		return reply{Outcome: "refused", Reason: "pull_request_open"}
+	case args.Discard == "":
+		return reply{Outcome: "refused", Reason: "local_changes"}
+	case args.Discard != snapshot:
+		return reply{Outcome: "refused", Reason: "stale_revision", Field: "discard"}
+	}
+	return reply{Outcome: "ok", Data: object{"repository": repository, "handle": args.Handle,
+		"kept": []object{{"kind": "archive", "name": "sample-2-20260102"}}}}
+}
+
 func preview(args arguments) reply {
-	changes, tip := []object{}, head
+	changes, tip, start := []object{}, head, base
 	switch args.Handle {
 	case reviewed:
 	case workspace:
 		tip = "absent" // Its branch is not on the forge yet.
 		changes = append(changes, object{"status": " M", "path": "main.go"},
 			object{"status": "R ", "path": "docs/new.md", "from": "docs/old.md"})
+	case merging:
+		tip, start = "absent", oldBase
+		changes = append(changes, object{"status": "UU", "path": "main.go"})
 	default:
 		return reply{Outcome: "refused", Reason: "unknown_workspace"}
 	}
 	return reply{Outcome: "ok", Data: object{
-		"repository": repository, "base": base, "handle": args.Handle, "tip": tip, "snapshot": snapshot, "changes": changes,
+		"repository": repository, "base": start, "handle": args.Handle, "tip": tip, "snapshot": snapshot, "changes": changes,
 		"requirements": []object{{"name": "test", "evidence": "missing"}},
 		"inputs": []object{
 			{"name": "risk", "description": "What can go wrong, in one sentence.", "required": true},

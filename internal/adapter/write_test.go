@@ -14,14 +14,21 @@ import (
 
 const heldTarget = `{"handle":"work-1","head":"` + exampleHead + `","repository":"alpha","pull_request":7,`
 
+const merged = `{"repository":"alpha","handle":"work-1","base":"` + exampleHead + `","head":"` + exampleHead + `",`
+
+const exampleSnapshot = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+
 // writeTools are the tools that change a pull request or a published workspace.
 // The data fits an ok and an uncertain result.
 var writeTools = []struct {
 	name, args, data, uncertain string
-	destructive                 bool
+	destructive, idempotent     bool
 }{
-	{"hold", `{"handle":"work-1","head":"` + exampleHead + `"}`, heldTarget + `"hold":3}`, uncertainHold, false},
-	{"release_hold", `{"handle":"work-1","head":"` + exampleHead + `","hold":3}`, heldTarget + `"hold":3,"remaining":"other"}`, uncertainRelease, true},
+	{"hold", `{"handle":"work-1","head":"` + exampleHead + `"}`, heldTarget + `"hold":3}`, uncertainHold, false, true},
+	{"release_hold", `{"handle":"work-1","head":"` + exampleHead + `","hold":3}`, heldTarget + `"hold":3,"remaining":"other"}`, uncertainRelease, true, true},
+	{"refresh", `{"handle":"work-1"}`, merged + `"state":"resolving","paths":["main.go"]}`, uncertainRefresh, false, true},
+	{"resolve", `{"handle":"work-1","step":"abort"}`, merged + `"state":"aborted"}`, uncertainRefresh, true, false},
+	{"retire", `{"handle":"work-1","discard":"` + exampleSnapshot + `"}`, `{"repository":"alpha","handle":"work-1","kept":[{"kind":"branch","name":"task/one"}]}`, uncertainRetire, true, true},
 }
 
 func TestWriteTools(t *testing.T) {
@@ -34,7 +41,7 @@ func TestWriteTools(t *testing.T) {
 		hints[tool.Name] = tool.Annotations
 	}
 	for _, tc := range writeTools {
-		if h := hints[tc.name]; h == nil || h.ReadOnlyHint || !h.IdempotentHint || h.DestructiveHint == nil || *h.DestructiveHint != tc.destructive || !*h.OpenWorldHint {
+		if h := hints[tc.name]; h == nil || h.ReadOnlyHint || h.IdempotentHint != tc.idempotent || h.DestructiveHint == nil || *h.DestructiveHint != tc.destructive || !*h.OpenWorldHint {
 			t.Errorf("%s: hints %+v", tc.name, h)
 		}
 		call := func(ctx context.Context, answer string) (*mcp.CallToolResult, error) {

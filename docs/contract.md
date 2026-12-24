@@ -265,7 +265,7 @@ For `refused`:
 | `not_holder` | Your connection does not [hold](#holder-and-lease) the workspace. | | Claim it, then look at its current state. |
 | `held` | Another connection holds the workspace and its lease has not ended. | | Leave the files alone. Claim again later. |
 | `busy` | A write to the workspace is running, or a program still uses its files. | | Try again later. |
-| `unresolved` | An earlier write to the workspace has no confirmed end. | | Find out what that write did. Do not repeat it. |
+| `unresolved` | An earlier write to the workspace has no confirmed end. | | If a `refresh` has left a merge, call [`refresh`](#refresh-and-resolve) to see it, then `resolve`. Otherwise find out what that write did. Do not repeat it. |
 
 The last ten are only for [workspace operations](#workspace-operations).
 
@@ -415,16 +415,17 @@ Otherwise the adapter can wait to write a reply and does not end before a signal
 ### A program that writes
 
 Every workspace operation except `preview` is a write. Only its time limit stops it,
-not a cancellation, a disconnect or the first signal. The adapter can therefore run up to 10 minutes
-longer than its client. A client can also kill it earlier. The write then
-continues without a time limit from the adapter, so the program needs its own.
+not a cancellation, a disconnect or the first signal. The adapter can therefore run
+up to 10 minutes longer than its client. A client can also kill it earlier. The write
+then continues without a time limit from the adapter, so the program needs its own.
 
 The program must check the conditions of [workspace operations](#workspace-operations)
 and keep the records and locks that [Holder and lease](#holder-and-lease)
 describes. Several adapters can start it at the same time.
 
 A client that cancels or loses a write must assume that it may have happened. The
-text of an `uncertain` result says what to do next. The adapter never repeats a write.
+text of an `uncertain` result says what to do next. The adapter never repeats a write:
+that is always a decision of the client.
 
 ### Write and check a program
 
@@ -443,14 +444,23 @@ go test ./internal/adapter -run TestConformance -v -args \
 
 With these flags, the test creates nothing. To also check `prepare`, add `-base`
 with the full commit ID of the repository's current tip. The test then creates
-two workspaces, which you must remove yourself. If the program returns their
-`path`, the test also adds a file to one and previews it. Otherwise, check the
-preview of a changed workspace yourself. If the program supports `claim`, the test
-claims one of them from its own session and from another one, which the program must
-refuse. It also asks for a hold on the new workspace, which has no pull request, so
-the program must refuse that too. The test never places or releases a hold. Try that
-yourself on a pull request for tests. The test skips operations that the program does
-not support.
+two workspaces. If the program returns their `path`, the test also adds a file to one
+and previews it. Otherwise, check the preview of a changed workspace yourself.
+
+With `-base`, the test also checks the other operations that the program supports, but
+only on its two new workspaces:
+
+- It claims one of them from its own session and from another one, which the program
+  must refuse.
+- It refreshes one of them.
+- It asks for a hold, for the end of a merge and for a `retire` with a wrong snapshot.
+  The program must refuse all of these.
+- At the end, it retires both, also with `discard` for the added file. It does this
+  only if `lanes` shows that they are new. If the program does not support `retire` or
+  the test fails, you must remove them yourself.
+
+The test never places or releases a hold and never ends a merge. Try that yourself on
+a pull request for tests. The test skips operations that the program does not support.
 
 It checks the format and the refusals, but cannot tell whether an answer is true
 or a list is complete. A failure shows what is wrong, often with the program's
@@ -460,8 +470,8 @@ exit status. Both can contain private data.
 ## Workspace operations
 
 With a [backend program](#backend-programs), the MCP server also offers the tools
-`prepare`, `claim`, `preview`, `hold` and `release_hold`. They have no command line
-form. The other operations here are only contracts so far. The
+`prepare`, `claim`, `preview`, `hold`, `release_hold`, `refresh`, `resolve` and
+`retire`. They have no command line form. `publish` is only a contract so far. The
 [ownership design](design/ownership-recovery.md) explains why the rules below
 exist. A backend must check these conditions in this order, before those of the
 operation itself:
