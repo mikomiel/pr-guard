@@ -3,6 +3,7 @@ package contract
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -180,7 +181,7 @@ func TestReadValues(t *testing.T) {
 	id := strings.Repeat("a", 40)
 	rev := Revision{Repository: "sample", PullRequest: 2, Head: id}
 	check := func(run, attempt int64, conclusion string) CheckList {
-		return CheckList{rev, []Check{{"unit", 1, 1, ConclusionSuccess}, {"lint", run, attempt, conclusion}}}
+		return CheckList{rev, []Check{{"unit", 1, 1, ConclusionSuccess, ""}, {"lint", run, attempt, conclusion, ""}}}
 	}
 	lane := func(handle string, number int64, head string) LaneList {
 		first := Lane{Handle: "work-1", Repository: "sample", Base: id, CreatedAt: "2026-01-01T00:00:00Z", Holder: HolderNone}
@@ -198,23 +199,45 @@ func TestReadValues(t *testing.T) {
 	// Clients compare these values, so the test spells them out.
 	valid := []Payload{check(1<<53-1, 1<<53-1, "failure"), check(0, 0, "pending"), check(1, 9, "canceled"), check(1, 1, "skipped"),
 		lane("work-2", 1<<53-1, id), lane("work-2", 1, strings.Repeat("b", 64)), Event{rev, 1<<53 - 1, 1<<53 - 1, 9, "ci_completed"},
-		Event{Revision: rev, Cursor: 5, Event: "timeout"}, PullState{rev, "open", true}, PullState{rev, "closed", false}, PullState{rev, "merged", false},
-		required("unit", "unit", "zażółć / linux"), CheckList{rev, []Check{{"unit", 1, 1, "success"}, {"unit", 2, 1, "failure"}}}}
+		Event{Revision: rev, Cursor: 5, Event: "timeout"}, PullState{rev, "open", true, "", nil}, PullState{rev, "closed", false, "", nil}, PullState{rev, "merged", false, "", nil},
+		required("unit", "unit", "zażółć / linux"), CheckList{rev, []Check{{"unit", 1, 1, "success", ""}, {"unit", 2, 1, "failure", ""}}}}
 	for _, conclusion := range []string{"pending", "success", "failure", "canceled", "skipped"} {
 		valid = append(valid, CheckSummary{rev, conclusion})
 	}
-	invalid := []Payload{CheckSummary{rev, ""}, CheckSummary{rev, "passed"}, PullState{rev, "draft", false}, PullState{rev, "", false},
+	invalid := []Payload{CheckSummary{rev, ""}, CheckSummary{rev, "passed"}, PullState{rev, "draft", false, "", nil}, PullState{rev, "", false, "", nil},
+		PullState{rev, "open", false, "merge", nil}, PullState{rev, "open", false, "Wait", nil},
 		CheckList{Revision: rev}, check(1, 0, ConclusionSuccess), check(0, 1, ConclusionSuccess), check(-1, 1, ConclusionSuccess),
 		check(1, -1, ConclusionSuccess), check(1<<53, 1, ConclusionSuccess), check(1, 1<<53, ConclusionSuccess), check(1, 1, ""), check(1, 1, "passed"),
 		lane("../work", 1, id), lane("", 0, ""), lane("work-1", 0, ""), lane("work-2", 1, ""), lane("work-2", 0, id), lane("work-2", -1, id),
 		lane("work-2", 1<<53, id), lane("work-2", 1, "main"), Event{rev, 1, 1, 9, "ci_started"}, Event{rev, 1, 1, 9, ""},
 		Event{rev, 1 << 53, 1, 9, EventCompleted}, Event{rev, -1, 1, 9, EventCompleted}, Event{rev, 1, -1, 9, EventCompleted}}
+	for _, next := range []string{"refresh", "fix_checks", "address_review", "release_hold", "wait", "ask_maintainer"} {
+		valid = append(valid, PullState{rev, "open", false, next, nil})
+		invalid = append(invalid, PullState{rev, "closed", false, next, nil}, PullState{rev, "merged", false, next, nil})
+	}
+	excerpts := func(count int, conclusion, text string) CheckList {
+		return CheckList{rev, slices.Repeat([]Check{{"unit", 1, 1, conclusion, text}}, count)}
+	}
+	findings := func(count int, text string) PullState {
+		return PullState{rev, "open", false, "", slices.Repeat([]Finding{{true, text}}, count)}
+	}
+	// The limits count characters, not bytes.
+	valid = append(valid, findings(0, ""), findings(20, strings.Repeat("ż", 1000)), PullState{rev, "merged", false, "", []Finding{{false, "one\n\ttwo"}}},
+		excerpts(5, "failure", strings.Repeat("ż", 4000)), excerpts(1, "canceled", "one\n\ttwo"))
+	invalid = append(invalid, findings(21, "text"), findings(1, strings.Repeat("a", 1001)), findings(1, ""),
+		excerpts(6, "failure", "text"), excerpts(1, "failure", strings.Repeat("a", 4001)))
+	for _, conclusion := range []string{"pending", "success", "skipped"} {
+		invalid = append(invalid, excerpts(1, conclusion, "text"))
+	}
+	for _, text := range []string{"\x1b[31mred", "one\r\ntwo", "\x00", "\u0085", "text\xff"} {
+		invalid = append(invalid, findings(1, text), excerpts(1, "failure", text))
+	}
 	for _, name := range []string{"", "\ufffd", "unit\xff"} {
-		invalid = append(invalid, required("unit", name), CheckList{rev, []Check{{name, 1, 1, ConclusionSuccess}}})
+		invalid = append(invalid, required("unit", name), CheckList{rev, []Check{{name, 1, 1, ConclusionSuccess, ""}}})
 	}
 	for _, head := range []string{"", "main", id[1:], strings.Repeat("A", 40)} {
 		short := Revision{Repository: "sample", PullRequest: 2, Head: head}
-		invalid = append(invalid, CheckSummary{short, ConclusionSuccess}, PullState{short, StateOpen, false}, RequiredChecks{short, []RequiredCheck{}},
+		invalid = append(invalid, CheckSummary{short, ConclusionSuccess}, PullState{short, StateOpen, false, "", nil}, RequiredChecks{short, []RequiredCheck{}},
 			CheckList{short, []Check{}}, Event{short, 1, 1, 9, EventCompleted}, Event{Revision: short, Cursor: 5, Event: EventTimeout})
 	}
 	for i, data := range append(valid, invalid...) {

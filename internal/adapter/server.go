@@ -69,8 +69,8 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 	addRead[pullInput, contract.CheckSummary](s, tools, backend, contract.Status, "Read one conclusion for all checks of a pull request at its head commit. Not merge authorization.")
 	addRead[lanesInput, contract.LaneList](s, tools, backend, contract.Lanes, "List the visible repositories and the workspaces with their PR heads.")
 	addRead[pullInput, contract.RequiredChecks](s, tools, backend, contract.PublishRequirements, "List checks required for a pull request. Does not publish.")
-	addRead[pullInput, contract.PullState](s, tools, backend, contract.WorkflowStatus, "Read the PR state and draft flag.")
-	addRead[pullInput, contract.CheckList](s, tools, backend, contract.CIStatus, "Read every current check with its conclusion, run and attempt.")
+	addRead[pullInput, contract.PullState](s, tools, backend, contract.WorkflowStatus, "Read the PR state and draft flag, and if the backend knows them, the next step and review findings. Not merge authorization.")
+	addRead[pullInput, contract.CheckList](s, tools, backend, contract.CIStatus, "Read every current check with its conclusion, run and attempt, and if available, a log excerpt of a failed one.")
 	addRead[waitInput, contract.Event](s, tools, backend, contract.WaitEvent, "Wait for a CI completion after a cursor or return a timeout.")
 	if p != nil {
 		addTool[prepareInput, contract.Prepared](s, tools, contract.OpPrepare,

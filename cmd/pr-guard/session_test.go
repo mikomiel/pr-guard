@@ -236,6 +236,14 @@ func TestSessionIsolation(t *testing.T) {
 					s.Required = append(slices.Clone(s.Required), "repository")
 				} else if tool.Name == "wait_event" { // A timeout has no run.
 					s.Required = append(slices.Clone(s.Required), "run", "attempt")
+				} else if tool.Name == "workflow_status" { // The example leaves these out.
+					for _, name := range []string{"next_step", "findings"} {
+						if slices.Contains(s.Required, name) {
+							t.Fatalf("workflow_status: %s is required", name)
+						}
+						fields[name] = nil
+						s.Required = append(slices.Clone(s.Required), name)
+					}
 				}
 				if s.Type != "object" || len(s.Properties) != len(fields) {
 					t.Fatalf("%s: unexpected schema %+v", tool.Name, s)

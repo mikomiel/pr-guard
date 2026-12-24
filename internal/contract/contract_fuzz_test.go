@@ -104,6 +104,7 @@ func FuzzRead(f *testing.F) {
 
 func FuzzWorkspace(f *testing.F) {
 	f.Add([]byte(`{"repository":"example","base":"1111111111111111111111111111111111111111"}`))
+	f.Add([]byte(`{"repository":"example"}`))
 	f.Add([]byte(`{"handle":"workspace-1"}`))
 	f.Add([]byte(`{"handle":"workspace-1","handle":"workspace-2"}`))
 	f.Add([]byte(`{"handle":null}`))
@@ -117,10 +118,14 @@ func FuzzWorkspace(f *testing.F) {
 			return refused
 		}, Version, args)
 		if dispatched(t, calls, res) {
-			if !alias.MatchString(prepare.Repository) || !fullID.MatchString(prepare.Base) {
+			want := map[string]any{"repository": prepare.Repository}
+			if prepare.Base != "" {
+				want["base"] = prepare.Base
+			}
+			if !alias.MatchString(prepare.Repository) || prepare.Base != "" && !fullID.MatchString(prepare.Base) {
 				t.Fatalf("unchecked value: %+v", prepare)
 			}
-			accepted(t, args, map[string]any{"repository": prepare.Repository, "base": prepare.Base})
+			accepted(t, args, want)
 		}
 
 		calls = 0
@@ -151,6 +156,10 @@ func FuzzPublish(f *testing.F) {
 	seed(`["../note"]`)
 	seed(`["note"],"paths":["other"]`)
 	seed(`[]`)
+	seed(`[],"title":"Fix"`)
+	seed(`["note"],"title":"Fix","body":"One.\n\tTwo.","inputs":{"risk":"low","areas":["docs","code"]}`)
+	seed(`["note"],"inputs":{"risk":"low","risk":"high"}`)
+	seed(`["note"],"inputs":{"risk":{"a":"b"}}`)
 	f.Fuzz(func(t *testing.T, args []byte) {
 		calls := 0
 		var req PublishRequest
@@ -171,19 +180,39 @@ func FuzzPublish(f *testing.F) {
 			seen[path] = true
 			paths = append(paths, path)
 		}
-		if len(paths) == 0 || !utf8.Valid(args) || !alias.MatchString(req.Handle) || !fullID.MatchString(req.Base) ||
-			!fullID.MatchString(req.ExpectedTip) || len(req.Base) != len(req.ExpectedTip) ||
+		if !utf8.Valid(args) || !alias.MatchString(req.Handle) || !fullID.MatchString(req.Base) ||
+			(req.ExpectedTip != "absent" && (!fullID.MatchString(req.ExpectedTip) || len(req.Base) != len(req.ExpectedTip))) ||
 			!fullID.MatchString(req.Snapshot) || len(req.Snapshot) != 64 {
 			t.Fatalf("unchecked value: %+v", req)
 		}
 		var got map[string]any
 		want := map[string]any{"handle": req.Handle, "base": req.Base, "expected_tip": req.ExpectedTip,
 			"snapshot": req.Snapshot, "paths": paths}
+		// Five names, four strings, two pairs of brackets and the paths.
+		count := 13 + len(paths)
+		for name, text := range map[string]string{"title": req.Title, "body": req.Body} {
+			if text != "" {
+				want[name] = text
+				count += 2
+			}
+		}
+		if req.Inputs != nil {
+			want["inputs"] = req.Inputs
+			count += 3
+		}
+		for _, value := range req.Inputs {
+			count += 2
+			if list, ok := value.([]any); ok {
+				count += 1 + len(list)
+			}
+		}
+		if len(paths) == 0 && len(want) != 5 {
+			t.Fatalf("text without a commit: %+v", req)
+		}
 		if err := json.Unmarshal(args, &got); err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("accepted %q as %v: %v", args, want, err)
 		}
-		// Five names, four strings, two pairs of brackets and the paths.
-		if n := tokens(t, args); n != 13+len(paths) {
+		if n := tokens(t, args); n != count {
 			t.Fatalf("accepted %q with %d tokens", args, n)
 		}
 	})

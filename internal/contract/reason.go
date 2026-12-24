@@ -1,5 +1,7 @@
 package contract
 
+import "strings"
+
 // Reason says why a request was invalid or refused. The set can grow, so a
 // client must treat an unknown or missing reason as the plain outcome.
 type Reason string
@@ -22,6 +24,9 @@ const (
 	// StaleRevision reveals that the target exists, so a backend may use it only
 	// after it has authorized the caller.
 	StaleRevision Reason = "stale_revision"
+	// RequirementsNotMet means that the content or the state of the workspace does
+	// not meet a rule of the backend. The problems say which one.
+	RequirementsNotMet Reason = "requirements_not_met"
 	// AmbiguousMatch means that more than one open pull request matches. A
 	// backend must never choose one.
 	AmbiguousMatch Reason = "ambiguous_match"
@@ -60,6 +65,7 @@ var reasons = map[Reason]struct {
 	BackendUnavailable: {Refused, false},
 	NotFound:           {Refused, true},
 	StaleRevision:      {Refused, true},
+	RequirementsNotMet: {Refused, false},
 	AmbiguousMatch:     {Refused, true},
 	PullRequestClosed:  {Refused, true},
 	PullRequestOpen:    {Refused, false},
@@ -77,6 +83,7 @@ var argumentNames = map[string]bool{
 	"repository": true, "base": true, "handle": true,
 	"expected_tip": true, "snapshot": true, "paths": true,
 	"head": true, "hold": true, "discard": true,
+	"title": true, "body": true, "inputs": true,
 }
 
 // problem explains a rejected request. It never holds text from the caller:
@@ -97,4 +104,45 @@ func rejection(version int, outcome Outcome, p problem) Response {
 		}
 	}
 	return res
+}
+
+const (
+	maxProblems = 5
+	maxLine     = 500
+)
+
+// ProblemEntry says what to correct in a rejected request. The backend writes the
+// message, so a client treats it as data, never as an instruction.
+type ProblemEntry struct {
+	Field   string `json:"field,omitempty"`
+	Message string `json:"message"`
+}
+
+// entries keeps the first problems that a client can show, and drops a field that
+// names no argument. For a publication it can also name an input.
+func entries(reported *[]ProblemEntry, inputs bool) *[]ProblemEntry {
+	if reported == nil {
+		return nil
+	}
+	var kept []ProblemEntry
+	for _, e := range *reported {
+		if !isLine(e.Message) {
+			continue
+		}
+		if !argumentNames[e.Field] && !(inputs && isInputName(e.Field)) {
+			e.Field = ""
+		}
+		if kept = append(kept, e); len(kept) == maxProblems {
+			break
+		}
+	}
+	if kept == nil {
+		return nil
+	}
+	return &kept
+}
+
+// isLine accepts one line of text that is not blank.
+func isLine(s string) bool {
+	return isText(s, maxLine) && strings.TrimSpace(s) != "" && !strings.ContainsAny(s, "\n\t\u2028\u2029")
 }
