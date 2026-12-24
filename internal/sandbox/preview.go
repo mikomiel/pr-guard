@@ -94,14 +94,20 @@ func (s *Sandbox) report(ctx context.Context, by Caller, req contract.PreviewReq
 	if path == "" {
 		return refused
 	}
-	head, err := Git(ctx, path, "rev-parse", "--verify", "HEAD").Output()
-	if err != nil || strings.TrimSpace(string(head)) != base {
+	head := revision(ctx, path, "HEAD")
+	if head == "" || (head != base && head != lane.Commit) {
 		return refused
 	}
 	raw, err := Git(ctx, path, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--find-renames").Output()
 	list, ok := changes(raw)
 	if err != nil || !ok {
 		return refused
+	}
+	for _, c := range list {
+		// The contract cannot name a nested repository or a path that is not UTF-8.
+		if !fs.ValidPath(c.Path) || (c.From != "" && !fs.ValidPath(c.From)) {
+			return refused
+		}
 	}
 	index, err := Git(ctx, path, "ls-files", "--stage", "-z").Output()
 	if err != nil {
@@ -114,7 +120,7 @@ func (s *Sandbox) report(ctx context.Context, by Caller, req contract.PreviewReq
 		}
 		expected = tip
 	}
-	snapshot, err := fingerprint(path, base, expected, index, raw)
+	snapshot, err := fingerprint(path, head, expected, index, raw)
 	if err != nil {
 		return refused
 	}

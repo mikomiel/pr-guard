@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -51,5 +52,42 @@ func TestPublishNamesMissingChecks(t *testing.T) {
 	if res.Outcome != contract.Refused || res.Reason != contract.RequirementsNotMet || res.Problems == nil ||
 		!reflect.DeepEqual(*res.Problems, []contract.ProblemEntry{{Message: "Check test has not passed for this snapshot."}}) || p.Commits != 0 {
 		t.Fatalf("got %+v", res)
+	}
+}
+
+func TestPreviewRefusesPathsOutsideTheContract(t *testing.T) {
+	for _, name := range []string{"vendor/", "not-utf8-\xff"} {
+		p := newPublisher(t)
+		path := filepath.Join(p.ownership.Resolve(alice, "work-1"), name)
+		if name == "vendor/" {
+			// Git lists a nested repository as one path that ends with a slash.
+			if out, err := Git(t.Context(), p.ownership.root, "clone", "--no-local", "sample.git", path).CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+		} else if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Logf("%q: %v", name, err) // Not every file system accepts it.
+			continue
+		}
+		if res := p.preview(alice, "work-1"); res.Outcome != contract.Refused {
+			t.Fatalf("%q: got %+v", name, res)
+		}
+	}
+}
+
+// Something can change the workspace while publish runs its checks.
+func TestPublishRefusesALateEdit(t *testing.T) {
+	p := newPublisher(t)
+	dir := p.ownership.Resolve(alice, "work-1")
+	p.BeforeCommit = func() {
+		if err := os.WriteFile(filepath.Join(dir, "secret.env"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := Git(t.Context(), dir, "add", "secret.env").CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	got := p.publish(alice)
+	if got.Outcome != contract.Refused || got.Reason != contract.StaleRevision || got.Field != "snapshot" || p.Commits != 0 || p.tip() != p.base {
+		t.Fatalf("got %+v", got)
 	}
 }
