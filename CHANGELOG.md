@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/mikomiel/pr-guard/compare/v0.3.0...v0.4.0) (2026-12-24)
+
+
+### Features
+
+* let hold say why a pull request is held ([#91](https://github.com/mikomiel/pr-guard/issues/91)) ([2c0739f](https://github.com/mikomiel/pr-guard/commit/2c0739faf646cf98a671235c7a23df08d1d01a93))
+
 ## [0.3.0](https://github.com/mikomiel/pr-guard/compare/v0.2.0...v0.3.0) (2026-12-24)
 
 
