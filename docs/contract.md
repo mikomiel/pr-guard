@@ -16,7 +16,7 @@ report observations, not permission to publish or merge.
 | `status` | `{"pull_request":1}` | `conclusion`: one result for all checks together (`success`) |
 | `publish_requirements` | `{"pull_request":1}` | `required_checks`: `[{"name":"test"}]` |
 | `workflow_status` | `{"pull_request":1}` | `state` (`open`) and `draft` (`false`). A backend can add [`next_step`](#next-step) and [`findings`](#findings-and-excerpts). |
-| `ci_status` | `{"pull_request":1}` | `checks`: one entry with `name` (`test`), `run` and `attempt` (both 1) and `conclusion` (`success`). A backend can add an [`excerpt`](#findings-and-excerpts) to a failed check. |
+| `ci_status` | `{"pull_request":1}` | `checks`: one entry with `name` (`test`), `run` and `attempt` (both 1) and `conclusion` (`success`). A backend can add an [`excerpt`](#findings-and-excerpts) to a failed or canceled check. |
 | `wait_event` | `{"pull_request":1,"after":0,"timeout_ms":100}` | `cursor` and `event`. Except for a timeout, also `run` and `attempt`. |
 
 Every operation also accepts an optional [`repository`](#repositories). Missing
@@ -235,13 +235,15 @@ For `refused`:
 | `requirements_not_met` | The content or the state of the workspace does not meet a rule of the backend. | | Correct what [`problems`](#problems) says, then look at the current state. |
 | `ambiguous_match` | More than one open pull request matches the workspace. | yes | Ask a maintainer. Do not repeat the request. |
 | `pull_request_closed` | The pull request for this commit is closed or merged. | yes | Do not repeat the request. Read `lanes` and `workflow_status` to see which. |
+| `pull_request_open` | The workspace has an open pull request. | | Wait until the pull request is merged or closed. If nobody needs it, ask a maintainer to close it. |
+| `local_changes` | The workspace has work that exists nowhere else. | | Look at it with `preview`. Publish it, or give it up with [`retire`](#retire). |
 | `unknown_workspace` | No workspace has this handle, or the caller may not know that one does. | | Look for the workspace with `lanes`. Do not conclude that it does not exist. |
 | `not_holder` | Your connection does not [hold](#holder-and-lease) the workspace. | | Claim it, then look at its current state. |
 | `held` | Another connection holds the workspace and its lease has not ended. | | Leave the files alone. Claim again later. |
-| `busy` | A write to the workspace is running. | | Try again later. |
+| `busy` | A write to the workspace is running, or a program still uses its files. | | Try again later. |
 | `unresolved` | An earlier write to the workspace has no confirmed end. | | For a publication, see [how to finish it](#an-unfinished-publication). Do not repeat another write. |
 
-The last eight are only for [workspace operations](#workspace-operations).
+The last ten are only for [workspace operations](#workspace-operations).
 
 Where this contract names the reason or the field for a case, a backend must send it.
 In other cases a response can omit them. More reasons can be added, so treat an unknown
@@ -438,8 +440,8 @@ exit status. Both can contain private data.
 
 With a [backend program](#backend-programs), the MCP server also offers the tools
 `prepare` and `preview`. They have no command line form. The other operations here
-are only contracts so far, and only test backends implement them. Until `claim` is
-a tool, no other connection can take over a workspace. The
+are only contracts so far. Test backends implement `claim`, `publish` and `release`.
+Until `claim` is a tool, no other connection can take over a workspace. The
 [ownership design](design/ownership-recovery.md) explains why the rules below
 exist. A backend must check these conditions in this order, before those of the
 operation itself:
@@ -452,7 +454,7 @@ operation itself:
 | `claim` and writes: a write to the workspace is running. | `busy` |
 | `claim`: another connection has a current lease. | `held` |
 | Writes: the caller is not the holder. | `not_holder` |
-| Writes: an earlier write is unresolved. [`publish`](#an-unfinished-publication) has an exception. | `unresolved` |
+| Writes: an earlier write is unresolved. [`publish`](#an-unfinished-publication) and [`retire`](#retire) have exceptions. | `unresolved` |
 
 A call without a label, such as one from the command line, can still read. `lanes`
 then never reports `self`, and `preview` works but does not renew a lease.
@@ -668,7 +670,7 @@ remote before each claim, preview and write:
 | --- | --- |
 | No commit was made. | The record is closed, and that of an unfinished publication below it applies again. Start again with a preview. |
 | The remote branch contains the commit, also below newer ones. | The push is confirmed and the record is closed. Empty `paths` open a missing pull request. |
-| The commit is only in the workspace, also below newer ones. | It stays `unresolved`, but `publish` is accepted: a repeat, empty `paths`, or a new change on top of the commit. |
+| The commit is only in the workspace, also below newer ones. | It stays `unresolved`, but `publish` is accepted: a repeat, empty `paths`, or a new change on top of the commit. [`retire`](#retire) with `discard` is accepted too. |
 | The remote cannot be read, or the workspace's commit does not contain the recorded one. | It stays `unresolved`, and writes are refused. |
 
 Before `publish` pushes or opens a pull request, the backend reads the matching ones,
@@ -789,3 +791,67 @@ Known limits of version 1:
 - The backend keeps no record of an uncertain `release_hold`. It cannot refuse a
   `hold` that comes too early, and another connection of the same principal may
   not know about the release.
+
+### Retire
+
+[Retire](../internal/contract/retire.go) version 1 removes a workspace that is no
+longer needed. It takes the `handle` and, to give up unfinished work, `discard`:
+
+```json
+{"handle":"work-1"}
+{"handle":"work-1","discard":"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"}
+```
+
+`discard` is the `snapshot` of a [preview](#preview). It confirms that the client has
+seen what it gives up. A program answers, for example:
+
+```json
+{"version":1,"outcome":"ok","data":{"repository":"sample","handle":"work-1","kept":[{"kind":"branch","name":"task/fix-parser"},{"kind":"archive","name":"work-1-20260101"}]}}
+```
+
+`kept` names the work of this workspace that still exists and is not in the target
+branch, for example its remote branch. It is always present, also when empty. Each
+entry appears once:
+
+| `kind` | `name` |
+| --- | --- |
+| `branch` | A Git branch, or the full name of another ref, that contains the commits |
+| `commit` | The full ID of a commit that can still be fetched, for example from a closed pull request |
+| `archive` | A label under which the operator finds the saved files. It has up to 255 ASCII letters, digits, `.`, `_` and `-` and starts with a letter or digit. |
+
+A name is never a path on the host. Treat an unknown `kind` as work that still exists.
+
+After the [conditions for every write](#workspace-operations), the backend checks
+these in this order:
+
+| Condition | Reason |
+| --- | --- |
+| The workspace has an open pull request, also with `discard`. | `pull_request_open` |
+| `discard` is not the current snapshot. | `stale_revision` for `discard` |
+| Without `discard`: there are uncommitted changes, or commits that exist only in the workspace. | `local_changes` |
+| There is an ignored file that the backend can neither keep nor create again, also with `discard`. `problems` names the file, relative to the workspace. Move or delete it, then retire again. | `local_changes` |
+| A program still uses the files. | `busy` |
+
+- **Without `discard`,** no work is lost. Without an entry in `kept`, the backend
+  deletes only what is in the target branch, and ignored files that can be created
+  again according to its own configuration, such as build output.
+- **With `discard`,** the backend can delete the work in the snapshot for good.
+  Whatever it keeps is in `kept`.
+- For this use, the snapshot must also change with the current commit of the
+  workspace and the tip of its remote branch, and a preview must also work without
+  changes.
+- `retire` never closes a pull request and never deletes a remote branch.
+- With `discard`, it is also accepted while a [publication](#publication) is
+  unresolved, if the backend sees that the commit exists only in the workspace.
+
+After `ok`, `lanes` no longer has the workspace. A backend must never use its handle
+again, so that a late repeat cannot remove another workspace.
+
+An interruption must leave the workspace either whole or gone, for example because the
+backend moves the directory away before it deletes it. Otherwise the backend records
+the accepted request and finishes the removal when the client repeats it.
+
+After an uncertain or lost reply, repeat the same request. `unknown_workspace` then
+means that the workspace is gone. An `uncertain` result can have a `kept` list, which
+can be incomplete. The repeat may not show the list again, so the backend records it
+for the operator before it removes anything.
