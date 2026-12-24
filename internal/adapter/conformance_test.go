@@ -168,20 +168,29 @@ func checkWorkspace(t *testing.T, path, repo, base string, previews bool) {
 	prepare := func(session, repo, base string) contract.Response {
 		return askSession(t, path, session, "prepare", fmt.Sprintf(`{"repository":%q,"base":%q}`, repo, base))
 	}
-	// lanes is nil if the program does not support it.
+	listed := false // The program supports lanes. An empty list does not show this.
 	lanes := func() []contract.Lane {
-		list, _ := askRead(t, path, "lanes", "{}").Data.(contract.LaneList)
+		res := askRead(t, path, "lanes", "{}")
+		list, ok := res.Data.(contract.LaneList)
+		if !ok && (listed || res.Reason != contract.BackendUnavailable) {
+			t.Fatalf("lanes: got %+v, want ok", res)
+		}
+		listed = ok
 		return list.Lanes
 	}
 	before := lanes()
 	unchanged := func() {
+		if !listed {
+			t.Log("not checked, because the program does not support lanes: refused requests create nothing")
+			return
+		}
 		var added []string
 		for _, l := range lanes() {
 			if !slices.ContainsFunc(before, func(old contract.Lane) bool { return old.Handle == l.Handle }) {
 				added = append(added, l.Handle)
 			}
 		}
-		if before != nil && added != nil {
+		if added != nil {
 			t.Fatalf("after refused requests, lanes shows new workspaces: %q. Another session could also have created them", added)
 		}
 	}
@@ -190,11 +199,11 @@ func checkWorkspace(t *testing.T, path, repo, base string, previews bool) {
 		unchanged()
 		t.Skip("the program does not support prepare")
 	}
-	if res.Outcome != contract.Refused {
-		t.Fatalf("with a base that is not the tip: got %+v, want refused", res)
+	if res.Reason != contract.StaleRevision || res.Field != "base" {
+		t.Fatalf("with a base that is not the tip: got %+v, want refused with stale_revision for base", res)
 	}
-	if res := prepare(testSession, "pr-guard-does-not-exist", base); res.Outcome != contract.Refused {
-		t.Fatalf("in an unknown repository: got %+v, want refused", res)
+	if res := prepare(testSession, "pr-guard-does-not-exist", base); res.Reason != contract.NotFound || res.Field != "repository" {
+		t.Fatalf("in an unknown repository: got %+v, want refused with not_found for repository", res)
 	}
 	if res := prepare("", repo, base); res.Outcome != contract.Refused {
 		t.Fatalf("without a session: got %+v, want refused", res)
@@ -205,24 +214,32 @@ func checkWorkspace(t *testing.T, path, repo, base string, previews bool) {
 	if res.Outcome != contract.OK || res.Data.(contract.Prepared).Base != base {
 		t.Fatalf("without a base: got %+v, want ok with the tip", res)
 	}
-	unchangedHandle := res.Data.(contract.Prepared).Handle
-	t.Logf("created the workspace %s", unchangedHandle)
+	other := res.Data.(contract.Prepared)
+	t.Logf("created the workspace %s", other.Handle)
 	res = prepare(testSession, repo, base)
 	if res.Outcome != contract.OK {
 		t.Fatalf("got %+v, want ok", res)
 	}
 	created := res.Data.(contract.Prepared)
 	t.Logf("created the workspace %s", created.Handle)
-	isOld := func(l contract.Lane) bool { return l.Handle == created.Handle || l.Handle == unchangedHandle }
+	isOld := func(l contract.Lane) bool { return l.Handle == created.Handle || l.Handle == other.Handle }
 	// The example has only one workspace to return. Stop here for any other
 	// program, because the files can be somebody's work.
-	if *backendPath != "" && (created.Handle == unchangedHandle || slices.ContainsFunc(before, isOld)) {
-		t.Fatalf("prepare returned %s, then %s: want two new workspaces", unchangedHandle, created.Handle)
+	if *backendPath != "" && (created.Handle == other.Handle || slices.ContainsFunc(before, isOld)) {
+		t.Fatalf("prepare returned %s, then %s: want two new workspaces", other.Handle, created.Handle)
 	}
-	if after := lanes(); before != nil && !slices.ContainsFunc(after, func(l contract.Lane) bool {
-		return l.Handle == created.Handle && l.Repository == repo && l.Base == base && l.Path == created.Path
-	}) {
-		t.Errorf("lanes does not show the workspace: %+v", after)
+	if listed {
+		after := lanes()
+		if !slices.ContainsFunc(after, func(l contract.Lane) bool {
+			return l.Handle == created.Handle && l.Repository == repo && l.Base == base && l.Path == created.Path && l.Holder != contract.HolderOther
+		}) {
+			t.Fatalf("lanes does not show the workspace %+v: %+v", created, after)
+		}
+		for _, l := range slices.Concat(before, after, []contract.Lane{{Handle: other.Handle, Path: other.Path}}) {
+			if l.Handle != created.Handle && samePath(l.Path, created.Path) {
+				t.Fatalf("the workspaces %s and %s have the same path %s", l.Handle, created.Handle, created.Path)
+			}
+		}
 	}
 	preview := func() contract.Report {
 		res := askSession(t, path, testSession, "preview", fmt.Sprintf(`{"handle":%q}`, created.Handle))
@@ -233,20 +250,97 @@ func checkWorkspace(t *testing.T, path, repo, base string, previews bool) {
 		return report
 	}
 	first := preview()
-	if first.Handle == "" || created.Path == "" {
+	if first.Handle == "" {
+		return
+	}
+	if !listed || created.Path == "" {
+		t.Log("not checked, because this needs lanes and a path: the preview of a changed workspace")
 		return
 	}
 	const name = "pr-guard-conformance"
+	f, err := os.OpenFile(filepath.Join(created.Path, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatalf("a new file in the workspace: %v", err)
+	}
+	defer f.Close()
 	last := first.Snapshot
 	for _, content := range []string{"", "changed"} {
-		if err := os.WriteFile(filepath.Join(created.Path, name), []byte(content), 0o600); err != nil {
-			t.Fatalf("the path of the workspace: %v", err)
+		if _, err := f.WriteString(content); err != nil {
+			t.Fatal(err)
 		}
 		next := preview()
 		if next.Snapshot == last || !slices.Contains(next.Changes, contract.Change{Status: "??", Path: name}) {
 			t.Errorf("preview after writing %q to %s: got %+v, want this change and another snapshot", content, name, next)
 		}
 		last = next.Snapshot
+	}
+}
+
+// samePath also recognizes one directory under two names.
+func samePath(a, b string) bool {
+	x, errX := os.Stat(a)
+	y, errY := os.Stat(b)
+	return a != "" && a == b || errX == nil && errY == nil && os.SameFile(x, y)
+}
+
+// Only a workspace that is surely new gets a file. The program has the lane mine
+// and creates two others, in the directories first and new.
+func TestConformanceWritesOnlyToNewWorkspace(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const tip = "1111111111111111111111111111111111111111"
+	for name, tc := range map[string]struct{ fault, says, file string }{
+		"correct":               {"", "created the workspace w2", "changed"},
+		"no lanes":              {"lanes=no", "not checked, because this needs lanes", ""},
+		"lane of another base":  {"base=2222222222222222222222222222222222222222", "lanes does not show", ""},
+		"lane of another path":  {`shown="$d/first"`, "lanes does not show", ""},
+		"lane of somebody else": {"holder=other", "lanes does not show", ""},
+		"path of an old lane":   {`new="$d/mine"`, "the workspaces mine and w2 have the same path", ""},
+		"link to an old lane":   {`new="$d/link"`, "the workspaces mine and w2 have the same path", ""},
+		"path used twice":       {`new="$d/first"`, "the workspaces w1 and w2 have the same path", ""},
+		"existing file":         {`echo theirs >"$d/new/pr-guard-conformance"`, "file exists", "theirs\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, dir := testProgram(t, `tip=`+tip+`
+mkdir -p "$d/mine" "$d/first" "$d/new" && ln -sfn "$d/mine" "$d/link"
+base=$tip holder=self new="$d/new" shown= lanes=yes n=$(cat "$d/n" 2>/dev/null)
+`+tc.fault+`
+lane() { echo '{"handle":"'$1'","repository":"sample","base":"'$base'","created_at":"2026-01-01T00:00:00Z","holder":"'$holder'","unresolved":false,"path":"'$2'"}'; }
+reply() { echo '{"version":1,"outcome":"'$1'",'$2'}'; exit; }
+request=$(cat)
+case $request in
+*'"base":"0000'*) reply refused '"reason":"stale_revision","field":"base"' ;;
+*does-not-exist*) reply refused '"reason":"not_found","field":"repository"' ;;
+*'"session"'*'"prepare"'*)
+	n=$((n + 1)) && echo $n >"$d/n" && [ $n = 1 ] && new=$d/first
+	reply ok '"data":{"repository":"sample","base":"'$tip'","handle":"w'$n'","path":"'$new'"}' ;;
+*'"preview"'*) reply ok '"data":{"repository":"sample","base":"'$tip'","handle":"w2","snapshot":"`+strings.Repeat("0", 64)+`","changes":[],"requirements":[]}' ;;
+*'"lanes"'*)
+	list=$(lane mine "$d/mine")
+	[ -z "$n" ] || list=$list,$(lane w1 "$d/first")
+	[ "$n" != 2 ] || list=$list,$(lane w2 "${shown:-$new}")
+	[ $lanes = no ] || reply ok '"data":{"synthetic":false,"repositories":["sample"],"lanes":['"$list"']}' ;;
+esac
+reply refused '"reason":"backend_unavailable"'`)
+			out, _ := exec.Command(exe, "-test.run=^TestConformance$/^workspace$", "-test.v",
+				"-backend="+p.path, "-repository=sample", "-pull-request=7", "-base="+tip).CombinedOutput()
+			if !strings.Contains(string(out), tc.says) {
+				t.Errorf("want %q in the output:\n%s", tc.says, out)
+			}
+			var got string
+			for _, workspace := range []string{"mine", "first", "new"} {
+				content, _ := os.ReadFile(filepath.Join(dir, workspace, "pr-guard-conformance"))
+				got += string(content)
+				if tc.file == "" && exists(filepath.Join(dir, workspace, "pr-guard-conformance")) {
+					t.Errorf("the test wrote to %s", workspace)
+				}
+			}
+			if got != tc.file {
+				t.Errorf("got file content %q, want %q", got, tc.file)
+			}
+		})
 	}
 }
 
@@ -346,6 +440,12 @@ func ask(t *testing.T, path string, version int, session, op, args string) []byt
 		limit = writeLimit
 	case contract.OpRelease:
 		limit = endLimit
+	case contract.WaitEvent:
+		var wait waitInput
+		if err := json.Unmarshal([]byte(args), &wait); err != nil {
+			t.Fatal(err)
+		}
+		limit = time.Duration(wait.TimeoutMS)*time.Millisecond + waitMargin
 	}
 	if session != "" {
 		session = fmt.Sprintf(`"session":%q,`, session)
