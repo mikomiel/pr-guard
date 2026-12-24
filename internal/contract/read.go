@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -132,6 +133,14 @@ func isRun(id, attempt int64) bool {
 // Invalid UTF-8 also counts as the replacement rune.
 func isName(name string) bool {
 	return name != "" && !strings.ContainsRune(name, utf8.RuneError)
+}
+
+// isText reports whether a client can show text of 1 to limit characters. Lines
+// can end with a newline and contain tabs. Other control characters could change
+// what a terminal shows.
+func isText(s string, limit int) bool {
+	return s != "" && utf8.ValidString(s) && utf8.RuneCountInString(s) <= limit &&
+		!strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' })
 }
 
 // isTime accepts only one spelling, so that a client can compare and sort times.

@@ -7,6 +7,9 @@ import (
 	"unicode/utf8"
 )
 
+// The name of an input must differ from these, so that a problem can name either.
+var publishArguments = []string{"handle", "base", "expected_tip", "snapshot", "paths"}
+
 // PublishRequest names intent, never a remote, branch or source of authority.
 type PublishRequest struct {
 	Version     int      `json:"-"`
