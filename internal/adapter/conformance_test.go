@@ -281,9 +281,9 @@ func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]
 	created := res.Data.(contract.Prepared)
 	t.Logf("created the workspace %s", created.Handle)
 	isOld := func(l contract.Lane) bool { return l.Handle == created.Handle || l.Handle == other.Handle }
-	// The example has only one workspace to return. Stop here for any other
-	// program, because the files can be somebody's work.
-	if *backendPath != "" && (created.Handle == other.Handle || slices.ContainsFunc(before, isOld)) {
+	// The files can be somebody's work. Only the example can return a workspace again,
+	// because it has just one and does not say where its files are.
+	if (created.Path != "" || *backendPath != "") && (created.Handle == other.Handle || slices.ContainsFunc(before, isOld)) {
 		t.Fatalf("prepare returned %s, then %s: want two new workspaces", other.Handle, created.Handle)
 	}
 	preview := func() contract.Report {
@@ -460,12 +460,14 @@ func TestConformanceWritesOnlyToNewWorkspace(t *testing.T) {
 		"path of an old lane":   {`new="$d/mine"`, "the workspaces mine and w2 have the same path", ""},
 		"link to an old lane":   {`new="$d/link"`, "the workspaces mine and w2 have the same path", ""},
 		"path used twice":       {`new="$d/first"`, "the workspaces w1 and w2 have the same path", ""},
+		"old handle":            {`handle=mine new="$d/mine"`, "prepare returned w1, then mine", ""},
+		"repeated handle":       {`handle=w1 new="$d/first"`, "prepare returned w1, then w1", ""},
 		"existing file":         {`f="$d/new/pr-guard-conformance"; [ -e "$f" ] || echo theirs >"$f"`, "file exists", "theirs\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p, dir := testProgram(t, `tip=`+tip+`
 mkdir -p "$d/mine" "$d/first" "$d/new" && ln -sfn "$d/mine" "$d/link"
-base=$tip holder=self new="$d/new" shown= lanes=yes n=$(cat "$d/n" 2>/dev/null)
+base=$tip holder=self new="$d/new" shown= lanes=yes handle=w2 n=$(cat "$d/n" 2>/dev/null)
 `+tc.fault+`
 lane() { echo '{"handle":"'$1'","repository":"sample","base":"'$base'","created_at":"2026-01-01T00:00:00Z","holder":"'$holder'","unresolved":false,"path":"'$2'"}'; }
 reply() { echo '{"version":1,"outcome":"'$1'",'$2'}'; exit; }
@@ -476,13 +478,13 @@ case $request in
 *'"base":"0000'*) reply refused '"reason":"stale_revision","field":"base"' ;;
 *does-not-exist*) reply refused '"reason":"not_found","field":"repository"' ;;
 *'"session"'*'"prepare"'*)
-	n=$((n + 1)) && echo $n >"$d/n" && [ $n = 1 ] && new=$d/first
-	reply ok '"data":{"repository":"sample","base":"'$tip'","handle":"w'$n'","path":"'$new'"}' ;;
-*'"preview"'*) reply ok '"data":{"repository":"sample","base":"'$tip'","handle":"w2","snapshot":"`+strings.Repeat("0", 64)+`","changes":[],"requirements":[]}' ;;
+	n=$((n + 1)) && echo $n >"$d/n" && [ $n = 1 ] && new=$d/first handle=w1
+	reply ok '"data":{"repository":"sample","base":"'$tip'","handle":"'$handle'","path":"'$new'"}' ;;
+*'"preview"'*) reply ok '"data":{"repository":"sample","base":"'$tip'","handle":"'$handle'","snapshot":"`+strings.Repeat("0", 64)+`","changes":[],"requirements":[]}' ;;
 *'"lanes"'*)
 	list=$(lane mine "$d/mine")
 	[ -z "$n" ] || list=$list,$(lane w1 "$d/first")
-	[ "$n" != 2 ] || list=$list,$(lane w2 "${shown:-$new}")
+	[ "$n$handle" != 2w2 ] || list=$list,$(lane w2 "${shown:-$new}")
 	[ $lanes = no ] || reply ok '"data":{"synthetic":false,"repositories":["sample"],"lanes":['"$list"']}' ;;
 esac
 reply refused '"reason":"backend_unavailable"'`)
