@@ -27,6 +27,8 @@ const (
 	// RequirementsNotMet means that the content or the state of the workspace does
 	// not meet a rule of the backend. The problems say which one.
 	RequirementsNotMet Reason = "requirements_not_met"
+	// PullRequestClosed means that the match is closed or merged.
+	PullRequestClosed Reason = "pull_request_closed"
 
 	// UnknownWorkspace means that no workspace has this handle or that it belongs
 	// to another principal. A backend must not tell the two apart in its reply.
@@ -57,6 +59,7 @@ var reasons = map[Reason]struct {
 	NotFound:           {Refused, true},
 	StaleRevision:      {Refused, true},
 	RequirementsNotMet: {Refused, false},
+	PullRequestClosed:  {Refused, true},
 	UnknownWorkspace:   {Refused, false},
 	NotHolder:          {Refused, false},
 	Held:               {Refused, false},
