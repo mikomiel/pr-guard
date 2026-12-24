@@ -901,7 +901,8 @@ unknown `state` as `current`.
   does not need to stage or commit anything.
 - **`abort`** gives up the edits in the files of the merge.
 - `refresh` is also accepted while a [publication](#publication) is unresolved, if the
-  backend sees that the commit exists only in the workspace.
+  backend sees that the commit exists only in the workspace. The conditions below still
+  apply.
 
 After the [conditions for every write](#workspace-operations), the backend checks:
 
@@ -911,17 +912,22 @@ After the [conditions for every write](#workspace-operations), the backend check
 | `refresh`: the published commit of the workspace is already in the target branch, or its pull request is closed. | `pull_request_closed` for `handle` |
 | `refresh`: the workspace has a remote branch and uncommitted changes, and no merge is held. | `local_changes` |
 | `refresh`: the workspace and its remote branch both have commits that the other does not have. | `requirements_not_met` |
+| `refresh`: the workspace has commits of its own but no remote branch, and the target branch has moved. The backend may refuse this or merge in the workspace. If the target branch has not moved, the state is `current`. | `requirements_not_met`. `problems` says to finish the publication first. |
 | `refresh`: a merge is held, and the backend cannot keep the resolved files on the new tip. Abort, then refresh again. | `requirements_not_met` |
 | `resolve`: a file outside the merge has changed. | `local_changes` |
 | `complete`: a conflict is not resolved. | `requirements_not_met` |
 | `complete`: the target branch has moved. | `stale_revision`. Call `refresh`. |
 
-A refused request changes nothing. In two cases, a repeat alone does not help:
+A refused request changes nothing. In three cases, a repeat alone does not help:
 
 - **`local_changes` from `refresh`:** if the remote branch has not moved, publish the
   changes first. Otherwise `publish` is refused too. Then save the changes as a patch
   outside the workspace, restore the files, refresh, apply the patch, preview and
   publish.
+- **Commits without a remote branch:** finish the publication with
+  [empty `paths`](#an-unfinished-publication), then refresh. A backend that refuses the
+  refresh must accept this, although the target branch has moved. If the commits are not
+  from a publication, continue as in the next case.
 - **Both sides have commits:** prepare a new workspace, copy the changes into it, and
   [retire](#retire) the old one. If the old one has an open pull request, first ask a
   maintainer to close it.
@@ -983,7 +989,12 @@ these in this order:
 - For this use, the snapshot must also change with the current commit of the
   workspace and the tip of its remote branch, and a preview must also work without
   changes.
-- `retire` never closes a pull request and never deletes a remote branch.
+- `retire` never closes a pull request, also not by deleting a branch that one uses.
+- `retire` never deletes a remote branch that has commits which are not in the target
+  branch, also with `discard`. It may delete one whose commits are all in the target
+  branch, and `kept` does not name that one. The backend deletes it last and only at the
+  tip that it has checked. An earlier deletion would change the snapshot, and a repeat
+  with `discard` would be refused.
 - With `discard`, it is also accepted while a [publication](#an-unfinished-publication)
   is unresolved, if the backend can read the remote. A held merge must be
   [completed or aborted](#refresh-and-resolve) first.

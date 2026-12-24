@@ -100,7 +100,7 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 			"End the merge that refresh left in a workspace. complete commits your edits and pushes them if there is a remote branch. abort gives up your edits in the files of the merge.",
 			&mcp.ToolAnnotations{DestructiveHint: new(true)}, contract.Resolve, p.resolve)
 		addWorkspaceTool[retireInput, contract.Retired](s, tools, label, contract.OpRetire,
-			"Remove a workspace that is no longer needed. Without discard, no work is lost. With discard, unfinished work can be deleted for good. Never closes a pull request or deletes a remote branch.",
+			"Remove a workspace that is no longer needed. Without discard, no work is lost. With discard, unfinished work can be deleted for good. Never closes a pull request. Never deletes a remote branch that has commits which are not in the target branch.",
 			&mcp.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true}, contract.Retire, p.retire)
 	}
 	s.AddReceivingMiddleware(inputErrors(tools))
