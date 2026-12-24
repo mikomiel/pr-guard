@@ -16,14 +16,9 @@ type ClaimRequest struct {
 // Claimed describes a workspace that the calling connection now holds.
 type Claimed struct {
 	Workspace
-	// LeaseSeconds is the rest of the lease. Until it ends, no other connection
-	// can claim the workspace.
-	LeaseSeconds int64 `json:"lease_seconds"`
-	// Unresolved means that an earlier write has no confirmed end.
-	Unresolved bool `json:"unresolved"`
-	// TakenOver means that another connection held the workspace before. Its
-	// files can contain unfinished edits of that connection.
-	TakenOver bool `json:"taken_over"`
+	LeaseSeconds int64 `json:"lease_seconds" jsonschema:"Rest of your lease. Until it ends, no other connection can claim the workspace."`
+	Unresolved   bool  `json:"unresolved" jsonschema:"An earlier write has no confirmed end. Find out what it did before you write."`
+	TakenOver    bool  `json:"taken_over" jsonschema:"Another connection held the workspace before. The files can contain its unfinished edits."`
 }
 
 func (Claimed) Operation() Operation { return OpClaim }

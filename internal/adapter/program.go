@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -74,12 +75,20 @@ type prepareInput struct {
 	Base       string `json:"base,omitempty" jsonschema:"Omit it to start from the current tip, which the result names. Otherwise a full lowercase commit ID that must be the current tip."`
 }
 
+type claimInput struct {
+	Handle string `json:"handle" jsonschema:"Handle of a workspace, from lanes."`
+}
+
 type previewInput struct {
 	Handle string `json:"handle" jsonschema:"Handle of a workspace, from prepare or lanes."`
 }
 
 func (p *Program) prepare(ctx context.Context, id Identity, r contract.PrepareRequest) contract.Response {
 	return p.call(ctx, programRequest{r.Version, hex.EncodeToString(id[:]), contract.OpPrepare, prepareInput{r.Repository, r.Base}}, writeLimit)
+}
+
+func (p *Program) claim(ctx context.Context, id Identity, r contract.ClaimRequest) contract.Response {
+	return p.call(ctx, programRequest{r.Version, hex.EncodeToString(id[:]), contract.OpClaim, claimInput{r.Handle}}, writeLimit)
 }
 
 func (p *Program) preview(ctx context.Context, id Identity, r contract.PreviewRequest) contract.Response {
@@ -174,6 +183,12 @@ func (p *Program) read(ctx context.Context, session string, r contract.Request) 
 	return p.call(ctx, req, limit)
 }
 
+// The adapter can stop these at any time. Any other operation is a write.
+var stoppable = []contract.Operation{
+	contract.Status, contract.Lanes, contract.PublishRequirements, contract.WorkflowStatus,
+	contract.CIStatus, contract.WaitEvent, contract.OpPreview,
+}
+
 func (p *Program) call(ctx context.Context, req programRequest, limit time.Duration) contract.Response {
 	unavailable := contract.Response{Version: req.Version, Outcome: contract.Refused, Reason: contract.BackendUnavailable}
 	if req.Operation == contract.WaitEvent {
@@ -188,7 +203,7 @@ func (p *Program) call(ctx context.Context, req programRequest, limit time.Durat
 	defer release(p.slots)
 
 	// Only its time limit ends a write. Its caller may be gone by then.
-	write := req.Operation == contract.OpPrepare
+	write := !slices.Contains(stoppable, req.Operation)
 	if write {
 		ctx = context.WithoutCancel(ctx)
 	}
@@ -370,6 +385,8 @@ func decodePayload(op contract.Operation, raw json.RawMessage) (contract.Payload
 		return decode[contract.Event](raw)
 	case contract.OpPrepare:
 		return decode[contract.Prepared](raw)
+	case contract.OpClaim:
+		return decode[contract.Claimed](raw)
 	case contract.OpPreview:
 		return decode[contract.Report](raw)
 	}

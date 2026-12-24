@@ -20,7 +20,7 @@ results. It sends typed arguments and gets structured results.
   [a program that you write](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md#backend-programs).
   Only an example is included.
 - **Workspaces:** with your own backend, an MCP client can also
-  [create a workspace and preview its changes](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md#workspace-operations).
+  [create a workspace, claim it after a reconnect and preview its changes](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md#workspace-operations).
   The other workspace operations are defined and tested, but not available to
   clients.
 
