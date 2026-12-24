@@ -338,8 +338,7 @@ The program reads one JSON object from stdin, up to the end of the stream:
 ```
 
 - `arguments` has only the validated [arguments](#read-operations) of the
-  operation. [`prepare`, `preview` and `release`](#workspace-operations) have their
-  own.
+  operation. The [workspace operations](#workspace-operations) have their own.
 - `session` labels the connection with 64 hex digits. Only a read from the
   command line has none. It identifies no user and grants nothing: the program authorizes
   every request from its own configuration.
@@ -358,8 +357,8 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
 - `version` repeats the version of the request.
 - Names are case-sensitive. A repeated name makes the reply invalid.
 - `data` has all [fields](#read-operations) of the result with the allowed
-  [values](#results). In a read, real data has `synthetic: false`. `prepare`,
-  `claim` and `preview` have no such field. The text in `data` reaches the model, so
+  [values](#results). In a read, real data has `synthetic: false`. The
+  workspace operations have no such field. The text in `data` reaches the model, so
   follow the rules for [text from a backend](#text-from-a-backend) and for
   [findings and excerpts](#findings-and-excerpts). Never put errors or logs of the
   program itself there, and treat names that come from a forge as untrusted.
@@ -384,7 +383,7 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
 | Limit | Value |
 | --- | --- |
 | Run time of a read or `preview` | 5 minutes |
-| Run time of `prepare` or `claim` | 10 minutes |
+| Run time of any other workspace operation, except `release` | 10 minutes |
 | Run time of `release` | 5 seconds |
 | Run time of `wait_event` | `timeout_ms` plus 60 seconds |
 | Request and reply | 1 MiB each |
@@ -412,8 +411,8 @@ Otherwise the adapter can wait to write a reply and does not end before a signal
 
 ### A program that writes
 
-`prepare` and `claim` are writes. Only the time limit stops them, not a cancellation,
-a disconnect or the first signal. The adapter can therefore run up to 10 minutes
+Every workspace operation except `preview` is a write. Only its time limit stops it,
+not a cancellation, a disconnect or the first signal. The adapter can therefore run up to 10 minutes
 longer than its client. A client can also kill it earlier. The write then
 continues without a time limit from the adapter, so the program needs its own.
 
@@ -421,8 +420,8 @@ The program must check the conditions of [workspace operations](#workspace-opera
 and keep the records and locks that [Holder and lease](#holder-and-lease)
 describes. Several adapters can start it at the same time.
 
-A client that cancels or loses a write must assume that it may have happened. After a
-`claim`, the same connection can repeat the call. After a `prepare`, it must not.
+A client that cancels or loses a write must assume that it may have happened. The
+text of an `uncertain` result says what to do next. The adapter never repeats a write.
 
 ### Write and check a program
 
@@ -445,7 +444,10 @@ two workspaces, which you must remove yourself. If the program returns their
 `path`, the test also adds a file to one and previews it. Otherwise, check the
 preview of a changed workspace yourself. If the program supports `claim`, the test
 claims one of them from its own session and from another one, which the program must
-refuse. The test skips operations that the program does not support.
+refuse. It also asks for a hold on the new workspace, which has no pull request, so
+the program must refuse that too. The test never places or releases a hold. Try that
+yourself on a pull request for tests. The test skips operations that the program does
+not support.
 
 It checks the format and the refusals, but cannot tell whether an answer is true
 or a list is complete. A failure shows what is wrong, often with the program's
@@ -455,8 +457,8 @@ exit status. Both can contain private data.
 ## Workspace operations
 
 With a [backend program](#backend-programs), the MCP server also offers the tools
-`prepare`, `claim` and `preview`. They have no command line form. The other operations
-here are only contracts so far, and only test backends implement them. The
+`prepare`, `claim`, `preview`, `hold` and `release_hold`. They have no command line
+form. The other operations here are only contracts so far. The
 [ownership design](design/ownership-recovery.md) explains why the rules below
 exist. A backend must check these conditions in this order, before those of the
 operation itself:

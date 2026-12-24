@@ -20,6 +20,7 @@ const (
 	workspace   = "sample-2"
 	snapshot    = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 	lastCursor  = 3
+	holdID      = 5
 )
 
 type request struct {
@@ -37,6 +38,8 @@ type arguments struct {
 	Until       string `json:"until"`
 	Base        string `json:"base"`
 	Handle      string `json:"handle"`
+	Head        string `json:"head"`
+	Hold        int64  `json:"hold"`
 }
 
 type reply struct {
@@ -78,6 +81,8 @@ func answer(r request) reply {
 		return prepare(r.Session, args)
 	case "claim":
 		return claim(r.Session, args)
+	case "hold", "release_hold":
+		return hold(r, args)
 	case "preview":
 		return preview(args)
 	case "release":
@@ -92,7 +97,7 @@ func answer(r request) reply {
 		}
 		data = object{"synthetic": true, "repositories": []string{repository}, "lanes": []object{
 			{"handle": reviewed, "repository": repository, "base": base, "created_at": "2026-01-01T00:00:00Z",
-				"holder": "none", "unresolved": false, "pull_request": pullRequest, "head": head},
+				"holder": holder, "unresolved": false, "pull_request": pullRequest, "head": head},
 			{"handle": workspace, "repository": repository, "base": base, "created_at": "2026-01-02T00:00:00Z",
 				"holder": holder, "unresolved": false},
 		}}
@@ -140,7 +145,7 @@ func answer(r request) reply {
 
 // prepare always answers with the same workspace. A real program creates a new
 // one, makes the session its holder and records both. It can add the path. This
-// one has no records, so it treats every session as the holder of the workspace.
+// one has no records, so it treats every session as the holder of both workspaces.
 func prepare(session string, args arguments) reply {
 	switch {
 	case session == "":
@@ -155,16 +160,44 @@ func prepare(session string, args arguments) reply {
 	return reply{Outcome: "ok", Data: object{"repository": repository, "base": base, "handle": workspace}}
 }
 
-// claim refuses a workspace that another session holds, if the program has records.
-func claim(session string, args arguments) reply {
+// checkHolder has the conditions that come first for claim and for every write.
+// A real program also refuses if another session holds the workspace, a write to
+// it is running or an earlier one is unresolved.
+func checkHolder(session, handle string) (refusal reply, ok bool) {
 	switch {
 	case session == "":
-		return reply{Outcome: "refused", Reason: "backend_unavailable"}
-	case args.Handle != reviewed && args.Handle != workspace:
-		return reply{Outcome: "refused", Reason: "unknown_workspace"}
+		return reply{Outcome: "refused", Reason: "backend_unavailable"}, false
+	case handle != reviewed && handle != workspace:
+		return reply{Outcome: "refused", Reason: "unknown_workspace"}, false
+	}
+	return reply{}, true
+}
+
+func claim(session string, args arguments) reply {
+	if refusal, ok := checkHolder(session, args.Handle); !ok {
+		return refusal
 	}
 	return reply{Outcome: "ok", Data: object{"repository": repository, "base": base, "handle": args.Handle,
-		"lease_seconds": 1800, "unresolved": false, "taken_over": args.Handle == reviewed}}
+		"lease_seconds": 1800, "unresolved": false, "taken_over": false}}
+}
+
+// hold answers for both operations. A real program looks at the forge first, so
+// that a repeated request does not place a second hold.
+func hold(r request, args arguments) reply {
+	if refusal, ok := checkHolder(r.Session, args.Handle); !ok {
+		return refusal
+	}
+	if args.Handle != reviewed || args.Head != head { // Only one workspace is published.
+		return reply{Outcome: "refused", Reason: "stale_revision", Field: "head"}
+	}
+	data := object{"handle": args.Handle, "head": head, "repository": repository, "pull_request": pullRequest, "hold": holdID}
+	if r.Operation == "release_hold" {
+		if args.Hold != holdID {
+			return reply{Outcome: "refused", Reason: "not_found", Field: "hold"}
+		}
+		data["remaining"] = "none"
+	}
+	return reply{Outcome: "ok", Data: data}
 }
 
 func preview(args arguments) reply {

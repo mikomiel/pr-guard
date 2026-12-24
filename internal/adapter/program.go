@@ -83,16 +83,38 @@ type previewInput struct {
 	Handle string `json:"handle" jsonschema:"Handle of a workspace, from prepare or lanes."`
 }
 
+type holdInput struct {
+	Handle string `json:"handle" jsonschema:"Handle of a workspace that you hold."`
+	Head   string `json:"head" jsonschema:"Full ID of the published commit, the head of the pull request in lanes."`
+}
+
+type releaseHoldInput struct {
+	holdInput
+	Hold int64 `json:"hold" jsonschema:"ID of your hold, from hold."`
+}
+
 func (p *Program) prepare(ctx context.Context, id Identity, r contract.PrepareRequest) contract.Response {
-	return p.call(ctx, programRequest{r.Version, hex.EncodeToString(id[:]), contract.OpPrepare, prepareInput{r.Repository, r.Base}}, writeLimit)
+	return p.workspace(ctx, id, r.Version, contract.OpPrepare, prepareInput{r.Repository, r.Base}, writeLimit)
 }
 
 func (p *Program) claim(ctx context.Context, id Identity, r contract.ClaimRequest) contract.Response {
-	return p.call(ctx, programRequest{r.Version, hex.EncodeToString(id[:]), contract.OpClaim, claimInput{r.Handle}}, writeLimit)
+	return p.workspace(ctx, id, r.Version, contract.OpClaim, claimInput{r.Handle}, writeLimit)
 }
 
 func (p *Program) preview(ctx context.Context, id Identity, r contract.PreviewRequest) contract.Response {
-	return p.call(ctx, programRequest{r.Version, hex.EncodeToString(id[:]), contract.OpPreview, previewInput{r.Handle}}, readLimit)
+	return p.workspace(ctx, id, r.Version, contract.OpPreview, previewInput{r.Handle}, readLimit)
+}
+
+func (p *Program) hold(ctx context.Context, id Identity, r contract.HoldRequest) contract.Response {
+	return p.workspace(ctx, id, r.Version, contract.OpHold, holdInput{r.Handle, r.Head}, writeLimit)
+}
+
+func (p *Program) releaseHold(ctx context.Context, id Identity, r contract.ReleaseRequest) contract.Response {
+	return p.workspace(ctx, id, r.Version, contract.OpReleaseHold, releaseHoldInput{holdInput{r.Handle, r.Head}, r.Hold}, writeLimit)
+}
+
+func (p *Program) workspace(ctx context.Context, id Identity, version int, op contract.Operation, args any, limit time.Duration) contract.Response {
+	return p.call(ctx, programRequest{version, hex.EncodeToString(id[:]), op, args}, limit)
 }
 
 // Read is a backend for a caller without a connection. The program gets no
@@ -389,6 +411,10 @@ func decodePayload(op contract.Operation, raw json.RawMessage) (contract.Payload
 		return decode[contract.Claimed](raw)
 	case contract.OpPreview:
 		return decode[contract.Report](raw)
+	case contract.OpHold:
+		return decode[contract.PlacedHold](raw)
+	case contract.OpReleaseHold:
+		return decode[contract.ReleasedHold](raw)
 	}
 	return nil, errors.New("no result type")
 }

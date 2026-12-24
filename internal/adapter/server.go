@@ -75,24 +75,21 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 	addRead[pullInput, contract.CheckList](s, tools, backend, contract.CIStatus, "Read every current check with its conclusion, run and attempt, and if available, a log excerpt of a failed one.")
 	addRead[waitInput, contract.Event](s, tools, backend, contract.WaitEvent, "Wait for a CI completion after a cursor or, with until settled, for the moment when a pull request needs its author or a maintainer or is no longer open. Returns a timeout if that does not happen.")
 	if p != nil {
-		addTool[prepareInput, contract.Prepared](s, tools, contract.OpPrepare,
+		addWorkspaceTool[prepareInput, contract.Prepared](s, tools, label, contract.OpPrepare,
 			"Create a new workspace at the current tip of a repository. Do not repeat a call with an uncertain result.",
-			&mcp.ToolAnnotations{DestructiveHint: new(false), OpenWorldHint: new(true)},
-			func(ctx context.Context, ss *mcp.ServerSession, version int, args json.RawMessage) contract.Response {
-				return contract.Prepare(ctx, labeled(label, ss, p.prepare), version, args)
-			})
-		addTool[claimInput, contract.Claimed](s, tools, contract.OpClaim,
+			&mcp.ToolAnnotations{DestructiveHint: new(false)}, contract.Prepare, p.prepare)
+		addWorkspaceTool[claimInput, contract.Claimed](s, tools, label, contract.OpClaim,
 			"Become the holder of an existing workspace, the only connection that may write to it, for example after a reconnect. Changes no files. You can repeat it.",
-			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true, OpenWorldHint: new(true)},
-			func(ctx context.Context, ss *mcp.ServerSession, version int, args json.RawMessage) contract.Response {
-				return contract.Claim(ctx, labeled(label, ss, p.claim), version, args)
-			})
-		addTool[previewInput, contract.Report](s, tools, contract.OpPreview,
+			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true}, contract.Claim, p.claim)
+		addWorkspaceTool[previewInput, contract.Report](s, tools, label, contract.OpPreview,
 			"List the changes in a workspace with their snapshot ID and the evidence that publication requires. Runs no checks and does not allow publication.",
-			&mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(true)},
-			func(ctx context.Context, ss *mcp.ServerSession, version int, args json.RawMessage) contract.Response {
-				return contract.Preview(ctx, labeled(label, ss, p.preview), version, args)
-			})
+			&mcp.ToolAnnotations{ReadOnlyHint: true}, contract.Preview, p.preview)
+		addWorkspaceTool[holdInput, contract.PlacedHold](s, tools, label, contract.OpHold,
+			"Keep the open pull request of a workspace out of the merge queue. You can repeat it: you have at most one hold, and the result has its ID.",
+			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true}, contract.Hold, p.hold)
+		addWorkspaceTool[releaseHoldInput, contract.ReleasedHold](s, tools, label, contract.OpReleaseHold,
+			"Remove one hold of yours. The pull request can then be merged, which cannot be undone. Does not approve or merge anything itself.",
+			&mcp.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true}, contract.ReleaseHold, p.releaseHold)
 	}
 	s.AddReceivingMiddleware(inputErrors(tools))
 	if p != nil {
@@ -147,12 +144,16 @@ func inputErrors(tools map[string]operation) mcp.Middleware {
 const (
 	uncertainPrepare = "uncertain: the workspace may exist. Do not repeat this call. Look for the workspace with lanes, or ask the operator."
 	uncertainClaim   = "uncertain: you may hold the workspace now. Repeat this call on the same connection."
+	uncertainHold    = "uncertain: the hold may be in place. Repeat this call to get its ID."
+	uncertainRelease = "uncertain: the hold may be gone. Repeat this call until the result is ok, or not_found for hold. Do not call hold before that."
 )
 
 // uncertainTexts say what to do after an operation that may have acted.
 var uncertainTexts = map[string]string{
-	string(contract.OpPrepare): uncertainPrepare,
-	string(contract.OpClaim):   uncertainClaim,
+	string(contract.OpPrepare):     uncertainPrepare,
+	string(contract.OpClaim):       uncertainClaim,
+	string(contract.OpHold):        uncertainHold,
+	string(contract.OpReleaseHold): uncertainRelease,
 }
 
 // toolResult repeats the metadata in the text because clients often show a model
@@ -232,6 +233,19 @@ func addRead[In any, Out contract.Payload](s *mcp.Server, tools map[string]opera
 	addTool[In, Out](s, tools, op, description, &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(true)},
 		func(ctx context.Context, ss *mcp.ServerSession, version int, args json.RawMessage) contract.Response {
 			return contract.Read(ctx, backend(ss), version, op, args)
+		})
+}
+
+// addWorkspaceTool connects a tool to one operation of the contract and to the
+// program that answers it.
+func addWorkspaceTool[In any, Out contract.Payload, Req any](s *mcp.Server, tools map[string]operation, label func(*mcp.ServerSession) Identity,
+	op contract.Operation, description string, hints *mcp.ToolAnnotations,
+	validate func(context.Context, func(context.Context, Req) contract.Response, int, json.RawMessage) contract.Response,
+	backend func(context.Context, Identity, Req) contract.Response) {
+	hints.OpenWorldHint = new(true)
+	addTool[In, Out](s, tools, op, description, hints,
+		func(ctx context.Context, ss *mcp.ServerSession, version int, args json.RawMessage) contract.Response {
+			return validate(ctx, labeled(label, ss, backend), version, args)
 		})
 }
 
