@@ -277,6 +277,9 @@ func askSession(t *testing.T, path, session, op, args string) (res contract.Resp
 var formats = map[string]string{
 	"outcome":    `^(ok|refused|invalid_request)$`,
 	"state":      `^(open|closed|merged)$`,
+	"next_step":  `^(refresh|fix_checks|address_review|release_hold|wait|ask_maintainer)$`,
+	"text":       `^[^\x00-\x08\x0b-\x1f\x7f-\x9f]+$`,
+	"excerpt":    `^[^\x00-\x08\x0b-\x1f\x7f-\x9f]+$`,
 	"conclusion": `^(pending|success|failure|canceled|skipped)$`,
 	"event":      `^(ci_completed|timeout)$`,
 	"holder":     `^(self|other|none)$`,
