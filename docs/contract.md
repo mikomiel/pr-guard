@@ -78,7 +78,8 @@ connection.
   others. A `handle` identifies one workspace and appears only once in a
   result, also across repositories. It has the same form as a
   [repository alias](#repositories). Each entry also has `repository`, `base` (the
-  commit that the workspace started from), `created_at` (UTC, in the form
+  commit that the workspace started from, or that its last [refresh](#refresh-and-resolve)
+  brought in), `created_at` (UTC, in the form
   `2026-01-01T00:00:00Z`), `holder` and `unresolved` (an earlier write has no
   confirmed end). An optional [`path`](#preparation) says where its files are.
   `pull_request` and `head` are both absent if the workspace has no pull request.
@@ -181,7 +182,7 @@ For `refused`:
 | `ambiguous_match` | More than one open pull request matches the workspace. Reads do not use it. | yes | Ask a maintainer. Do not repeat the request. |
 | `pull_request_closed` | The pull request for this commit is closed or merged. Reads do not use it. | yes | Do not repeat the request. Read `lanes` and `workflow_status` to see which. |
 | `pull_request_open` | The workspace has an open pull request. | | Wait until the pull request is merged or closed. If nobody needs it, ask a maintainer to close it. |
-| `local_changes` | The workspace has work that exists nowhere else. | | Look at it with `preview`. Publish it, or give it up with [`retire`](#retire). |
+| `local_changes` | The workspace has work that exists nowhere else. | | Look at it with `preview`. Publish it, or give it up with [`retire`](#retire). For `refresh` and `resolve`, see [their conditions](#refresh-and-resolve). |
 | `unknown_workspace` | No workspace has this handle, or the caller may not know that one does. | | Look for the workspace with `lanes`. Do not conclude that it does not exist. |
 | `not_holder` | Your connection does not [hold](#holder-and-lease) the workspace. | | Claim it, then look at its current state. |
 | `held` | Another connection holds the workspace and its lease has not ended. | | Leave the files alone. Claim again later. |
@@ -372,7 +373,7 @@ operation itself:
 | `claim` and writes: a write to the workspace is running. | `busy` |
 | `claim`: another connection has a current lease. | `held` |
 | Writes: the caller is not the holder. | `not_holder` |
-| Writes: an earlier write is unresolved. [`retire`](#retire) has one exception. | `unresolved` |
+| Writes: an earlier write is unresolved. [`refresh`, `resolve`](#refresh-and-resolve) and [`retire`](#retire) have exceptions. | `unresolved` |
 
 A call without a label, such as one from the command line, can still read. `lanes`
 then never reports `self`, and `preview` works but does not renew a lease.
@@ -627,6 +628,85 @@ Known limits of version 1:
   `hold` that comes too early, and another connection of the same principal may
   not know about the release.
 
+### Refresh and resolve
+
+[Refresh](../internal/contract/refresh.go) version 1 brings the current tip of the
+target branch into a workspace. It takes only the `handle`. If that ends in a held
+conflict, `resolve` completes or aborts the merge:
+
+```json
+{"handle":"work-1"}
+{"handle":"work-1","step":"complete"}
+```
+
+The first line is for `refresh`, the second for `resolve`. `step` is `complete` or
+`abort`. Both operations have the same kind of result, for example:
+
+```json
+{"version":1,"outcome":"ok","data":{"repository":"sample","handle":"work-1","base":"89abcdef0123456789abcdef0123456789abcdef","head":"0123456789abcdef0123456789abcdef01234567","state":"resolving","paths":["main.go"]}}
+```
+
+`head` is the commit of the workspace after the request, and `base` the commit of the
+target branch that the request was about.
+
+| `state` | Meaning | What the client does next |
+| --- | --- | --- |
+| `current` | The workspace already has `base`. | |
+| `updated` | The workspace now has `base`. | Look at the result. Checks and reviews of an earlier commit do not count for the new one. |
+| `conflicted` | Local changes or commits conflict with `base` in `paths`. Nothing was changed. | Publish or undo the local changes, then refresh again. If there are none, prepare a new workspace. |
+| `resolving` | The files hold an unfinished merge with conflicts in `paths`. `head` has not changed. | Edit these files, then call `resolve`. |
+| `aborted` | Only after `abort`: the workspace is as it was before the merge. | |
+
+`paths` is present only for `conflicted` and `resolving`. A backend can leave out
+files that are already resolved, so for `resolving` the list can be empty.
+`truncated` is `true` if the list is not complete. Never treat an unknown `state` as
+`current`.
+
+- **Push:** if the workspace has a remote branch, `refresh` and `complete` also push
+  their result to it, never forced. With `ok`, the push is confirmed. A commit that an
+  interrupted publication left only in the workspace is pushed with it. Neither
+  operation creates a remote branch or a pull request.
+- **Moved remote branch:** if the remote branch only has more commits than the
+  workspace, for example because the forge merged the target branch into it,
+  `refresh` first takes them over.
+- **Base:** after `current` or `updated`, `base` is also the base of the workspace.
+  Make a new [preview](#preview) before you publish.
+- **During a resolution,** the workspace is `unresolved`, and every write except
+  `claim`, `refresh` and `resolve` is refused. `refresh` then returns the held merge.
+  If the target branch has moved, it first moves the merge to the new tip and keeps
+  the resolved files.
+- **`complete`** commits the merge. The client only edits files, or deletes them. It
+  does not need to stage or commit anything.
+- **`abort`** gives up the edits in the files of the merge.
+- `refresh` is also accepted while a [publication](#publication) is unresolved, if the
+  backend sees that the commit exists only in the workspace.
+
+After the [conditions for every write](#workspace-operations), the backend checks:
+
+| Condition | Reason |
+| --- | --- |
+| `resolve`: no merge is held. | `requirements_not_met` |
+| `refresh`: the work is already in the target branch, or its pull request is closed. | `pull_request_closed` for `handle` |
+| `refresh`: the workspace has a remote branch and uncommitted changes, and no merge is held. | `local_changes` |
+| `refresh`: the workspace and its remote branch both have commits that the other does not have. | `requirements_not_met` |
+| `refresh`: a merge is held, and the backend cannot keep the resolved files on the new tip. Abort, then refresh again. | `requirements_not_met` |
+| `resolve`: a file outside the merge has changed. | `local_changes` |
+| `complete`: a conflict is not resolved. | `requirements_not_met` |
+| `complete`: the target branch has moved. | `stale_revision`. Call `refresh`. |
+
+A refused request changes nothing. In two cases, a repeat alone does not help:
+
+- **`local_changes` from `refresh`:** if the remote branch has not moved, publish the
+  changes first. Otherwise `publish` is refused too. Then save the changes as a patch
+  outside the workspace, restore the files, refresh, apply the patch, preview and
+  publish.
+- **Both sides have commits:** prepare a new workspace, copy the changes into it, and
+  [retire](#retire) the old one.
+
+After an uncertain or lost reply, call `refresh`, also after `resolve`. It is safe to
+repeat and returns the current state. An `uncertain` result can have the same fields.
+They describe the workspace as it was last seen, and its push can be unconfirmed.
+
 ### Retire
 
 [Retire](../internal/contract/retire.go) version 1 removes a workspace that is no
@@ -676,7 +756,8 @@ these in this order:
   changes.
 - `retire` never closes a pull request and never deletes a remote branch.
 - With `discard`, it is also accepted while a [publication](#publication) is
-  unresolved, if the backend sees that the commit exists only in the workspace.
+  unresolved, if the backend sees that the commit exists only in the workspace. A held
+  merge must be [completed or aborted](#refresh-and-resolve) first.
 
 After `ok`, `lanes` no longer has the workspace. A backend must never use its handle
 again, so that a late repeat cannot remove another workspace.
