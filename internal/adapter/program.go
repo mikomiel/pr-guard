@@ -88,6 +88,11 @@ type holdInput struct {
 	Head   string `json:"head" jsonschema:"Full ID of the published commit, the head of the pull request in lanes."`
 }
 
+type placeHoldInput struct {
+	holdInput
+	Reason string `json:"reason,omitempty" jsonschema:"Why you hold the pull request: one line for the people who read it. The backend can publish it, so put no secrets or private names in it."`
+}
+
 type releaseHoldInput struct {
 	holdInput
 	Hold int64 `json:"hold" jsonschema:"ID of your hold, from hold."`
@@ -125,7 +130,7 @@ func (p *Program) publish(ctx context.Context, id Identity, r contract.PublishRe
 }
 
 func (p *Program) hold(ctx context.Context, id Identity, r contract.HoldRequest) contract.Response {
-	return p.workspace(ctx, id, r.Version, contract.OpHold, holdInput{r.Handle, r.Head})
+	return p.workspace(ctx, id, r.Version, contract.OpHold, placeHoldInput{holdInput{r.Handle, r.Head}, r.Reason})
 }
 
 func (p *Program) releaseHold(ctx context.Context, id Identity, r contract.ReleaseRequest) contract.Response {

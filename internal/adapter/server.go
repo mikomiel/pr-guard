@@ -87,8 +87,8 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 		addWorkspaceTool[contract.PublishRequest, contract.Publication](s, tools, label, contract.OpPublish,
 			"Commit the change of a workspace, push it, never forced, and open a pull request if there is none. Call preview first and send its values. You can repeat a call only while nothing in the workspace changes.",
 			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true}, contract.Publish, p.publish)
-		addWorkspaceTool[holdInput, contract.PlacedHold](s, tools, label, contract.OpHold,
-			"Keep the open pull request of a workspace out of the merge queue. You can repeat it: if you already have a hold, it places nothing and returns the ID of that one, or the lowest ID of several.",
+		addWorkspaceTool[placeHoldInput, contract.PlacedHold](s, tools, label, contract.OpHold,
+			"Keep the open pull request of a workspace out of the merge queue. Say why in reason. You can repeat it: if you already have a hold, it places nothing, ignores a new reason and returns the ID of that one, or the lowest ID of several.",
 			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true}, contract.Hold, p.hold)
 		addWorkspaceTool[releaseHoldInput, contract.ReleasedHold](s, tools, label, contract.OpReleaseHold,
 			"Remove one hold of yours. The pull request can then be merged, which cannot be undone. Does not approve or merge anything itself.",

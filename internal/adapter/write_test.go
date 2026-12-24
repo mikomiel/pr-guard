@@ -135,3 +135,32 @@ func TestPublishWithoutPaths(t *testing.T) {
 		}
 	}
 }
+
+// A hold without a reason is the same request as before the argument existed. A
+// backend can require one and says so in a problem.
+func TestHoldReason(t *testing.T) {
+	p, dir := testProgram(t, `cat > "$d/request"; echo '{"version":1,"outcome":"refused","reason":"requirements_not_met","problems":[{"field":"reason","message":"Say why."}]}'`)
+	ctx, cs := connect(t, NewProgramServer(p))
+	const target = `"handle":"work-1","head":"` + exampleHead + `"`
+	for reason, want := range map[string]string{
+		"":                       `"arguments":{` + target + `}`,
+		`,"reason":"Wait."`:      `"arguments":{` + target + `,"reason":"Wait."}`,
+		`,"reason":null`:         "", // Never reaches the program.
+		`,"reason":"two\nlines"`: "",
+	} {
+		os.Remove(filepath.Join(dir, "request"))
+		r, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "hold", Arguments: json.RawMessage(`{` + target + reason + `}`)})
+		must(t, err)
+		raw, _ := os.ReadFile(filepath.Join(dir, "request"))
+		if (want == "" && len(raw) > 0) || !strings.Contains(string(raw), want) {
+			t.Errorf("hold%s: got request %q", reason, raw)
+		}
+		var problems any
+		if want != "" {
+			must(t, json.Unmarshal([]byte(`[{"field":"reason","message":"Say why."}]`), &problems))
+		}
+		if !r.IsError || !equalJSON(r.Meta[problemsKey], problems) {
+			t.Errorf("hold%s: got %v", reason, r.Meta)
+		}
+	}
+}

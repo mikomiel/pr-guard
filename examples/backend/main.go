@@ -262,7 +262,9 @@ func publish(r request, args arguments) reply {
 }
 
 // hold answers for both operations. A real program looks at the forge first, so
-// that a repeated request does not place a second hold.
+// that a repeated request does not place a second hold. This one does not use the
+// reason of hold. A real program can publish it on the pull request, or require
+// it for a new hold with requirements_not_met.
 func hold(r request, args arguments) reply {
 	if refusal, ok := checkHolder(r, args.Handle); !ok {
 		return refusal

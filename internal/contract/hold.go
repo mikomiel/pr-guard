@@ -40,6 +40,8 @@ type HoldRequest struct {
 	Version int
 	Handle  string
 	Head    string
+	// Reason says why, for the people who read the pull request. It can be empty.
+	Reason string
 }
 
 // ReleaseRequest names one hold, so that a late repeat cannot remove a newer one.
@@ -79,9 +81,12 @@ func (ReleasedHold) Operation() Operation { return OpReleaseHold }
 // Hold dispatches once. A hold blocks the queue and grants nothing.
 func Hold(ctx context.Context, backend func(context.Context, HoldRequest) Response, version int, args json.RawMessage) Response {
 	req := HoldRequest{Version: version}
-	bad := decodeFields(args, map[string]any{"handle": &req.Handle, "head": &req.Head})
+	bad := decodeFields(args, map[string]any{"handle": &req.Handle, "head": &req.Head, "reason": &req.Reason}, "reason")
 	if bad == (problem{}) {
 		bad = checkTarget(req.Handle, req.Head)
+	}
+	if bad == (problem{}) && req.Reason != "" && !validLine(req.Reason, maxLine) {
+		bad = problem{InvalidValue, "reason"}
 	}
 	return dispatch(ctx, backend, version, req, bad, func(outcome Outcome, data Payload) bool {
 		h, ok := data.(PlacedHold)

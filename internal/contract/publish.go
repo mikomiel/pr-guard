@@ -67,7 +67,7 @@ func (r *PublishRequest) parse(args json.RawMessage) problem {
 		return problem{InvalidValue, "snapshot"}
 	case json.Unmarshal(paths, &r.Paths) != nil:
 		return problem{InvalidValue, "paths"}
-	case r.Title != "" && (len(r.Paths) == 0 || !validTitle(r.Title)):
+	case r.Title != "" && (len(r.Paths) == 0 || !validLine(r.Title, maxTitle)):
 		return problem{InvalidValue, "title"}
 	case r.Body != "" && (len(r.Paths) == 0 || !validBody(r.Body)):
 		return problem{InvalidValue, "body"}
@@ -92,10 +92,11 @@ func validPaths(paths []string) bool {
 	return true
 }
 
-func validTitle(title string) bool {
-	return title != "" && title == strings.TrimSpace(title) && utf8.RuneCountInString(title) <= maxTitle &&
-		!strings.ContainsAny(title, "\u2028\u2029") &&
-		!strings.ContainsFunc(title, func(r rune) bool { return r == utf8.RuneError || unicode.IsControl(r) })
+// validLine accepts one line that a caller writes for other people.
+func validLine(line string, limit int) bool {
+	return line != "" && line == strings.TrimSpace(line) && utf8.RuneCountInString(line) <= limit &&
+		!strings.ContainsAny(line, "\u2028\u2029") &&
+		!strings.ContainsFunc(line, func(r rune) bool { return r == utf8.RuneError || unicode.IsControl(r) })
 }
 
 // validBody rejects blank text, because a forge that trims it would clear the body.
