@@ -4,6 +4,7 @@ package adapter
 
 import (
 	"errors"
+	"os"
 	"os/exec"
 )
 
@@ -14,3 +15,5 @@ func newGroup(*exec.Cmd)        {}
 func stopGroup(*exec.Cmd) error { return errors.ErrUnsupported }
 func killGroup(*exec.Cmd)       {}
 func groupRuns(*exec.Cmd) bool  { return false }
+
+func exitStatus(*os.ProcessState) string { return "" }

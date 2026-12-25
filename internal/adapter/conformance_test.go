@@ -550,7 +550,7 @@ func askRead(t *testing.T, path, op, args string) contract.Response {
 func askSession(t *testing.T, path, session, op, args string) (res contract.Response) {
 	t.Helper()
 	ctx, version, raw := t.Context(), contract.Version, ask(t, path, contract.Version, session, op, args)
-	reply := decodeReply(programRequest{Version: version, Operation: contract.Operation(op)}, raw)
+	reply := decodeReply(programRequest{Version: version, Operation: contract.Operation(op)}, raw, func(string) {})
 	switch contract.Operation(op) {
 	case contract.OpPrepare:
 		res = contract.Prepare(ctx, func(context.Context, contract.PrepareRequest) contract.Response { return reply }, version, []byte(args))

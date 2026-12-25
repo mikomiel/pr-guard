@@ -44,6 +44,7 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 	args, program, badBackend := backendOption(ctx, args)
 	server := adapter.NewServer
 	if program != nil {
+		program.Failures = stderr
 		backend = program.Read
 		server = func() *mcp.Server { return adapter.NewProgramServer(program) }
 	}

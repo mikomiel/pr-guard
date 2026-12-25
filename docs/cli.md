@@ -39,6 +39,10 @@ environment variable or request can set the path. Anyone who can edit the
 configuration of your MCP client can change it, so protect that file from the
 clients that use it.
 
+If a request to the program fails, the adapter writes
+[one line with the cause](contract.md#backend-programs) to stderr. With `mcp`,
+look where your MCP client keeps the stderr of its servers.
+
 With a program, `mcp` also offers the [workspace tools](contract.md#workspace-operations)
 `prepare`, `claim`, `preview`, `publish`, `hold`, `release_hold`, `refresh`, `resolve`
 and `retire`. All except `preview` change something, so choose the program with care.
