@@ -110,11 +110,19 @@ In the Codex file, write `args = ["mcp", "--backend", "/absolute/path/to/example
 The client now also gets the workspace tools. The example answers from fixed data
 for the repository `sample` and its pull request 7, and it changes nothing.
 
+To see the built programs work together, run this on Linux or macOS:
+
+```sh
+go test -count=1 -run TestBuiltWorkflow -v ./cmd/pr-guard
+```
+
 ## Learn more
 
 - [Contract](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md):
   operations, arguments, outcomes, protocol revisions and workspace contracts.
 - [Command line](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md): commands, input and exit codes.
+- [Releases](https://github.com/mikomiel/pr-guard/blob/main/docs/releases.md):
+  what is supported, where race-test results come from and how to verify a release.
 - [Synthetic benchmark](https://github.com/mikomiel/pr-guard/blob/main/docs/benchmarks.md):
   measure startup, memory and warm calls on Linux, with no repository or hosted service.
 - [Contributing](https://github.com/mikomiel/pr-guard/blob/main/CONTRIBUTING.md): local checks and review.
