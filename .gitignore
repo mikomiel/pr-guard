@@ -2,4 +2,5 @@
 __pycache__/
 .estate-identifiers
 /pr-guard
+/example-backend
 /coverage.out
