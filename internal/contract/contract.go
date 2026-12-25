@@ -79,7 +79,12 @@ type Response struct {
 	Field    string          `json:"field,omitempty"`
 	Problems *[]ProblemEntry `json:"problems,omitempty"` // A pointer, so that == can compare responses.
 	Data     Payload         `json:"data,omitempty"`
+	mismatch *func()         // A pointer for the same reason.
 }
+
+// OnMismatch sets what an operation calls if a backend returns this response
+// and it does not fit the request. The client learns only that it is uncertain.
+func (r *Response) OnMismatch(report func()) { r.mismatch = &report }
 
 type Backend func(context.Context, Request) Response
 
@@ -128,6 +133,10 @@ func dispatch[T any](ctx context.Context, backend func(context.Context, T) Respo
 		}
 	}
 	// A mismatched or malformed reply cannot establish what happened.
+	// Uncertain without data is the backend's own report, not a mismatch.
+	if res.mismatch != nil && (res.Version != version || res.Outcome != Uncertain || res.Data != nil) {
+		(*res.mismatch)()
+	}
 	return Response{Version: version, Outcome: Uncertain}
 }
 

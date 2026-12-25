@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -38,7 +40,11 @@ type Program struct {
 	// Stderr receives the start of the program's own diagnostics, which can hold
 	// private data. By default they are discarded.
 	Stderr io.Writer
+	// Failures receives one line for each request that fails, with no text from
+	// the program or the client. By default the lines are discarded.
+	Failures io.Writer
 
+	failing      sync.Mutex // Keeps concurrent lines apart.
 	path         string
 	stop         context.Context
 	slots, waits chan struct{}
@@ -261,14 +267,21 @@ var stoppable = []contract.Operation{
 
 func (p *Program) call(ctx context.Context, req programRequest, limit time.Duration) contract.Response {
 	unavailable := contract.Response{Version: req.Version, Outcome: contract.Refused, Reason: contract.BackendUnavailable}
+	// A stopping adapter refuses all requests, also through full slots.
+	full := func(cause string) contract.Response {
+		if p.stop.Err() == nil {
+			p.failed(req.Operation, cause, 0)
+		}
+		return unavailable
+	}
 	if req.Operation == contract.WaitEvent {
 		if !acquire(p.waits) {
-			return unavailable
+			return full("wait_limit")
 		}
 		defer release(p.waits)
 	}
 	if !acquire(p.slots) {
-		return unavailable
+		return full("program_limit")
 	}
 	defer release(p.slots)
 
@@ -299,6 +312,16 @@ func acquire(slots chan struct{}) bool {
 
 func release(slots chan struct{}) { <-slots }
 
+// failed writes why a request failed. Every argument comes from the adapter.
+func (p *Program) failed(op contract.Operation, cause string, took time.Duration) {
+	if p.Failures == nil {
+		return
+	}
+	p.failing.Lock()
+	defer p.failing.Unlock()
+	fmt.Fprintf(p.Failures, "pr-guard: backend failed: operation=%s cause=%s duration_ms=%d\n", op, cause, took.Milliseconds())
+}
+
 // run starts the program once. After a start it may have acted, so from then on
 // only its own valid reply can say that it did not. The contract checks what a
 // decoded reply claims.
@@ -311,6 +334,14 @@ func (p *Program) run(ctx context.Context, req programRequest) contract.Response
 	if len(body) > maxMessage {
 		res.Outcome, res.Reason = contract.Invalid, contract.ArgumentsTooLarge
 		return res
+	}
+
+	start, midLine := time.Now(), false
+	failed := func(cause string) {
+		if midLine && p.Failures != nil { // The program's diagnostics, copied by doctor.
+			io.WriteString(p.Failures, "\n")
+		}
+		p.failed(req.Operation, cause, time.Since(start))
 	}
 
 	cmd := exec.CommandContext(ctx, p.path)
@@ -328,6 +359,7 @@ func (p *Program) run(ctx context.Context, req programRequest) contract.Response
 	// child if it copied the streams itself.
 	stdout, err := newStream(maxMessage)
 	if err != nil {
+		failed("start_failed")
 		return res
 	}
 	cmd.Stdout = stdout.w
@@ -335,6 +367,7 @@ func (p *Program) run(ctx context.Context, req programRequest) contract.Response
 	if p.Stderr != nil {
 		if stderr, err = newStream(maxStderr); err != nil {
 			stdout.finish()
+			failed("start_failed")
 			return res
 		}
 		cmd.Stderr = stderr.w
@@ -363,16 +396,26 @@ func (p *Program) run(ctx context.Context, req programRequest) contract.Response
 	if stderr != nil {
 		text, _ := stderr.finish()
 		p.Stderr.Write(text)
+		midLine = len(text) > 0 && text[len(text)-1] != '\n'
 	}
 	switch {
 	case err != nil && errors.Is(ctx.Err(), context.Canceled):
 		return contract.Response{Version: req.Version, Outcome: contract.Canceled}
 	case !started:
+		failed("start_failed")
 		return res
 	case err != nil || !whole:
+		switch {
+		case !deadline.IsZero(): // The adapter stopped it, however it then ended.
+			failed("time_limit")
+		case err != nil:
+			failed("exit_status " + exitStatus(cmd.ProcessState))
+		default:
+			failed("reply_too_large")
+		}
 		return contract.Response{Version: req.Version, Outcome: contract.Uncertain}
 	}
-	return decodeReply(req, reply)
+	return decodeReply(req, reply, failed)
 }
 
 // stream keeps the first bytes of an output and drains the rest, so that a
@@ -414,11 +457,13 @@ func (c *stream) finish() ([]byte, bool) {
 // decodeReply uses version 2 of encoding/json. Version 1 accepts a repeated name
 // and ignores its case, so the schema could check one value and the client get
 // another.
-func decodeReply(req programRequest, raw []byte) contract.Response {
+func decodeReply(req programRequest, raw []byte, failed func(cause string)) contract.Response {
 	res, err := parseReply(req.Operation, raw)
 	if err != nil {
+		failed("reply_invalid")
 		return contract.Response{Version: req.Version, Outcome: contract.Uncertain}
 	}
+	res.OnMismatch(func() { failed("reply_mismatch") })
 	return res
 }
 

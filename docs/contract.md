@@ -386,6 +386,31 @@ It writes one JSON object to stdout and exits with status 0, whatever the outcom
 | The client cancels a read or `preview` | `canceled` |
 | After the start: a crash, another exit status, the time limit, or a missing, invalid or oversized reply. Also a reply that claims `canceled`. | `uncertain` |
 
+To tell the operator why, the adapter writes one line to its own
+[stderr](cli.md#backend) for each request that fails for one of these causes:
+
+```
+pr-guard: backend failed: operation=status cause=time_limit duration_ms=60012
+```
+
+| `cause` | What happened | Outcome |
+| --- | --- | --- |
+| `start_failed` | The program cannot start. | `refused` |
+| `program_limit` | Too many programs are running. | `refused` |
+| `wait_limit` | Too many `wait_event` programs are running. | `refused` |
+| `time_limit` | The adapter stopped the program at its time limit, however it then ended. | `uncertain` |
+| `exit_status` | It ended with another exit status (`status=3`) or a signal (`signal=SIGKILL`, or a number for a rare one). | `uncertain` |
+| `reply_too_large` | It exited with status 0, but the reply is over the limit. | `uncertain` |
+| `reply_invalid` | The adapter cannot read the reply, for example because it is missing or not JSON. | `uncertain` |
+| `reply_mismatch` | The reply can be read but does not fit the request, for example another pull request or version. | `uncertain` |
+
+The line has only words and numbers that the adapter makes itself. `operation` is
+the operation of the request. It can also be [`release`](#holder-and-lease), which
+the adapter sends itself. `duration_ms` counts from the start of the program, and is
+0 for a limit. There is no line for a successful or canceled read, for a read that
+ends because the adapter stops, or for a reply in which the program reports a
+failure in a valid way.
+
 | Limit | Value |
 | --- | --- |
 | Run time of a read or `preview` | 5 minutes |
@@ -414,6 +439,8 @@ once and can leave programs running.
 
 A client that closes the adapter's stdin must also read or close its stdout.
 Otherwise the adapter can wait to write a reply and does not end before a signal.
+A client that takes the adapter's stderr must also read it. Otherwise enough
+failure lines fill the pipe, and then failed requests get no reply.
 
 ### A program that writes
 

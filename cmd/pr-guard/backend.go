@@ -29,6 +29,7 @@ func backendOption(ctx context.Context, args []string) ([]string, *adapter.Progr
 // running programs have ended.
 func serveProgram(ctx context.Context, program *adapter.Program) error {
 	catchPipeSignal()
+	program.Failures = os.Stderr
 	// The session must not end before the reads that ctx cancels.
 	session, err := adapter.NewProgramServer(program).Connect(context.WithoutCancel(ctx), program.Transport(), nil)
 	if err != nil {

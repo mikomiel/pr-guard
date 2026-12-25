@@ -70,6 +70,7 @@ sha256sum pr-guard_*.tar.gz
 ```
 
 Compare the lines with `SHA256SUMS`. The script says that the same clean checkout,
-tag and Go version give the same bytes. No CI job compares a rebuild with a
-published release. The archive bytes can also depend on your `tar` and `gzip`. If
-only the archives differ, compare the programs inside them.
+tag and Go version give the same bytes. No job compares them on its own, but a
+maintainer can run the release workflow again on the tag. That run fails if its
+files differ from the published ones. The archive bytes can also depend on your
+`tar` and `gzip`. If only the archives differ, compare the programs inside them.
