@@ -25,7 +25,7 @@ func TestPreview(t *testing.T) {
 	s := newSandbox(t, owner, other)
 	repo := filepath.Join(s.root, "sample.git")
 	base := gitOutput(t, repo, "rev-parse", "main")
-	w, ok := s.prepare(t.Context(), owner, "sample", base).Data.(contract.Workspace)
+	w, ok := s.prepare(t.Context(), owner, "sample", base).Data.(contract.Prepared)
 	if !ok {
 		t.Fatal("preparation failed")
 	}
@@ -40,7 +40,7 @@ func TestPreview(t *testing.T) {
 		t.Helper()
 		res := s.preview(t.Context(), owner, w.Handle)
 		r, ok := res.Data.(contract.Report)
-		if !ok || res.Outcome != contract.OK || r.Workspace != w {
+		if !ok || res.Outcome != contract.OK || r.Workspace != w.Workspace {
 			t.Fatalf("bad preview: %+v", res)
 		}
 		return r

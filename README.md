@@ -19,8 +19,13 @@ results. It sends typed arguments and gets structured results.
 - **Your own backend:** pr-guard can get its answers from
   [a program that you write](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md#backend-programs).
   Only an example is included.
-- **Contract only:** workspace operations are defined and tested, but not
-  available to clients.
+- **Workspaces:** with your own backend, an MCP client can also
+  [work with workspaces](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md#workspace-operations):
+  create, claim, preview, publish, refresh and retire them, resolve conflicts,
+  and hold their pull requests.
+- **Writes:** most of these workspace tools change something, and your backend
+  decides whether a request is allowed. pr-guard never repeats a write. If a result is
+  uncertain, it says what to do next, and the client decides.
 
 ## Install
 
@@ -85,11 +90,39 @@ It waits for protocol messages, not shell input. Start one process per client.
 Restart the client and ask it to call the pr-guard `status` tool with
 `{"pull_request":1}`. The structured result is the `data` object shown above.
 
+## Try a backend program
+
+On Linux or macOS, build the
+[example backend](https://github.com/mikomiel/pr-guard/blob/main/examples/backend/main.go)
+in a source checkout, as under [Build](#build):
+
+```sh
+go build -o example-backend ./examples/backend
+```
+
+Then give the server its absolute path in your client configuration:
+
+```json
+"args": ["mcp", "--backend", "/absolute/path/to/example-backend"]
+```
+
+In the Codex file, write `args = ["mcp", "--backend", "/absolute/path/to/example-backend"]`.
+The client now also gets the workspace tools. The example answers from fixed data
+for the repository `sample` and its pull request 7, and it changes nothing.
+
+To see the built programs work together, run this on Linux or macOS:
+
+```sh
+go test -count=1 -run TestBuiltWorkflow -v ./cmd/pr-guard
+```
+
 ## Learn more
 
 - [Contract](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md):
   operations, arguments, outcomes, protocol revisions and workspace contracts.
 - [Command line](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md): commands, input and exit codes.
+- [Releases](https://github.com/mikomiel/pr-guard/blob/main/docs/releases.md):
+  what is supported, where race-test results come from and how to verify a release.
 - [Synthetic benchmark](https://github.com/mikomiel/pr-guard/blob/main/docs/benchmarks.md):
   measure startup, memory and warm calls on Linux, with no repository or hosted service.
 - [Contributing](https://github.com/mikomiel/pr-guard/blob/main/CONTRIBUTING.md): local checks and review.

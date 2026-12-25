@@ -69,10 +69,13 @@ func otherBackend(repositories ...string) contract.Backend {
 		res.Data = map[contract.Operation]contract.Payload{
 			contract.Status:              contract.CheckSummary{Revision: rev, Conclusion: "failure"},
 			contract.PublishRequirements: contract.RequiredChecks{Revision: rev, Checks: []contract.RequiredCheck{{Name: "lint"}}},
-			contract.WorkflowStatus:      contract.PullState{Revision: rev, State: "closed", Draft: true},
+			contract.WorkflowStatus:      contract.PullState{Revision: rev, State: "closed", Draft: true, Findings: []contract.Finding{}},
 			contract.CIStatus:            contract.CheckList{Revision: rev, Checks: []contract.Check{{Name: "lint", RunID: 7, Attempt: 2, Conclusion: "failure"}, {Name: "legacy", Conclusion: "pending"}}},
 			contract.WaitEvent:           contract.Event{Revision: rev, RunID: 7, Attempt: 2, Cursor: r.After + 1, Event: "ci_completed"},
 		}[r.Operation]
+		if r.Until == "settled" {
+			res.Data = contract.Event{Revision: rev, Cursor: r.After, Event: "settled"}
+		}
 		return res
 	}
 }
@@ -90,8 +93,10 @@ func TestRepositoriesAndLimits(t *testing.T) {
 		{Example, "status", `{"pull_request":1,"repository":"alpha"}`, "refused: not_found (repository)"},
 		{Example, "status", `{"pull_request":2,"repository":"example"}`, "refused: not_found (pull_request)"},
 		{Example, "lanes", `{"repository":"alpha"}`, "refused: not_found (repository)"},
-		{Example, "wait_event", `{"pull_request":1,"after":2,"timeout_ms":1}`, "invalid_request: invalid_value (after)"},
+		{Example, "wait_event", `{"pull_request":1,"after":2,"timeout_ms":1}`, "refused: unknown_cursor (after)"},
 		{Example, "wait_event", `{"pull_request":1,"after":0,"timeout_ms":30001}`, "invalid_request: invalid_value (timeout_ms)"},
+		{Example, "wait_event", `{"pull_request":1,"after":0,"timeout_ms":1,"until":"settled"}`, `"cursor":0,"event":"timeout",`},
+		{one, "wait_event", `{"pull_request":1,"after":3,"timeout_ms":7200000,"until":"settled"}`, `"cursor":3,"event":"settled",`},
 		{one, "status", `{"pull_request":1}`, `"repository":"alpha"`},
 		{two, "status", `{"pull_request":1}`, "invalid_request: missing_field (repository)"},
 		{two, "status", `{"pull_request":1,"repository":"beta"}`, `"repository":"beta"`},
@@ -99,6 +104,8 @@ func TestRepositoriesAndLimits(t *testing.T) {
 		{two, "lanes", `{"repository":"beta"}`, `{"lanes":[{"base":"` + otherHead + `","created_at":"2026-01-02T03:04:05Z","handle":"work-beta","holder":"other","repository":"beta","unresolved":true}],"repositories":["beta"],"synthetic":false}`},
 		{two, "lanes", `{}`, `"repository":"alpha","unresolved":true},{"base":"` + otherHead + `","created_at":"2026-01-02T03:04:05Z","handle":"work-beta","holder":"other","repository":"beta","unresolved":true}],"repositories":["alpha","beta"]`},
 		{one, "ci_status", `{"pull_request":1}`, `{"checks":[{"attempt":2,"conclusion":"failure","name":"lint","run":7},{"conclusion":"pending","name":"legacy"}],`},
+		{one, "workflow_status", `{"pull_request":1}`, `"findings":[],`}, // Not the same as absent.
+		{Example, "workflow_status", `{"pull_request":1}`, `{"draft":false,"head":"` + exampleHead + `","pull_request":1,"repository":"example","state":"open","synthetic":true}`},
 		{one, "wait_event", `{"pull_request":1,"after":9007199254740990,"timeout_ms":600000}`, `"cursor":9007199254740991,`},
 	} {
 		ctx, cs := connect(t, newServer(tc.backend))

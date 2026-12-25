@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.4.0](https://github.com/mikomiel/pr-guard/compare/v0.3.0...v0.4.0) (2026-12-24)
+
+
+### Features
+
+* let hold say why a pull request is held ([#91](https://github.com/mikomiel/pr-guard/issues/91)) ([2c0739f](https://github.com/mikomiel/pr-guard/commit/2c0739faf646cf98a671235c7a23df08d1d01a93))
+
+## [0.3.0](https://github.com/mikomiel/pr-guard/compare/v0.2.0...v0.3.0) (2026-12-24)
+
+
+### Features
+
+* allow long requests and wait until a pull request is settled ([#86](https://github.com/mikomiel/pr-guard/issues/86)) ([4060e33](https://github.com/mikomiel/pr-guard/commit/4060e33e2a1a79664b05dfcd7f92a2a8167cbcdd))
+* **contract:** define how to refresh a workspace and resolve conflicts ([#85](https://github.com/mikomiel/pr-guard/issues/85)) ([bdf8ca9](https://github.com/mikomiel/pr-guard/commit/bdf8ca90758538bb88ad031152e78e0767fd1fd7))
+* **contract:** define how to retire a workspace without losing work ([#84](https://github.com/mikomiel/pr-guard/issues/84)) ([9c9232b](https://github.com/mikomiel/pr-guard/commit/9c9232b6b5e9a42059d99672f1fb5c757419753b))
+* define hold and release_hold ([#75](https://github.com/mikomiel/pr-guard/issues/75)) ([09ea691](https://github.com/mikomiel/pr-guard/commit/09ea69153a0fdc937ed5d39b7e01dd20327cb742))
+* let a client claim a workspace after a reconnect ([#87](https://github.com/mikomiel/pr-guard/issues/87)) ([61eb8d8](https://github.com/mikomiel/pr-guard/commit/61eb8d8b49cc062db41d304ddb4ddb8ea1164719))
+* let a client hold a pull request and release its hold ([#88](https://github.com/mikomiel/pr-guard/issues/88)) ([c7fb063](https://github.com/mikomiel/pr-guard/commit/c7fb0636bcf9c56a40fd1e9145d2e225c0746c6d))
+* let a client publish a workspace ([#90](https://github.com/mikomiel/pr-guard/issues/90)) ([243ee32](https://github.com/mikomiel/pr-guard/commit/243ee320c018c77c1bc1531bb25d4f7b63cd4a44))
+* let a client refresh, resolve and retire a workspace ([#89](https://github.com/mikomiel/pr-guard/issues/89)) ([720edab](https://github.com/mikomiel/pr-guard/commit/720edab3b566305b93e41a8bf18bbd6454528af9))
+* offer prepare and preview with a backend program ([#77](https://github.com/mikomiel/pr-guard/issues/77)) ([03332fa](https://github.com/mikomiel/pr-guard/commit/03332fa06e2579679a189ecbbd3e86061cae6141))
+* publish with a title, a body and inputs ([#81](https://github.com/mikomiel/pr-guard/issues/81)) ([7fd9b32](https://github.com/mikomiel/pr-guard/commit/7fd9b32a7aeb6f7d3ca0fdef2a1dc4c78b936b00))
+* say what a publication needs ([#80](https://github.com/mikomiel/pr-guard/issues/80)) ([f69af99](https://github.com/mikomiel/pr-guard/commit/f69af995259bc5f25a5336baae1e610def9f226a))
+* say what a pull request needs next, with findings and log excerpts ([#83](https://github.com/mikomiel/pr-guard/issues/83)) ([c8ba60d](https://github.com/mikomiel/pr-guard/commit/c8ba60d780602f996b0e05fc936d044a2c34ea30))
+
 ## [0.2.0](https://github.com/mikomiel/pr-guard/compare/v0.1.0...v0.2.0) (2026-12-23)
 
 

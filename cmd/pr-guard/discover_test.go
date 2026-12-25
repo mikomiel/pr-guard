@@ -33,6 +33,9 @@ func TestHelp(t *testing.T) {
 			t.Errorf("usage omits the read %s", tool.Name)
 		}
 	}
+	if !strings.Contains(usage, "With --backend, mcp also offers workspace tools. Most of them change things.") {
+		t.Error("usage speaks only of reads")
+	}
 	if !strings.Contains(usage, "1 MCP session failed (mcp only)") {
 		t.Error("usage omits the exit code of a failed MCP session")
 	}

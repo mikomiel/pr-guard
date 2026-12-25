@@ -7,5 +7,7 @@ commit, the impact and a minimal reproduction with synthetic inputs. Never send 
 
 The adapter must not accept executable paths, shell commands, credentials or
 permission changes from a client. Only the backend may authorize an operation.
-A lost reply is not evidence that an operation failed. Never replay a write
-automatically after a disconnect.
+
+With a backend program, the adapter also offers writes, and some of them cannot be
+undone. A lost reply is not evidence that a write failed. The adapter must never repeat
+a write, also not after a disconnect. A repeat is always a decision of the client.

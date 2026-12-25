@@ -15,7 +15,7 @@ const Version = 1
 // Fixed bounds. A backend with smaller limits must reject a value, not change it.
 const (
 	maxInteger   = 1<<53 - 1 // Exact in every JSON client.
-	maxTimeoutMS = 10 * 60 * 1000
+	maxTimeoutMS = 2 * 60 * 60 * 1000
 )
 
 type Operation string
@@ -29,11 +29,16 @@ const (
 	WaitEvent           Operation = "wait_event"
 
 	// Workspace operations. Read does not accept them.
-	OpPrepare Operation = "prepare"
-	OpPreview Operation = "preview"
-	OpPublish Operation = "publish"
-	OpClaim   Operation = "claim"
-	OpRelease Operation = "release"
+	OpPrepare     Operation = "prepare"
+	OpPreview     Operation = "preview"
+	OpPublish     Operation = "publish"
+	OpHold        Operation = "hold"
+	OpReleaseHold Operation = "release_hold"
+	OpRefresh     Operation = "refresh"
+	OpResolve     Operation = "resolve"
+	OpRetire      Operation = "retire"
+	OpClaim       Operation = "claim"
+	OpRelease     Operation = "release"
 )
 
 // Request contains only validated arguments for the selected operation. An empty
@@ -47,6 +52,7 @@ type Request struct {
 	PullRequest int64
 	After       int64
 	TimeoutMS   int
+	Until       string // Empty or UntilSettled.
 }
 
 type Outcome string
@@ -64,14 +70,15 @@ type Payload interface {
 	Operation() Operation
 }
 
-// Response has a Reason only if invalid or refused, and a Field only if the
-// reason is about one known argument.
+// Response has a Reason and Problems only if invalid or refused, and a Field only
+// if the reason is about one known argument.
 type Response struct {
-	Version int     `json:"version"`
-	Outcome Outcome `json:"outcome"`
-	Reason  Reason  `json:"reason,omitempty"`
-	Field   string  `json:"field,omitempty"`
-	Data    Payload `json:"data,omitempty"`
+	Version  int             `json:"version"`
+	Outcome  Outcome         `json:"outcome"`
+	Reason   Reason          `json:"reason,omitempty"`
+	Field    string          `json:"field,omitempty"`
+	Problems *[]ProblemEntry `json:"problems,omitempty"` // A pointer, so that == can compare responses.
+	Data     Payload         `json:"data,omitempty"`
 }
 
 type Backend func(context.Context, Request) Response
@@ -111,7 +118,12 @@ func dispatch[T any](ctx context.Context, backend func(context.Context, T) Respo
 			}
 		case Invalid, Refused, Canceled:
 			if res.Data == nil {
-				return rejection(version, res.Outcome, problem{res.Reason, res.Field})
+				out := rejection(version, res.Outcome, problem{res.Reason, res.Field})
+				if out.Outcome != Canceled {
+					_, inputs := any(req).(PublishRequest)
+					out.Problems = entries(res.Problems, inputs)
+				}
+				return out
 			}
 		}
 	}
@@ -128,12 +140,13 @@ func (r *Request) parse(args json.RawMessage) problem {
 		if r.Operation == WaitEvent {
 			fields["after"] = &r.After
 			fields["timeout_ms"] = &r.TimeoutMS
+			fields["until"] = &r.Until
 		}
 	default:
 		return problem{reason: UnknownOperation}
 	}
 
-	if bad := decodeFields(args, fields, "repository"); bad != (problem{}) {
+	if bad := decodeFields(args, fields, "repository", "until"); bad != (problem{}) {
 		return bad
 	}
 	switch {
@@ -145,6 +158,8 @@ func (r *Request) parse(args json.RawMessage) problem {
 		return problem{InvalidValue, "after"}
 	case r.Operation == WaitEvent && (r.TimeoutMS < 1 || r.TimeoutMS > maxTimeoutMS):
 		return problem{InvalidValue, "timeout_ms"}
+	case r.Until != "" && r.Until != UntilSettled:
+		return problem{InvalidValue, "until"}
 	}
 	return problem{}
 }
