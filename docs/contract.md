@@ -946,8 +946,9 @@ is not complete, and left out otherwise. Never treat an unknown `state` as `curr
 - **`abort`** gives up the edits in the files of the merge.
 - **Unfinished publication:** `refresh` can also be accepted while a
   [publication](#publication) is unresolved, if the backend sees that the commit exists
-  only in the workspace. The conditions below still apply. A backend can instead refuse
-  each `refresh` until the pull request of the publication is confirmed.
+  only in the workspace. The conditions below still apply. A backend that
+  opens pull requests can instead refuse `refresh` while the commit of a publication
+  exists and its pull request is not confirmed.
 
 After the [conditions for every write](#workspace-operations), the backend checks:
 
@@ -958,7 +959,7 @@ After the [conditions for every write](#workspace-operations), the backend check
 | `refresh`: the workspace has a remote branch and uncommitted changes, and no merge is held. | `local_changes` |
 | `refresh`: the workspace and its remote branch both have commits that the other does not have. | `requirements_not_met` |
 | `refresh`: the workspace has commits of its own but no remote branch, and the target branch has moved. The backend may refuse this or merge in the workspace. If the target branch has not moved, the state is `current`. | `requirements_not_met`. `problems` says to finish the publication first. |
-| `refresh`: the last publication has no confirmed pull request. The backend may refuse this, also if the target branch has not moved. | `requirements_not_met`. `problems` says to finish the publication first. |
+| `refresh`: the workspace has the commit of a publication, but its pull request is not confirmed. A backend that opens pull requests may refuse this, also if the target branch has not moved. | `requirements_not_met`. `problems` says to finish the publication first. |
 | `refresh`: a merge is held, and the backend cannot keep the resolved files on the new tip. Abort, then refresh again. | `requirements_not_met` |
 | `resolve`: a file outside the merge has changed. | `local_changes` |
 | `complete`: a conflict is not resolved, or `keep` names a file that is not in conflict or still has markers. | `requirements_not_met`. `problems` names the file. |
@@ -970,10 +971,11 @@ A refused request changes nothing. In three cases, a repeat alone does not help:
   changes first. Otherwise `publish` is refused too. Then save the changes as a patch
   outside the workspace, restore the files, refresh, apply the patch, preview and
   publish.
-- **Commits without a remote branch or a confirmed pull request:** finish the
-  publication with [empty `paths`](#an-unfinished-publication), then refresh. A backend
-  that refuses the refresh must accept this, although the target branch has moved. If the
-  commits are not from a publication, continue as in the next case.
+- **Commits that have no remote branch, or a publication whose pull request is not
+  confirmed:** finish the publication with [empty `paths`](#an-unfinished-publication),
+  then refresh. A backend that refuses the refresh must accept this, although the target
+  branch has moved. If the commits are not from a publication, or both sides have commits
+  that the other does not have, continue as in the next case.
 - **Both sides have commits:** prepare a new workspace, copy the changes into it, and
   [retire](#retire) the old one. If the old one has an open pull request, first ask a
   maintainer to close it.
