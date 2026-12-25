@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/mikomiel/pr-guard/compare/v0.4.0...v0.5.0) (2026-12-25)
+
+
+### Features
+
+* say on stderr why a backend program failed ([#94](https://github.com/mikomiel/pr-guard/issues/94)) ([400bd14](https://github.com/mikomiel/pr-guard/commit/400bd143d7ef1688587f370a1c0ae8ac4696d2de))
+
 ## [0.4.0](https://github.com/mikomiel/pr-guard/compare/v0.3.0...v0.4.0) (2026-12-24)
 
 
