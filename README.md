@@ -3,57 +3,56 @@
 [![CI](https://github.com/mikomiel/pr-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/mikomiel/pr-guard/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/mikomiel/pr-guard)](LICENSE)
 
-A Go adapter for connecting MCP clients to pull request workflows without giving them a shell.
+pr-guard is an MCP server and command line tool that stands between a coding agent
+and your pull requests. The agent gets a fixed set of typed tools. A program that
+you write, the backend, does the work and decides what is allowed.
 
-An agent can ask about workspaces, pull request state, required checks and CI
-results. It sends typed arguments and gets structured results.
+**Preview: no backend for GitHub or another forge is included.** Without your own,
+every answer is example data.
+
+## Do you need it?
+
+It can help if your agents have no shell or forge token, a token cannot express your
+publishing rules, and you can write a backend program for Linux or macOS.
+If you only want to read pull requests or CI, use `gh` or the MCP server of your forge.
+
+pr-guard does not remove a shell or token that your client already has. Do that in
+the client, or the agent can go around pr-guard.
 
 ## Status
 
-**Preview.**
-
 - **Works today:** six read-only operations, over MCP stdio or the command line.
-- **Synthetic by default:** every answer describes one built-in example pull
-  request. pr-guard itself does not read your repository, contact a forge or
-  decide whether to merge.
+- **Synthetic by default:** pr-guard itself does not read your repository, contact
+  a forge or decide whether to merge.
 - **Your own backend:** pr-guard can get its answers from
   [a program that you write](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md#backend-programs).
-  Only an example is included.
-- **Workspaces:** with your own backend, an MCP client can also
-  [work with workspaces](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md#workspace-operations):
-  create, claim, preview, publish, refresh and retire them, resolve conflicts,
-  and hold their pull requests.
-- **Writes:** most of these workspace tools change something, and your backend
-  decides whether a request is allowed. pr-guard never repeats a write. If a result is
-  uncertain, it says what to do next, and the client decides.
+  An MCP client then also gets nine
+  [workspace tools](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md#workspace-operations),
+  for example to publish a change. Most of them change something. pr-guard never
+  repeats a write. If a result is uncertain, the client decides what to do.
+
+The project is written with AI coding agents. Before the merge, every pull request
+gets an independent AI review and the required checks.
 
 ## Install
 
-Download the archive for your system from the
-[latest release](https://github.com/mikomiel/pr-guard/releases/latest), check it
-and run the program. The names end in `linux_amd64`, `linux_arm64`, `darwin_amd64`
-or `darwin_arm64` (macOS). For example, on Linux with an x86-64 processor:
-
-```sh
-gh release download --repo mikomiel/pr-guard --pattern '*_linux_amd64.tar.gz'
-gh attestation verify pr-guard_*_linux_amd64.tar.gz --repo mikomiel/pr-guard \
-  --signer-workflow mikomiel/pr-guard/.github/workflows/release.yml
-tar -xzf pr-guard_*_linux_amd64.tar.gz
-./pr-guard_*_linux_amd64/pr-guard version
-```
-
-The macOS programs are not notarized by Apple, so macOS can block a copy that you
-download with a browser. Use `gh` as above.
-
-With Go 1.27.5 or later, one command is enough on every platform:
+With Go 1.27.5 or later, on every platform:
 
 ```sh
 go install github.com/mikomiel/pr-guard/cmd/pr-guard@latest
 ```
 
+The program is then in `$(go env GOPATH)/bin`, or in `GOBIN` if you set it.
+
+Without Go, download the archive for your system from the
+[latest release](https://github.com/mikomiel/pr-guard/releases/latest). The names end
+in `linux_amd64`, `linux_arm64`, `darwin_amd64` or `darwin_arm64` (macOS).
+[Verify a release](https://github.com/mikomiel/pr-guard/blob/main/docs/releases.md#verify-a-release)
+shows how to download, check and unpack it, and what to know on macOS.
+
 ## Build
 
-With Git and Go 1.27.5:
+With Git and Go 1.27.5 or later:
 
 ```sh
 git clone https://github.com/mikomiel/pr-guard.git
@@ -63,7 +62,8 @@ go build -o pr-guard ./cmd/pr-guard
 
 ## Make one call
 
-No access token or configuration is needed.
+`./pr-guard` is the program from [Build](#build). If you installed it in another way,
+use its path instead. This call needs no access token or configuration:
 
 ```sh
 printf '%s\n' '{"pull_request":1}' | ./pr-guard read status
@@ -89,42 +89,36 @@ It waits for protocol messages, not shell input. Start one process per client.
 
 Restart the client and ask it to call the pr-guard `status` tool with
 `{"pull_request":1}`. The structured result is the `data` object shown above.
+If the client does not show the server, run the same executable with the argument
+`doctor`, for example `/absolute/path/to/pr-guard doctor`.
 
 ## Try a backend program
 
 On Linux or macOS, build the
 [example backend](https://github.com/mikomiel/pr-guard/blob/main/examples/backend/main.go)
-in a source checkout, as under [Build](#build):
+in the same source checkout and ask it about pull request 7:
 
 ```sh
 go build -o example-backend ./examples/backend
+printf '%s\n' '{"pull_request":7}' | ./pr-guard read --backend "$PWD/example-backend" status
 ```
 
-Then give the server its absolute path in your client configuration:
+The answer has `"repository":"sample"` and `"conclusion":"failure"`. The example
+answers from fixed data and changes nothing.
+
+To use it in a client, give the server its absolute path:
 
 ```json
 "args": ["mcp", "--backend", "/absolute/path/to/example-backend"]
 ```
 
 In the Codex file, write `args = ["mcp", "--backend", "/absolute/path/to/example-backend"]`.
-The client now also gets the workspace tools. The example answers from fixed data
-for the repository `sample` and its pull request 7, and it changes nothing.
-
-To see the built programs work together, run this on Linux or macOS:
-
-```sh
-go test -count=1 -run TestBuiltWorkflow -v ./cmd/pr-guard
-```
 
 ## Learn more
 
-- [Contract](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md):
-  operations, arguments, outcomes, protocol revisions and workspace contracts.
+- [Contract](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md): operations, outcomes and how to write a backend.
 - [Command line](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md): commands, input and exit codes.
-- [Releases](https://github.com/mikomiel/pr-guard/blob/main/docs/releases.md):
-  what is supported, where race-test results come from and how to verify a release.
-- [Synthetic benchmark](https://github.com/mikomiel/pr-guard/blob/main/docs/benchmarks.md):
-  measure startup, memory and warm calls on Linux, with no repository or hosted service.
+- [Releases](https://github.com/mikomiel/pr-guard/blob/main/docs/releases.md): what is supported and how to verify a release.
 - [Contributing](https://github.com/mikomiel/pr-guard/blob/main/CONTRIBUTING.md): local checks and review.
 - [Security](https://github.com/mikomiel/pr-guard/blob/main/SECURITY.md): private reporting.
 
