@@ -2,9 +2,17 @@ package contract
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func report(handle string) Report {
+	return Report{Workspace: Workspace{"sample", strings.Repeat("a", 40), handle},
+		Snapshot: strings.Repeat("b", 64), Changes: []Change{{"R ", "new", "old"}},
+		Requirements: []Requirement{{"test", "missing"}}}
+}
 
 func TestPreviewValidation(t *testing.T) {
 	never := func(context.Context, PreviewRequest) Response {
@@ -38,19 +46,74 @@ func TestPreviewValidation(t *testing.T) {
 		func(r *Report) { r.Changes[0].Path = "../old" },
 		func(r *Report) { r.Requirements = nil },
 		func(r *Report) { r.Requirements[0].Evidence = "" },
+		func(r *Report) { r.Requirements[0].Name = "" },
+		func(r *Report) { r.Requirements[0].Name = "te\ufffdst" },
 		func(r *Report) { r.Requirements = append(r.Requirements, r.Requirements[0]) },
 		func(r *Report) { r.Changes[0].Status = " M" },
 		func(r *Report) { r.Changes[0].Status = "RR" },
 	} {
 		got := Preview(t.Context(), func(_ context.Context, req PreviewRequest) Response {
-			r := Report{Workspace: Workspace{"sample", strings.Repeat("a", 40), req.Handle},
-				Snapshot: strings.Repeat("b", 64), Changes: []Change{{"R ", "new", "old"}},
-				Requirements: []Requirement{{"test", "missing"}}}
+			r := report(req.Handle)
 			corrupt(&r)
 			return Response{Version: req.Version, Outcome: OK, Data: r}
 		}, 1, args)
 		if got.Outcome != Uncertain || got.Data != nil {
 			t.Fatal(got)
+		}
+	}
+}
+
+func TestPreviewInputs(t *testing.T) {
+	line, text := strings.Repeat("ż", 500), strings.Repeat("ż", 4000)
+	many := func(n int) (list []Input) {
+		for i := range n {
+			list = append(list, Input{Name: fmt.Sprintf("input-%d", i), Description: "One line."})
+		}
+		return list
+	}
+	value := func(v any) []Input { return []Input{{"risk", "One line.", true, v}} }
+	for i, tc := range []struct {
+		tip    string
+		inputs []Input
+		want   Outcome
+	}{
+		{"", nil, OK},
+		{"absent", []Input{}, OK},
+		{strings.Repeat("c", 40), many(32), OK},
+		{strings.Repeat("c", 64), nil, Uncertain}, // The base has 40 digits.
+		{strings.Repeat("c", 39), nil, Uncertain},
+		{"main", nil, Uncertain},
+		{"", many(33), Uncertain},
+		{"", []Input{{"risk", line, false, nil}}, OK},
+		{"", []Input{{"risk", line + "ż", false, nil}}, Uncertain},
+		{"", []Input{{"risk", "", false, nil}}, Uncertain},
+		{"", []Input{{"risk", "two\nlines", false, nil}}, Uncertain},
+		{"", []Input{{"Risk", "One line.", false, nil}}, Uncertain},
+		{"", []Input{{"", "One line.", false, nil}}, Uncertain},
+		{"", []Input{{"paths", "One line.", false, nil}}, Uncertain}, // An argument of publish.
+		{"", append(many(1), many(1)...), Uncertain},
+		{"", value(text), OK},
+		{"", value("two\nlines"), OK},
+		{"", value([]string{"a", text}), OK},
+		{"", value([]any{"a", "b"}), OK},
+		{"", value(text + "ż"), Uncertain},
+		{"", value(""), Uncertain},
+		{"", value(" "), Uncertain},
+		{"", value("\x1b[31mred"), Uncertain},
+		{"", value([]string{}), Uncertain},
+		{"", value(slices.Repeat([]string{"a"}, 32)), OK},
+		{"", value(slices.Repeat([]string{"a"}, 33)), Uncertain},
+		{"", value([]any{"a", 1.0}), Uncertain},
+		{"", value(true), Uncertain},
+		{"", value(map[string]any{"a": "b"}), Uncertain},
+	} {
+		got := Preview(t.Context(), func(_ context.Context, req PreviewRequest) Response {
+			r := report(req.Handle)
+			r.Tip, r.Inputs = tc.tip, tc.inputs
+			return Response{Version: req.Version, Outcome: OK, Data: r}
+		}, 1, []byte(`{"handle":"work-1"}`))
+		if got.Outcome != tc.want {
+			t.Errorf("case %d: got %s, want %s", i, got.Outcome, tc.want)
 		}
 	}
 }

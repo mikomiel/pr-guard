@@ -3,7 +3,9 @@ package contract
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -20,7 +22,7 @@ func TestPublishContract(t *testing.T) {
 		args[:len(args)-1] + `,"branch":"main"}`, args[:len(args)-1] + `,"owner":"other"}`,
 		args[:len(args)-1] + `,"paths":["two"]}`, strings.Replace(args, "work-1", "../work", 1),
 		strings.Replace(args, base, "main", 1), strings.Replace(args, snapshot, "", 1),
-		strings.Replace(args, `"note"`, ``, 1), strings.Replace(args, `"note"`, `"a","a"`, 1),
+		strings.Replace(args, `"note"`, `"a","a"`, 1),
 		strings.Replace(args, "note", `\ud800`, 1),
 		strings.Replace(args, "note", "../other", 1), strings.Replace(args, "note", "/other", 1),
 	} {
@@ -97,6 +99,103 @@ func TestPublishContract(t *testing.T) {
 	}
 }
 
+func TestPublishText(t *testing.T) {
+	base, snapshot := strings.Repeat("a", 40), strings.Repeat("c", 64)
+	args := `{"handle":"work-1","base":"` + base + `","expected_tip":"` + base + `","snapshot":"` + snapshot + `","paths":["note"]`
+	many := func(n int) string {
+		names := make([]string, n)
+		for i := range names {
+			names[i] = fmt.Sprintf(`"input-%d":"a"`, i)
+		}
+		return `,"inputs":{` + strings.Join(names, ",") + `}`
+	}
+	for _, tc := range []struct{ add, field string }{
+		{`,"title":"Fix the parser","body":"It failed.\n\n\tSee the test.","inputs":{"risk":"low","areas":["docs","code"]}`, ""},
+		{`,"title":"` + strings.Repeat("ż", 256) + `","body":"` + strings.Repeat("a", 60000) + `"`, ""},
+		{`,"title":"Fix the parser"`, ""},
+		{`,"body":"It failed."`, ""},
+		{`,"title":"` + strings.Repeat("a", 257) + `"`, "title"},
+		{`,"title":"two\nlines"`, "title"},
+		{`,"title":"two\u2028lines"`, "title"},
+		{`,"title":"two\u2029lines"`, "title"},
+		{`,"title":" padded"`, "title"},
+		{`,"title":"\ud800"`, "title"},
+		{`,"title":""`, "title"},
+		{`,"body":"` + strings.Repeat("a", 60001) + `"`, "body"},
+		{`,"body":" \n"`, "body"},
+		{`,"body":"\u001b[31mred"`, "body"},
+		{many(32), ""},
+		{many(33), "inputs"},
+		{`,"inputs":{}`, "inputs"},
+		{`,"inputs":["risk"]`, "inputs"},
+		{`,"inputs":{"risk":"low","risk":"high"}`, "inputs"},
+		{`,"inputs":{"Risk":"low"}`, "inputs"},
+		{`,"inputs":{"title":"low"}`, "inputs"},
+		{`,"inputs":{"risk":""}`, "inputs"},
+		{`,"inputs":{"risk":null}`, "inputs"},
+		{`,"inputs":{"risk":true}`, "inputs"},
+		{`,"inputs":{"risk":["low",1]}`, "inputs"},
+		{`,"inputs":{"risk":"\ud800"}`, "inputs"},
+	} {
+		for _, paths := range []string{`["note"]`, `[]`} {
+			calls := 0
+			got := Publish(t.Context(), func(_ context.Context, req PublishRequest) Response {
+				calls++
+				return Response{Version: 1, Outcome: Refused}
+			}, 1, []byte(strings.Replace(args, `["note"]`, paths, 1)+tc.add+`}`))
+			invalid := tc.field != "" || paths == "[]" // Without paths, no text has a use.
+			if invalid != (got.Reason == InvalidValue) || invalid != (calls == 0) || (tc.field != "" && got.Field != tc.field) {
+				t.Errorf("%.80q, paths %s: got %+v", tc.add, paths, got)
+			}
+		}
+	}
+}
+
+func TestPublishEvidence(t *testing.T) {
+	base, tip, commit := strings.Repeat("a", 40), strings.Repeat("e", 40), strings.Repeat("b", 40)
+	snapshot := strings.Repeat("c", 64)
+	for _, tc := range []struct {
+		expected, paths, commit string
+		repository              string
+		pull                    int64
+		want                    Outcome
+	}{
+		{tip, `["note"]`, commit, "sample", 7, OK},
+		{tip, `["note"]`, commit, "", 0, OK},
+		{tip, `["note"]`, commit, "sample", 0, Uncertain},
+		{tip, `["note"]`, commit, "", 7, Uncertain},
+		{tip, `["note"]`, commit, "Sample", 7, Uncertain},
+		{tip, `["note"]`, commit, "sample", -1, Uncertain},
+		{tip, `["note"]`, commit, "sample", 1 << 53, Uncertain},
+		{"absent", `["note"]`, commit, "sample", 7, OK},
+		{tip, `["note"]`, tip, "sample", 7, Uncertain},
+		{tip, `[]`, tip, "sample", 7, OK}, // The commit was already published.
+		{tip, `[]`, commit, "sample", 7, OK},
+		{tip, `[]`, base, "sample", 7, Uncertain},
+	} {
+		data := Publication{Handle: "work-1", Base: base, ExpectedTip: tc.expected, Snapshot: snapshot,
+			Commit: tc.commit, RemoteTip: tc.commit, Repository: tc.repository, PullRequest: tc.pull}
+		for _, outcome := range []Outcome{OK, Uncertain} {
+			got := Publish(t.Context(), func(context.Context, PublishRequest) Response {
+				return Response{Version: 1, Outcome: outcome, Data: data}
+			}, 1, []byte(`{"handle":"work-1","base":"`+base+`","expected_tip":"`+tc.expected+`","snapshot":"`+snapshot+`","paths":`+tc.paths+`}`))
+			if want := (tc.want == OK); (got.Data == data) != want || (got.Outcome == OK) != (want && outcome == OK) {
+				t.Errorf("%+v, %s: got %+v", tc, outcome, got)
+			}
+		}
+	}
+}
+
+func TestPublishProblemsNameInputs(t *testing.T) {
+	id, snapshot := strings.Repeat("a", 40), strings.Repeat("c", 64)
+	got := Publish(t.Context(), func(context.Context, PublishRequest) Response {
+		return Response{Version: 1, Outcome: Refused, Problems: &[]ProblemEntry{{"risk", "Needed."}, {"title", "Needed."}, {"/risk", "Needed."}}}
+	}, 1, []byte(`{"handle":"work-1","base":"`+id+`","expected_tip":"`+id+`","snapshot":"`+snapshot+`","paths":["note"]}`))
+	if want := []ProblemEntry{{"risk", "Needed."}, {"title", "Needed."}, {"", "Needed."}}; got.Problems == nil || !slices.Equal(*got.Problems, want) {
+		t.Fatalf("got %+v", got)
+	}
+}
+
 func TestWorkspaceFields(t *testing.T) {
 	id, snapshot := strings.Repeat("a", 40), strings.Repeat("c", 64)
 	for _, op := range []struct {
@@ -112,6 +211,9 @@ func TestWorkspaceFields(t *testing.T) {
 			for _, bad := range []any{nil, 1, "../synthetic-marker", []string{"../synthetic-marker"}, "missing"} {
 				args, want := maps.Clone(op.args), InvalidValue
 				if args[name] = bad; bad == "missing" {
+					if name == "base" && len(op.args) == 2 {
+						continue // Only prepare can omit it.
+					}
 					delete(args, name)
 					want = MissingField
 				}

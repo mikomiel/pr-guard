@@ -268,6 +268,19 @@ func TestOwnershipPrincipal(t *testing.T) {
 	}
 }
 
+// Git must not run in the current directory of the caller.
+func TestNewNeedsAbsolutePath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, dir := range []string{"", "."} {
+		if _, err := New(t.Context(), dir, "alice"); err == nil {
+			t.Errorf("%q was accepted", dir)
+		}
+		if entries, err := os.ReadDir("."); err != nil || len(entries) != 0 {
+			t.Fatalf("%q changed the current directory: %v, %v", dir, entries, err)
+		}
+	}
+}
+
 // A handle must not show how many workspaces other principals have.
 func TestOwnershipHandles(t *testing.T) {
 	o := newOwnership(t)
@@ -278,7 +291,7 @@ func TestOwnershipHandles(t *testing.T) {
 	o.Sandbox = s
 	seen := map[string]bool{}
 	for _, by := range []Caller{alice, copied, alice} {
-		got, ok := o.prepare(by).Data.(contract.Workspace)
+		got, ok := o.prepare(by).Data.(contract.Prepared)
 		if !ok || !regexp.MustCompile(`^work-[a-z2-7]{26}$`).MatchString(got.Handle) || seen[got.Handle] {
 			t.Fatalf("got %+v", got)
 		}
@@ -291,11 +304,15 @@ func TestOwnershipNumbering(t *testing.T) {
 	o := newOwnership(t)
 	foreign := record{Principal: "bob", Base: o.base}
 	o.records.save(map[string]record{"work-2": foreign})
-	if got, ok := o.prepare(alice).Data.(contract.Workspace); !ok || got.Handle != "work-3" {
+	if got, ok := o.prepare(alice).Data.(contract.Prepared); !ok || got.Handle != "work-3" {
 		t.Fatalf("got %+v", got)
 	}
 	if lanes, _ := o.records.load(); lanes["work-2"] != foreign {
 		t.Fatalf("got %+v", lanes)
+	}
+	res := o.Prepare(t.Context(), alice, contract.PrepareRequest{Version: 1, Repository: "sample"})
+	if got, ok := res.Data.(contract.Prepared); !ok || got.Handle != "work-4" || got.Base != o.base {
+		t.Fatalf("without a base: got %+v", res)
 	}
 }
 
@@ -387,6 +404,18 @@ func (p *publisher) publish(by Caller) contract.Response {
 	}, 1, args)
 }
 
+func (p *publisher) preview(by Caller, handle string) contract.Response {
+	return contract.Preview(p.t.Context(), func(ctx context.Context, req contract.PreviewRequest) contract.Response {
+		return p.Preview(ctx, by, req)
+	}, 1, fmt.Appendf(nil, `{"handle":%q}`, handle))
+}
+
+func (p *publisher) claim(by Caller, handle string) contract.Response {
+	return contract.Claim(p.t.Context(), func(ctx context.Context, req contract.ClaimRequest) contract.Response {
+		return p.Claim(ctx, by, req)
+	}, 1, fmt.Appendf(nil, `{"handle":%q}`, handle))
+}
+
 func (p *publisher) tip() string { return revision(p.t.Context(), p.Remote, p.Ref) }
 
 func TestOwnershipWrite(t *testing.T) {
@@ -426,6 +455,7 @@ func TestOwnershipWrite(t *testing.T) {
 
 	// A refused write does not renew the lease.
 	p.now = p.now.Add(20 * time.Minute)
+	p.req.Paths = []string{"other"}
 	if got := p.publish(alice); got.Outcome != contract.Refused || p.Commits != 1 {
 		t.Fatalf("got %+v", got)
 	}
@@ -434,25 +464,35 @@ func TestOwnershipWrite(t *testing.T) {
 }
 
 func TestOwnershipUnresolvedWrite(t *testing.T) {
-	for _, lose := range []string{"commit", "push"} {
+	for _, lose := range []string{"commit", "push", "pull"} {
 		p := newPublisher(t)
-		p.Lose = lose
+		p.Lose, p.req.Title = lose, "Fix the parser"
 		if got := p.publish(alice); got.Outcome != contract.Uncertain {
 			t.Fatal(got)
 		}
-		tip := p.tip()
-		p.refused(p.publish(alice), "unresolved")
-		p.claimed(p.claim(alice, "work-1"), true, false)
-		p.now = p.now.Add(30 * time.Minute)
-		p.claimed(p.claim(second, "work-1"), true, true)
-		p.refused(p.publish(second), "unresolved")
-		p.refused(p.publish(alice), "not_holder")
+		tip, opened := p.tip(), len(p.Titles)
 		if list, ok := p.lanes(second, `{}`).Data.(contract.LaneList); !ok || !list.Lanes[0].Unresolved {
 			t.Fatalf("got %+v", list)
 		}
-		if p.Commits != 1 || p.tip() != tip {
+		// A commit in the remote branch proves the push.
+		p.claimed(p.claim(alice, "work-1"), lose == "commit", false)
+		p.now = p.now.Add(30 * time.Minute)
+		p.claimed(p.claim(second, "work-1"), lose == "commit", true)
+		p.refused(p.publish(alice), "not_holder")
+		if p.Commits != 1 || p.tip() != tip || len(p.Titles) != opened {
 			t.Fatal("a claim or a refused write had an effect")
 		}
+
+		// A new connection finishes it without a new commit, also twice.
+		p.Lose, p.req.Paths, p.req.Title = "", []string{}, ""
+		p.req.Snapshot = p.preview(second, "work-1").Data.(contract.Report).Snapshot
+		for range 2 {
+			p.finished(p.publish(second), revision(t.Context(), p.ownership.Resolve(second, "work-1"), "HEAD"))
+		}
+		if p.Commits != 1 || p.Pushes != 1 || len(p.Titles) != 1 || p.Titles[0] != "Fix the parser" {
+			t.Fatalf("%d commits, %d pushes, pull requests %q", p.Commits, p.Pushes, p.Titles)
+		}
+		p.claimed(p.claim(second, "work-1"), false, true)
 	}
 }
 
@@ -469,7 +509,10 @@ func TestOwnershipFailedCommit(t *testing.T) {
 	if err := os.Remove(lock); err != nil {
 		t.Fatal(err)
 	}
-	p.refused(p.publish(alice), "unresolved")
+	p.claimed(p.claim(alice, "work-1"), false, false) // HEAD proves that there is no commit.
+	if got := p.publish(alice); got.Outcome != contract.OK || p.Commits != 1 {
+		t.Fatalf("got %+v", got)
+	}
 }
 
 // An operator can change or lose the records while a write runs.
@@ -554,10 +597,13 @@ func TestOwnershipKilledDuringPush(t *testing.T) {
 	if p.tip() == p.base {
 		t.Fatal("the push did not arrive")
 	}
-	p.refused(p.publish(alice), "unresolved")
+	commit := p.tip()
+	p.finished(p.publish(alice), commit)
 	p.now = p.now.Add(30 * time.Minute)
-	p.claimed(p.claim(second, "work-1"), true, true)
-	p.refused(p.publish(second), "unresolved")
+	p.claimed(p.claim(second, "work-1"), false, true)
+	if p.Commits != 1 || p.Pushes != 1 || p.tip() != commit {
+		t.Fatal("the repeat had an effect")
+	}
 }
 
 // A preparation that fails after its first effect stays visible.

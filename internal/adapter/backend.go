@@ -27,7 +27,7 @@ func Example(ctx context.Context, r contract.Request) contract.Response {
 	case contract.CIStatus:
 		res.Data, err = ci(ctx, in)
 	case contract.WaitEvent:
-		res.Data, err = waitEvent(ctx, waitInput{pullInput: in, After: r.After, TimeoutMS: r.TimeoutMS})
+		res.Data, err = waitEvent(ctx, waitInput{pullInput: in, After: r.After, TimeoutMS: r.TimeoutMS, Until: r.Until})
 	default:
 		return res
 	}
@@ -41,6 +41,8 @@ func Example(ctx context.Context, r contract.Request) contract.Response {
 		res.Outcome = contract.Canceled
 	} else if field, ok := errors.AsType[notFound](err); ok {
 		res.Reason, res.Field = contract.NotFound, string(field)
+	} else if errors.Is(err, errUnknownCursor) {
+		res.Reason, res.Field = contract.UnknownCursor, "after"
 	} else if field, ok := errors.AsType[outsideLimit](err); ok {
 		res.Outcome, res.Reason, res.Field = contract.Invalid, contract.InvalidValue, string(field)
 	}

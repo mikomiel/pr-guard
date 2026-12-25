@@ -1,16 +1,13 @@
 # These checks are not required, but any failure here stops an automatic merge.
 # A hosted arm64 Mac can stay queued until GitHub cancels the job, so this runs
-# only for changes to the released program or to the way it is built.
+# only for a release pull request, which has all changes since the last release,
+# and for changes to the way the program is built. A person merges all of these.
 name: Release archives
 
 on:
   pull_request:
     paths:
-      - "cmd/pr-guard/**"
-      - "internal/adapter/**"
-      - "internal/contract/**"
-      - "!**/*_test.go"
-      - "!**/testdata/**"
+      - .release-please-manifest.json
       - go.mod
       - go.sum
       - scripts/build_release.sh
@@ -37,16 +34,6 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
-      - name: Check that the path filter names each package of the program
-        # This shell sets pipefail, so a failed `go list` fails the step.
-        shell: bash
-        run: |
-          module=$(go list -m)
-          go list -deps ./cmd/pr-guard | sed -n "s#^$module/##p" |
-            while read -r package; do
-              grep -F -e "- \"$package/**\"" .github/workflows/release-archives.yml ||
-                { echo "Add $package to the path filter"; exit 1; }
-            done
       # The tag exists only on this runner. Go reads the program version from it.
       - name: Build the release archives
         run: |

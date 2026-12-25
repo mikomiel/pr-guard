@@ -62,7 +62,8 @@ func FuzzRead(f *testing.F) {
 	f.Add("lanes", []byte(`{"repository":""}`))
 	f.Add("status", []byte(`{"pull_request":9007199254740992}`))
 	f.Add("wait_event", []byte(`{"pull_request":1,"after":9007199254740992,"timeout_ms":600000}`))
-	f.Add("wait_event", []byte(`{"pull_request":1,"after":2,"timeout_ms":600001}`))
+	f.Add("wait_event", []byte(`{"pull_request":1,"after":2,"timeout_ms":7200001}`))
+	f.Add("wait_event", []byte(`{"pull_request":1,"after":0,"timeout_ms":1,"until":"settled"}`))
 	f.Add("lanes", []byte(`{"repository":"Sample"}`))
 	f.Fuzz(func(t *testing.T, op string, args []byte) {
 		calls := 0
@@ -86,8 +87,11 @@ func FuzzRead(f *testing.F) {
 		case Lanes:
 		case WaitEvent:
 			want["after"], want["timeout_ms"] = req.After, req.TimeoutMS
-			if req.After < 0 || req.After > 1<<53-1 || req.TimeoutMS < 1 || req.TimeoutMS > 600000 {
+			if req.After < 0 || req.After > 1<<53-1 || req.TimeoutMS < 1 || req.TimeoutMS > 7200000 {
 				t.Fatalf("out of range: %+v", req)
+			}
+			if req.Until != "" {
+				want["until"] = "settled"
 			}
 			fallthrough
 		case Status, PublishRequirements, WorkflowStatus, CIStatus:
@@ -104,6 +108,7 @@ func FuzzRead(f *testing.F) {
 
 func FuzzWorkspace(f *testing.F) {
 	f.Add([]byte(`{"repository":"example","base":"1111111111111111111111111111111111111111"}`))
+	f.Add([]byte(`{"repository":"example"}`))
 	f.Add([]byte(`{"handle":"workspace-1"}`))
 	f.Add([]byte(`{"handle":"workspace-1","handle":"workspace-2"}`))
 	f.Add([]byte(`{"handle":null}`))
@@ -117,10 +122,14 @@ func FuzzWorkspace(f *testing.F) {
 			return refused
 		}, Version, args)
 		if dispatched(t, calls, res) {
-			if !alias.MatchString(prepare.Repository) || !fullID.MatchString(prepare.Base) {
+			want := map[string]any{"repository": prepare.Repository}
+			if prepare.Base != "" {
+				want["base"] = prepare.Base
+			}
+			if !alias.MatchString(prepare.Repository) || prepare.Base != "" && !fullID.MatchString(prepare.Base) {
 				t.Fatalf("unchecked value: %+v", prepare)
 			}
-			accepted(t, args, map[string]any{"repository": prepare.Repository, "base": prepare.Base})
+			accepted(t, args, want)
 		}
 
 		calls = 0
@@ -151,6 +160,10 @@ func FuzzPublish(f *testing.F) {
 	seed(`["../note"]`)
 	seed(`["note"],"paths":["other"]`)
 	seed(`[]`)
+	seed(`[],"title":"Fix"`)
+	seed(`["note"],"title":"Fix","body":"One.\n\tTwo.","inputs":{"risk":"low","areas":["docs","code"]}`)
+	seed(`["note"],"inputs":{"risk":"low","risk":"high"}`)
+	seed(`["note"],"inputs":{"risk":{"a":"b"}}`)
 	f.Fuzz(func(t *testing.T, args []byte) {
 		calls := 0
 		var req PublishRequest
@@ -171,19 +184,39 @@ func FuzzPublish(f *testing.F) {
 			seen[path] = true
 			paths = append(paths, path)
 		}
-		if len(paths) == 0 || !utf8.Valid(args) || !alias.MatchString(req.Handle) || !fullID.MatchString(req.Base) ||
-			!fullID.MatchString(req.ExpectedTip) || len(req.Base) != len(req.ExpectedTip) ||
+		if !utf8.Valid(args) || !alias.MatchString(req.Handle) || !fullID.MatchString(req.Base) ||
+			(req.ExpectedTip != "absent" && (!fullID.MatchString(req.ExpectedTip) || len(req.Base) != len(req.ExpectedTip))) ||
 			!fullID.MatchString(req.Snapshot) || len(req.Snapshot) != 64 {
 			t.Fatalf("unchecked value: %+v", req)
 		}
 		var got map[string]any
 		want := map[string]any{"handle": req.Handle, "base": req.Base, "expected_tip": req.ExpectedTip,
 			"snapshot": req.Snapshot, "paths": paths}
+		// Five names, four strings, two pairs of brackets and the paths.
+		count := 13 + len(paths)
+		for name, text := range map[string]string{"title": req.Title, "body": req.Body} {
+			if text != "" {
+				want[name] = text
+				count += 2
+			}
+		}
+		if req.Inputs != nil {
+			want["inputs"] = req.Inputs
+			count += 3
+		}
+		for _, value := range req.Inputs {
+			count += 2
+			if list, ok := value.([]any); ok {
+				count += 1 + len(list)
+			}
+		}
+		if len(paths) == 0 && len(want) != 5 {
+			t.Fatalf("text without a commit: %+v", req)
+		}
 		if err := json.Unmarshal(args, &got); err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("accepted %q as %v: %v", args, want, err)
 		}
-		// Five names, four strings, two pairs of brackets and the paths.
-		if n := tokens(t, args); n != 13+len(paths) {
+		if n := tokens(t, args); n != count {
 			t.Fatalf("accepted %q with %d tokens", args, n)
 		}
 	})

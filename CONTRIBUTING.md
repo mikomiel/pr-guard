@@ -1,7 +1,7 @@
 # Contributing to pr-guard
 
 We welcome reproducible bug reports, documentation fixes and small changes
-that help ship a read-only MCP adapter. Start a [discussion in an issue](https://github.com/mikomiel/pr-guard/issues/new/choose)
+that help ship an MCP adapter that is read-only by default. Start a [discussion in an issue](https://github.com/mikomiel/pr-guard/issues/new/choose)
 before adding an operation or dependency. This is a volunteer project. Review
 may take time and there is no guaranteed response deadline.
 
@@ -22,9 +22,9 @@ Use Go 1.27.5 and a C compiler for the race detector. Run `go mod tidy -diff`,
 caught the bug. Update documentation for changes in behavior.
 
 When Go files change, CI also builds and tests on macOS, checks for known
-vulnerabilities and fuzzes the request decoders for a short fixed time. When a
-pull request changes the released program or its build, CI also starts it from both
-macOS release archives. These checks are not required, but a failure stops an
+vulnerabilities and fuzzes the request decoders for a short fixed time. For a
+release pull request and for a change to the build, CI also starts the program from
+both macOS release archives. These checks are not required, but a failure stops an
 automatic merge. To repeat a fuzz run:
 
 ```sh
@@ -66,14 +66,18 @@ relay or CI run completes and on a schedule. A historical green status alone
 cannot authorize a merge.
 
 Only paths explicitly listed in [.github/merge-guard.toml](.github/merge-guard.toml)
-are eligible for automatic merge. The list includes the benchmark program and
-usage guides, but no source file of the released program. The two single-directory
-patterns cover `latency_*_bench.go` in `cmd/pr-guard-bench` and `read-*.md` in
-`docs/usage`.
-Keep security changes, identity and permission checks outside these paths.
-The owner can merge manually after the same checks. Changes to tests,
-dependencies, workflows, scripts, instructions, permissions, security,
-licensing or any unlisted file require a human merge.
+are eligible for automatic merge. The list covers the guides, the contract, the
+examples and the synthetic test backend. It does not cover the code that starts,
+selects and runs a backend, the MCP server and its tool inputs, or the tests of these
+parts. A pattern covers one directory, and a new file in `internal/adapter` is not on
+the list. The contract is program code: it checks requests and replies. The owner
+accepts its automatic merge after an App approval of the exact head and green checks.
+Keep security changes, identity and permission checks of the program outside these
+paths. The ownership rules in `internal/sandbox` are on the list because they are
+test code: `scripts/check_policy.py` fails if the program imports that package.
+The owner can merge manually after the same checks. Changes to dependencies,
+workflows, scripts, instructions, permissions, security, licensing or any
+unlisted file require a human merge. So does a release pull request.
 
 ## Releases
 

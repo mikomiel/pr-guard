@@ -8,20 +8,20 @@
 | `pr-guard help` | Prints usage as text. `--help` and `-h` do the same, also after another command. |
 | `pr-guard version` | Reports the program and read contract versions. |
 | `pr-guard doctor` | [Checks the MCP server and the backend](#doctor). Starts no listener. |
-| `pr-guard tools` | Lists the available reads with their schemas, as the MCP server publishes them. |
+| `pr-guard tools` | Lists the available tools with their schemas, as the MCP server publishes them. |
 | `pr-guard read [--version N] NAME` | Runs one [read operation](contract.md#read-operations). |
 | `pr-guard mcp` | Serves one [MCP client](../README.md#connect-an-mcp-client) over stdio. |
 
-`mcp`, `read` and `doctor` also accept [`--backend PATH`](#backend).
+`mcp`, `read`, `doctor` and `tools` also accept [`--backend PATH`](#backend).
 
 `version` prints:
 
 ```json
-{"contract_version":1,"name":"pr-guard","version":"0.1.0"}
+{"contract_version":1,"name":"pr-guard","version":"X.Y.Z"}
 ```
 
-A build from a checkout reports the version that Go derives from Git, or `dev`
-without one.
+`X.Y.Z` stands for the version of your program, for example of a release. A build
+from a checkout reports the version that Go derives from Git, or `dev` without one.
 
 ## Backend
 
@@ -39,6 +39,11 @@ environment variable or request can set the path. Anyone who can edit the
 configuration of your MCP client can change it, so protect that file from the
 clients that use it.
 
+With a program, `mcp` also offers the [workspace tools](contract.md#workspace-operations)
+`prepare`, `claim`, `preview`, `publish`, `hold`, `release_hold`, `refresh`, `resolve`
+and `retire`. All except `preview` change something, so choose the program with care.
+`tools --backend` lists them without starting the program.
+
 ## Doctor
 
 `doctor` lists the tools of the MCP server over an in-memory connection and
@@ -50,7 +55,7 @@ wrapped here:
   "version": 1,
   "outcome": "ok",
   "data": {"synthetic": true, "repository": "example", "pull_request": 1, "head": "0123456789abcdef0123456789abcdef01234567", "conclusion": "success"},
-  "build_version": "0.1.0",
+  "build_version": "X.Y.Z",
   "go_version": "go1.27.5",
   "contract_version": 1,
   "mcp_protocol_versions": ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"],
@@ -90,7 +95,8 @@ checked as supplied. A malformed command has no parsed version to report.
 
 `outcome` is one of the [contract outcomes](contract.md#outcomes). The `data`
 field matches the MCP structured result. A failed read omits `data`. If it was
-invalid or refused, it can have a [`reason` and a `field`](contract.md#reasons):
+invalid or refused, it can have a [`reason`, a `field`](contract.md#reasons) and
+[`problems`](contract.md#problems):
 
 ```sh
 printf '%s\n' '{"pull_request":2}' | ./pr-guard read status

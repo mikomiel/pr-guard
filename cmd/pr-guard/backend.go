@@ -5,17 +5,17 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/adapter"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // backendOption takes "--backend PATH" out of a command that supports it. This
 // is the only way to select a program.
 func backendOption(ctx context.Context, args []string) ([]string, *adapter.Program, error) {
 	i := slices.Index(args, "--backend")
-	if i < 1 || !slices.Contains([]string{"mcp", "read", "doctor"}, args[0]) {
+	if i < 1 || !slices.Contains([]string{"mcp", "read", "doctor", "tools"}, args[0]) {
 		return args, nil, nil
 	}
 	if i+1 == len(args) {
@@ -30,17 +30,19 @@ func backendOption(ctx context.Context, args []string) ([]string, *adapter.Progr
 func serveProgram(ctx context.Context, program *adapter.Program) error {
 	catchPipeSignal()
 	// The session must not end before the reads that ctx cancels.
-	session, err := adapter.NewProgramServer(program).Connect(context.WithoutCancel(ctx), &mcp.StdioTransport{}, nil)
+	session, err := adapter.NewProgramServer(program).Connect(context.WithoutCancel(ctx), program.Transport(), nil)
 	if err != nil {
 		return err
 	}
+	end := sync.OnceFunc(func() { program.End(session) })
 	context.AfterFunc(ctx, func() {
-		program.Drain()
+		end()
 		// Close waits for the last replies, also if the client reads nothing.
 		time.AfterFunc(time.Second, func() { os.Exit(0) })
 		session.Close()
 	})
 	err = session.Wait()
+	end()
 	if ctx.Err() != nil {
 		return nil // Asked to stop.
 	}

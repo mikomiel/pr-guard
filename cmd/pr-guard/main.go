@@ -42,8 +42,10 @@ func main() {
 
 func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer, backend contract.Backend) int {
 	args, program, badBackend := backendOption(ctx, args)
+	server := adapter.NewServer
 	if program != nil {
 		backend = program.Read
+		server = func() *mcp.Server { return adapter.NewProgramServer(program) }
 	}
 	if wantsHelp(args) {
 		if _, err := io.WriteString(out, usage); err != nil {
@@ -65,10 +67,10 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 		if program != nil {
 			program.Stderr = stderr
 		}
-		d := doctor(ctx, adapter.NewServer(), backend, program != nil)
+		d := doctor(ctx, server(), backend, program != nil)
 		res, result = d.Response, d
 	case len(args) == 1 && args[0] == "tools":
-		c, err := inspect(ctx, adapter.NewServer())
+		c, err := inspect(ctx, server())
 		res.Outcome = inspectOutcome(ctx, err)
 		result = map[string]contract.Outcome{"outcome": res.Outcome}
 		if err == nil {

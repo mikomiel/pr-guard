@@ -16,16 +16,18 @@ Usage:
   pr-guard help                        Show this text (also --help, -h)
   pr-guard version                     Print the program and contract versions
   pr-guard doctor                      Check the MCP server and the backend
-  pr-guard tools                       List the available reads and their schemas
+  pr-guard tools                       List the available tools and their schemas
   pr-guard read [--version N] NAME     Run one read with JSON arguments from stdin
   pr-guard mcp                         Serve MCP over stdio
 
 NAME is lanes, status, publish_requirements, workflow_status, ci_status or
 wait_event.
 
-mcp, read and doctor accept --backend PATH once after the command. PATH is the
-absolute path of the program that answers the reads. Write two arguments, not
---backend=PATH.
+mcp, read, doctor and tools accept --backend PATH once after the command. PATH is
+the absolute path of the program that answers the requests. Write two arguments,
+not --backend=PATH.
+
+With --backend, mcp also offers workspace tools. Most of them change things.
 
 Example:
   printf '%s\n' '{"pull_request":1}' | pr-guard read status

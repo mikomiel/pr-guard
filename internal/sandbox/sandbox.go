@@ -38,7 +38,8 @@ type Sandbox struct {
 
 // Git builds a command that ignores the user's and the system's configuration.
 func Git(ctx context.Context, dir string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	// The repositories are disposable, so do not wait for the disk.
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsync=none"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
 	return cmd
@@ -48,6 +49,9 @@ func Git(ctx context.Context, dir string, args ...string) *exec.Cmd {
 // an empty directory with an absolute path. Only the given principals can
 // use it.
 func New(ctx context.Context, dir string, principals ...string) (*Sandbox, error) {
+	if !filepath.IsAbs(dir) { // Git would use the caller's current directory.
+		return nil, fmt.Errorf("directory %q is not an absolute path", dir)
+	}
 	if out, err := Git(ctx, dir, "init", "--bare", "--template=", "--initial-branch=main", "sample.git").CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("init: %w: %s", err, out)
 	}
@@ -138,9 +142,10 @@ func (s *Sandbox) Prepare(ctx context.Context, by Caller, req contract.PrepareRe
 		return refused
 	}
 	tip, err := Git(ctx, repo, "rev-parse", "--verify", "refs/heads/main^{commit}").Output()
-	if err != nil || strings.TrimSpace(string(tip)) != req.Base {
+	if err != nil || (req.Base != "" && strings.TrimSpace(string(tip)) != req.Base) {
 		return refused
 	}
+	req.Base = strings.TrimSpace(string(tip))
 	handle := s.NewHandle()
 	for lanes[handle] != (record{}) {
 		handle = s.NewHandle() // Never reuse a handle that has a record.
@@ -167,8 +172,8 @@ func (s *Sandbox) Prepare(ctx context.Context, by Caller, req contract.PrepareRe
 	s.dirs[handle] = dir
 	lane.Link, lane.Unresolved, lane.LeaseEnd = string(link), false, s.Now().Add(s.Lease)
 	s.saveLocked(handle, lane)
-	return contract.Response{Version: req.Version, Outcome: contract.OK, Data: contract.Workspace{
-		Repository: req.Repository, Base: req.Base, Handle: handle,
+	return contract.Response{Version: req.Version, Outcome: contract.OK, Data: contract.Prepared{
+		Workspace: contract.Workspace{Repository: req.Repository, Base: req.Base, Handle: handle},
 	}}
 }
 
