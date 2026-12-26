@@ -40,8 +40,9 @@ type Program struct {
 	// Stderr receives the start of the program's own diagnostics, which can hold
 	// private data. By default they are discarded.
 	Stderr io.Writer
-	// Failures receives one line for each request that fails, with no text from
-	// the program or the client. By default the lines are discarded.
+	// Failures receives one line for each request that fails and the stack of a
+	// panic in a tool call, with no text from the program or the client. By
+	// default they are discarded.
 	Failures io.Writer
 
 	failing      sync.Mutex // Keeps concurrent lines apart.
@@ -320,6 +321,16 @@ func (p *Program) failed(op contract.Operation, cause string, took time.Duration
 	p.failing.Lock()
 	defer p.failing.Unlock()
 	fmt.Fprintf(p.Failures, "pr-guard: backend failed: operation=%s cause=%s duration_ms=%d\n", op, cause, took.Milliseconds())
+}
+
+// panicked writes the stack of a panic in a tool call to Failures.
+func (p *Program) panicked(tool string) {
+	if p.Failures == nil {
+		return
+	}
+	p.failing.Lock()
+	defer p.failing.Unlock()
+	writeStack(p.Failures, tool)
 }
 
 // run starts the program once. After a start it may have acted, so from then on
