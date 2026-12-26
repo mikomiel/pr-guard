@@ -553,7 +553,7 @@ above. `problems` says what to do.
 | Case | Outcome and reason |
 | --- | --- |
 | `prepare`: the repository has as many workspaces as the backend allows. Parallel requests count too. | `refused`, `requirements_not_met`. A problem with the `field` `repository` names the limit. Retire a workspace or ask the operator. |
-| The target branch was rewritten: its new tip does not contain a tip that the backend has seen. Each operation that needs the current target branch refuses. The backend never forces its old ref forward. | `refused`, `requirements_not_met`. A problem names the branch. The operator must deal with it. |
+| The target branch was rewritten: its new tip does not contain a tip that the backend has seen. Each operation that needs the current target branch refuses, before it compares `base` or another commit ID with the tip. The backend never forces its old ref forward. | `refused`, `requirements_not_met`. A problem names the branch. The operator must deal with it. |
 | A check command or a scan could not run: a crash, a time limit or an invalid answer. A refusal by a command that did run is `requirements_not_met`. | `preview`: `ok`, and the requirement is `missing`. A write: `refused`, `backend_unavailable`, and a problem names the check. It never passes. |
 | `publish`, `refresh` and `resolve`: the backend requires a secret scan choice for each repository, and the operator has made none. | `refused`, `backend_unavailable`. A problem names the repository. |
 | `retire` with `discard`, and the backend cannot discard yet. | `invalid_request`, `invalid_value` for `discard`, for every snapshot. |
@@ -741,8 +741,10 @@ replace the description after `publish`, `refresh` or `resolve` has moved the he
 in a repeat that finishes such a write. This replaces edits made on the forge. The title
 stays. The backend reads the head again right before it writes, and never writes a text
 for an old head. If this write fails or its end is unknown after a confirmed push, the
-outcome is `uncertain`. Any backend can also, in a repeat, fill in a description that its
-own interrupted call left empty, if its record proves the text.
+outcome is `uncertain`. The backend then keeps a note of the missing write, also after a
+confirmed push has closed the record of the publication. Any backend can also, in a
+repeat, fill in a description that its own interrupted call left empty, if its record
+proves the text.
 
 The backend owns the branch, the destination and the check evidence. It never drops
 an input that it does not know. It answers `invalid_request` with `invalid_value` for
@@ -979,11 +981,11 @@ is not complete, and left out otherwise. Never treat an unknown `state` as `curr
   Make a new [preview](#preview) before you publish.
 - **During a resolution,** the workspace is `unresolved`, and every write except
   `claim`, `refresh` and `resolve` is refused. `refresh` then returns the held merge.
-  If the target branch has moved, it first moves the merge to the new tip and keeps
-  the resolved files, or it refuses as described below. It never returns the merge with
-  the old tip, because `complete` would refuse that one again.
-- **Moved resolution:** a backend keeps the resolution of a file only if all three
-  inputs of its merge are unchanged: the common ancestor, the workspace side and the
+  If the target branch has moved, it first moves the merge to the new tip, or it refuses
+  as described below. It never returns the merge with the old tip, because `complete`
+  would refuse that one again.
+- **Moved resolution:** a backend that moves the merge keeps the resolution of a file
+  only if all three inputs of its merge are unchanged: the common ancestor, the workspace side and the
   target side. If one has changed, the file is in conflict again and in `paths`, also
   if Git could now merge it alone. The client edits it, deletes it or names it in
   [`keep`](#conflicts-without-markers). The backend does not drop the earlier resolution:
@@ -1007,7 +1009,7 @@ After the [conditions for every write](#workspace-operations), the backend check
 | `refresh`: the workspace and its remote branch both have commits that the other does not have. | `requirements_not_met` |
 | `refresh`: the workspace has commits of its own but no remote branch, and the target branch has moved. The backend may refuse this or merge in the workspace. If the target branch has not moved, the state is `current`. | `requirements_not_met`. `problems` says to finish the publication first. |
 | `refresh`: the workspace has the commit of a publication, but its pull request is not confirmed. A backend that opens pull requests may refuse this, also if the target branch has not moved. | `requirements_not_met`. `problems` says to finish the publication first. |
-| `refresh`: a merge is held, and the backend cannot keep the resolved files on the new tip. Abort, then refresh again. | `requirements_not_met` |
+| `refresh`: a merge is held, the target branch has moved, and the backend cannot move the merge to the new tip. Abort, then refresh again. | `requirements_not_met` |
 | `resolve`: a file outside the merge has changed. | `local_changes` |
 | `complete`: a conflict is not resolved, or `keep` names a file that is not in conflict or still has markers. | `requirements_not_met`. `problems` names the file. |
 | `complete`: the target branch has moved. | `stale_revision`. Call `refresh`. |
@@ -1097,7 +1099,8 @@ landed) if after a fresh fetch one of these is true:
   commit for every changed path: content, mode, link target or deletion. A changed path
   differs between the commit and its merge base with the target tip. This covers a
   squash. A change that was reverted, landed only in part or followed by another edit of
-  the same path is not proven.
+  the same path is not proven. Without a changed path there is no proof either: the
+  earlier commits can hold work that the last one took back.
 
 The state of a pull request, a tag, another ref or similar content proves nothing. A
 failed fetch, a missing object or an unclear history means that the work has not landed.
@@ -1147,10 +1150,9 @@ these in this order:
   workspace and the tip of its remote branch, and a preview must also work without
   changes.
 - `retire` never closes a pull request, also not by deleting a branch that one uses.
-- `retire` never deletes a remote branch that has commits which are not in the target
-  branch, also with `discard`. It may delete one whose commits are all in the target
-  branch, as defined above, and `kept` does not name that one. The backend deletes it last
-  and only at the tip that it has checked. An earlier deletion would change the snapshot,
+- `retire` never deletes a remote branch whose tip is not in the target branch as
+  defined above, also with `discard`. It may delete one whose tip is, and `kept` does not
+  name that one. The backend deletes it last and only at the tip that it has checked. An earlier deletion would change the snapshot,
   and a repeat with `discard` would be refused.
 - A backend that cannot discard yet says so [as above](#one-reason-for-one-problem). It
   checks this before the conditions of this table.
