@@ -44,9 +44,9 @@ func parseForge(value any) (*Forge, error) {
 	if err := forge.CheckKind(kind); err != nil {
 		return nil, errors.New("key forge.kind " + err.Error())
 	}
-	address, ok := table["url"].(string)
-	if _, err := forge.ParseAddress(address); !ok || err != nil {
-		return nil, errors.New("key forge.url must be an https URL without user, query or fragment; http is only for this computer")
+	address, _ := table["url"].(string) // "" is not an address.
+	if err := forge.CheckAddress(kind, address); err != nil {
+		return nil, errors.New("key forge.url " + err.Error())
 	}
 	token, err := parseToken(table["token"], "forge.token")
 	if err != nil {
