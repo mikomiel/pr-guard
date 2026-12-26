@@ -230,7 +230,7 @@ func TestPush(t *testing.T) {
 	lock, err := os.Create(filepath.Join(f.root, "lock"))
 	f.do(err)
 	defer lock.Close()
-	f.d.Keep = lock
+	f.d.Hooks.Keep = lock
 	f.check(`env >"$OUT/env"; ` + scan)
 
 	first := f.commit("b", "two\n")
@@ -496,6 +496,19 @@ func TestPushStoppedBefore(t *testing.T) {
 	if err := f.nothing(ctx); !errors.Is(err, ErrNoTime) {
 		t.Errorf("err = %v", err)
 	}
+}
+
+// A check and its children hold the lock, as the push does.
+func TestPushGivesTheLockToChecks(t *testing.T) {
+	f := newPush(t)
+	lock, err := os.Create(filepath.Join(f.root, "lock"))
+	f.do(err)
+	defer lock.Close()
+	f.d.Hooks.Keep = lock
+	f.d.Commit = f.commit("b", "two\n")
+	f.fetch()
+	f.check(`(: >&3) 2>/dev/null && ` + passed)
+	f.push(t.Context(), f.d.Commit, nil)
 }
 
 // abort serves the request and then closes the connection without the reply.

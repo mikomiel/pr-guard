@@ -14,10 +14,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// The adapter accepts the workspace replies of the built-in backend, and the
-// end of a connection releases its leases.
-func TestBuiltInWorkspaces(t *testing.T) {
-	root := t.TempDir()
+// workspaceConfig writes a configuration that can make workspaces of one
+// repository. It returns the directory of the test, the file, the content of the
+// file without the keys of the top level, and those keys.
+func workspaceConfig(t *testing.T) (root, path string, raw []byte, top string) {
+	t.Helper()
+	root = t.TempDir()
 	git := func(args ...string) {
 		t.Helper()
 		cmd := exec.Command("git", append([]string{"-c", "user.name=Example", "-c", "user.email=example@example.com"}, args...)...)
@@ -33,18 +35,25 @@ func TestBuiltInWorkspaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := forgeConfig(t, "", (&cgi.Handler{Path: bin, Args: []string{"http-backend"},
+	path = forgeConfig(t, "", (&cgi.Handler{Path: bin, Args: []string{"http-backend"},
 		Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1"}}).ServeHTTP)
-	raw, err := os.ReadFile(path)
+	raw, err = os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Keys of the top level come before the first table.
-	top := "version = 1\nprincipal = \"agent\"\nstate_dir = \"" + filepath.Join(root, "state") +
+	top = "version = 1\nprincipal = \"agent\"\nstate_dir = \"" + filepath.Join(root, "state") +
 		"\"\nworkspace_dir = \"" + filepath.Join(root, "work") + "\"\n"
 	if err := os.WriteFile(path, append([]byte(top), raw[len("version = 1\n"):]...), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return root, path, raw, top
+}
+
+// The adapter accepts the workspace replies of the built-in backend, and the
+// end of a connection releases its leases.
+func TestBuiltInWorkspaces(t *testing.T) {
+	_, path, raw, top := workspaceConfig(t)
 
 	connect := func() (*mcp.ClientSession, func(string, map[string]any) map[string]any) {
 		cmd := exec.CommandContext(t.Context(), os.Args[0], "mcp", "--config", path)

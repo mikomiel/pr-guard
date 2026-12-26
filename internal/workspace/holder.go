@@ -18,6 +18,8 @@ var (
 	ErrUnknown   = errors.New("no workspace has this handle")
 	ErrHeld      = errors.New("another connection holds the workspace")
 	ErrUncertain = errors.New("the lease of the workspace is unconfirmed")
+	// ErrNoDirectory is also the answer after a write without a confirmed end.
+	ErrNoDirectory = errors.New("the workspace has no complete directory")
 
 	errDamaged = errors.New("a record of a workspace is damaged")
 )
@@ -95,16 +97,9 @@ func begin(records *store.Dir, principal, label, handle string) (*turn, error) {
 	if label == "" || !contract.IsAlias(principal) {
 		return nil, ErrUnavailable
 	}
-	// Before the lock, which would make a file for any handle of a client.
-	if _, err := owned(records, principal, handle); err != nil {
+	lock, err := lockOwned(records, principal, handle)
+	if err != nil {
 		return nil, err
-	}
-	lock, err := lockShortly(records, handle)
-	switch {
-	case errors.Is(err, store.ErrBusy):
-		return nil, store.ErrBusy
-	case err != nil:
-		return nil, unavailable(err)
 	}
 	now := time.Now()
 	entry, err := owned(records, principal, handle)
@@ -121,6 +116,51 @@ func begin(records *store.Dir, principal, label, handle string) (*turn, error) {
 		return nil, err
 	}
 	return &turn{lock, entry}, nil
+}
+
+// lockOwned takes the lock of a workspace of the principal. The record can
+// change until then, so the caller reads it again under the lock.
+func lockOwned(records *store.Dir, principal, handle string) (*store.Lock, error) {
+	// Before the lock, which would make a file for any handle of a client.
+	if _, err := owned(records, principal, handle); err != nil {
+		return nil, err
+	}
+	lock, err := lockShortly(records, handle)
+	switch {
+	case errors.Is(err, store.ErrBusy):
+		return nil, store.ErrBusy
+	case err != nil:
+		return nil, unavailable(err)
+	}
+	return lock, nil
+}
+
+// Occupy takes the lock of a workspace for a program of the operator and returns
+// its directory. The holder and the lease do not matter, and no record changes.
+// While the lock is held, a claim and each write get store.ErrBusy. The caller
+// passes Lock.File to the program and closes the lock.
+func Occupy(stateDir, workspaceDir, principal, handle string) (*store.Lock, string, error) {
+	records, err := store.Open(stateDir, recordKind)
+	if err != nil {
+		return nil, "", unavailable(err)
+	}
+	defer records.Close()
+	lock, err := lockOwned(records, principal, handle)
+	if err != nil {
+		return nil, "", err
+	}
+	path := ""
+	entry, err := owned(records, principal, handle)
+	if err == nil {
+		if path = location(workspaceDir, handle, entry); path == "" {
+			err = ErrNoDirectory
+		}
+	}
+	if err != nil {
+		lock.Close()
+		return nil, "", err
+	}
+	return lock, path, nil
 }
 
 // accept renews the lease of the holder and writes the record.
