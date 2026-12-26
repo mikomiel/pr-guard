@@ -1,0 +1,262 @@
+[
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/a1cbbd3f708ef7c5396f58fe8e4a954cda973fd4/status (posted in this order: success, canceled, bogus)",
+  "status": 200,
+  "body": {
+   "state": "success",
+   "sha": "a1cbbd3f708ef7c5396f58fe8e4a954cda973fd4",
+   "total_count": 3,
+   "statuses": [
+    {
+     "id": 1,
+     "status": "success",
+     "context": "external/0",
+     "description": "posted by another program",
+     "target_url": "",
+     "created_at": "2026-12-26T03:28:53+01:00"
+    },
+    {
+     "id": 2,
+     "status": "canceled",
+     "context": "external/1",
+     "description": "posted by another program",
+     "target_url": "",
+     "created_at": "2026-12-26T03:28:53+01:00"
+    },
+    {
+     "id": 3,
+     "status": "bogus",
+     "context": "external/2",
+     "description": "posted by another program",
+     "target_url": "",
+     "created_at": "2026-12-26T03:28:53+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/920c22d283cf3540133f7d718431769c33dc811d/status (posted in this order: canceled, failure)",
+  "status": 200,
+  "body": {
+   "state": "canceled",
+   "sha": "920c22d283cf3540133f7d718431769c33dc811d",
+   "total_count": 2,
+   "statuses": [
+    {
+     "id": 1,
+     "status": "canceled",
+     "context": "external/0",
+     "description": "posted by another program",
+     "target_url": "",
+     "created_at": "2026-12-26T03:28:54+01:00"
+    },
+    {
+     "id": 2,
+     "status": "failure",
+     "context": "external/1",
+     "description": "posted by another program",
+     "target_url": "",
+     "created_at": "2026-12-26T03:28:54+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/1919ac62dec3fa85f711fab1e35e1ad2697b933d/status (posted in this order: failure, canceled)",
+  "status": 200,
+  "body": {
+   "state": "failure",
+   "sha": "1919ac62dec3fa85f711fab1e35e1ad2697b933d",
+   "total_count": 2,
+   "statuses": [
+    {
+     "id": 1,
+     "status": "failure",
+     "context": "external/0",
+     "description": "posted by another program",
+     "target_url": "",
+     "created_at": "2026-12-26T03:28:54+01:00"
+    },
+    {
+     "id": 2,
+     "status": "canceled",
+     "context": "external/1",
+     "description": "posted by another program",
+     "target_url": "",
+     "created_at": "2026-12-26T03:28:54+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/f8f344cf714a1eb12a646fa747cb2dd4733cee85/status (posted in this order: bogus, failure)",
+  "status": 200,
+  "body": {
+   "state": "bogus",
+   "sha": "f8f344cf714a1eb12a646fa747cb2dd4733cee85",
+   "total_count": 2,
+   "statuses": [
+    {
+     "id": 1,
+     "status": "bogus",
+     "context": "external/0",
+     "description": "posted by another program",
+     "target_url": "",
+     "created_at": "2026-12-26T03:28:54+01:00"
+    },
+    {
+     "id": 2,
+     "status": "failure",
+     "context": "external/1",
+     "description": "posted by another program",
+     "target_url": "",
+     "created_at": "2026-12-26T03:28:54+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/727bb10361bfce1ab4d14053957c2ef403c08342/status (posted in this order: failure, bogus)",
+  "status": 200,
+  "body": {
+   "state": "failure",
+   "sha": "727bb10361bfce1ab4d14053957c2ef403c08342",
+   "total_count": 2,
+   "statuses": [
+    {
+     "id": 1,
+     "status": "failure",
+     "context": "external/0",
+     "description": "posted by another program",
+     "target_url": "",
+     "created_at": "2026-12-26T03:28:55+01:00"
+    },
+    {
+     "id": 2,
+     "status": "bogus",
+     "context": "external/1",
+     "description": "posted by another program",
+     "target_url": "",
+     "created_at": "2026-12-26T03:28:55+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/9aa52563bc3ef241a87f22fa630e8297cfc060c3/status (posted in this order: bogus, success)",
+  "status": 200,
+  "body": {
+   "state": "bogus",
+   "sha": "9aa52563bc3ef241a87f22fa630e8297cfc060c3",
+   "total_count": 2,
+   "statuses": [
+    {
+     "id": 1,
+     "status": "bogus",
+     "context": "external/0",
+     "description": "posted by another program",
+     "target_url": "",
+     "created_at": "2026-12-26T03:28:55+01:00"
+    },
+    {
+     "id": 2,
+     "status": "success",
+     "context": "external/1",
+     "description": "posted by another program",
+     "target_url": "",
+     "created_at": "2026-12-26T03:28:55+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/a4384692aea7e0442cc51d6f232d7017a2162f0c/status (posted in this order: success, bogus)",
+  "status": 200,
+  "body": {
+   "state": "success",
+   "sha": "a4384692aea7e0442cc51d6f232d7017a2162f0c",
+   "total_count": 2,
+   "statuses": [
+    {
+     "id": 1,
+     "status": "success",
+     "context": "external/0",
+     "description": "posted by another program",
+     "target_url": "",
+     "created_at": "2026-12-26T03:28:55+01:00"
+    },
+    {
+     "id": 2,
+     "status": "bogus",
+     "context": "external/1",
+     "description": "posted by another program",
+     "target_url": "",
+     "created_at": "2026-12-26T03:28:55+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/5a4cb97c6543c700290abf8bba7c4834285f6d59/status (posted in this order: skipped, failure)",
+  "status": 200,
+  "body": {
+   "state": "skipped",
+   "sha": "5a4cb97c6543c700290abf8bba7c4834285f6d59",
+   "total_count": 2,
+   "statuses": [
+    {
+     "id": 1,
+     "status": "skipped",
+     "context": "external/0",
+     "description": "posted by another program",
+     "target_url": "",
+     "created_at": "2026-12-26T03:52:58+01:00"
+    },
+    {
+     "id": 2,
+     "status": "failure",
+     "context": "external/1",
+     "description": "posted by another program",
+     "target_url": "",
+     "created_at": "2026-12-26T03:52:58+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/6614bcd224137979b736333302cdf92756f90d21/status (posted in this order: failure, skipped)",
+  "status": 200,
+  "body": {
+   "state": "failure",
+   "sha": "6614bcd224137979b736333302cdf92756f90d21",
+   "total_count": 2,
+   "statuses": [
+    {
+     "id": 1,
+     "status": "failure",
+     "context": "external/0",
+     "description": "posted by another program",
+     "target_url": "",
+     "created_at": "2026-12-26T03:52:59+01:00"
+    },
+    {
+     "id": 2,
+     "status": "skipped",
+     "context": "external/1",
+     "description": "posted by another program",
+     "target_url": "",
+     "created_at": "2026-12-26T03:52:59+01:00"
+    }
+   ]
+  }
+ }
+]
