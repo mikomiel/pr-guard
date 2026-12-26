@@ -5,8 +5,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -65,5 +68,34 @@ func TestConfigCheckToken(t *testing.T) {
 	cancel()
 	if code, out, diag := check(ctx, command("echo "+value)); code != 130 || out != "{\"outcome\":\"canceled\"}\n" || diag != "pr-guard: canceled\n" {
 		t.Errorf("canceled: exit %d, stdout %q, stderr %q", code, out, diag)
+	}
+}
+
+// "config check" names the choice about the secret scan of each repository and
+// runs no check.
+func TestConfigCheckScan(t *testing.T) {
+	dir := t.TempDir()
+	token, ran := filepath.Join(dir, "token"), filepath.Join(dir, "ran")
+	if err := os.WriteFile(token, []byte("synthetic-value\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	content := "version = 1\n[forge]\nkind = \"forgejo\"\nurl = \"https://forge.example\"\ntoken = { file = \"" + token + "\" }\n" +
+		"[[checks]]\nname = \"scan\"\ncommand = [\"/bin/sh\", \"-c\", \"echo >" + ran + "\"]\n"
+	for i, scan := range []string{"checks = [\"scan\"]\nsecret_scan = \"scan\"", `secret_scan = "off"`, ""} {
+		n := strconv.Itoa(i)
+		content += "[[repositories]]\nalias = \"a" + n + "\"\nrepository = \"o/n" + n + "\"\n" + scan + "\n"
+	}
+	path := configFile(t)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, diag bytes.Buffer
+	code := runCLI(t.Context(), []string{"config", "check", "--config", path}, nil, &out, &diag, nil)
+	const want = `{"outcome":"ok","repositories":[{"alias":"a0","secret_scan":"scan"},{"alias":"a1","secret_scan":"off"},{"alias":"a2","secret_scan":null}]}` + "\n"
+	if code != 0 || out.String() != want || diag.Len() != 0 {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, out.String(), diag.String())
+	}
+	if _, err := os.Stat(ran); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a check ran: %v", err)
 	}
 }
