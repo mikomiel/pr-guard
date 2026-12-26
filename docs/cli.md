@@ -697,6 +697,7 @@ version or JSON input, it does not.
 ## Exit codes
 
 Check the process exit code before using the output.
+[`run`](#run-a-program-in-a-workspace) ends with the exit code of its program instead.
 
 | Exit | Meaning |
 | --- | --- |

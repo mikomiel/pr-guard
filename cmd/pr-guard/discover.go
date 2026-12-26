@@ -43,7 +43,7 @@ Example:
   printf '%s\n' '{"pull_request":1}' | pr-guard read status
 
 run is for the operator and is no MCP tool. PROGRAM is an absolute path. run
-starts it in the workspace and ends with its exit code.
+starts it in the workspace and ends with its exit code, not with one of those below.
 
 All commands except help, mcp and run write JSON to stdout. Diagnostics go to stderr.
 Exit codes: 0 success, 1 MCP session failed (mcp only), 2 invalid request,
