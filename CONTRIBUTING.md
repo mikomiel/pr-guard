@@ -127,7 +127,7 @@ merging that pull request. No other merge publishes anything.
 
 The merge creates the tag and a draft release. The tag starts
 [release.yml](.github/workflows/release.yml), which checks the tag, builds the
-archives with `scripts/build_release.sh`, attests them and publishes the draft
+archives with the `release-go` action of merge-guard, attests them and publishes the draft
 with `SHA256SUMS`. A published release cannot change.
 
 To continue a failed release, run the failed jobs again or run
