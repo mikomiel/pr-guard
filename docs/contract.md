@@ -335,8 +335,9 @@ A missing or incompatible target is refused before the backend can act.
 
 The resolver receives a hash of a random value generated for each connection.
 This label grants no permissions. The client cannot choose it or select the
-backend. The executable uses the built-in synthetic example or the one
-[program](#backend-programs) that the operator selected. Only
+backend. The executable uses the built-in synthetic example, the one
+[program](#backend-programs) that the operator selected or the
+[built-in backend](cli.md#built-in-backend). Only
 the [upgrade tests](../internal/adapter/resolver_test.go) substitute backends
 and simulate a mutation.
 
@@ -346,6 +347,11 @@ A backend program is one executable, supported on Linux and macOS. The operator
 chooses it with [`--backend`](cli.md#backend) when starting the adapter. A client
 cannot choose it, or pass it arguments or environment variables. The adapter
 starts it once for each valid request and never retries.
+
+With [`--config`](cli.md#built-in-backend) instead, the program is the adapter's own
+executable. It gets the arguments `backend --config FILE` from the operator's start
+arguments. A `--backend` program gets no arguments. All other rules of this section
+apply to both.
 
 The program reads one JSON object from stdin, up to the end of the stream:
 
@@ -528,7 +534,8 @@ exit status. Both can contain private data.
 
 With a [backend program](#backend-programs), the MCP server also offers the tools
 `prepare`, `claim`, `preview`, `publish`, `hold`, `release_hold`, `refresh`, `resolve`
-and `retire`. They have no command line form. The
+and `retire`. With [`--config`](cli.md#built-in-backend), it offers only those that
+the built-in backend implements, at first none. They have no command line form. The
 [ownership design](design/ownership-recovery.md) explains why the rules below
 exist. A backend must check these conditions in this order, before those of the
 operation itself:

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"runtime"
 	"runtime/debug"
@@ -79,6 +80,7 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 	addRead[pullInput, contract.CheckList](s, tools, backend, contract.CIStatus, "Read every current check with its conclusion, run and attempt, and if available, a log excerpt of a failed one.")
 	addRead[waitInput, contract.Event](s, tools, backend, contract.WaitEvent, "Wait for a CI completion after a cursor or, with until settled, for the moment when a pull request needs its author or a maintainer or is no longer open. Returns a timeout if that does not happen.")
 	if p != nil {
+		reads := slices.Collect(maps.Keys(tools))
 		addWorkspaceTool[prepareInput, contract.Prepared](s, tools, label, contract.OpPrepare,
 			"Create a new workspace at the current tip of a repository. Do not repeat a call with an uncertain result.",
 			&mcp.ToolAnnotations{DestructiveHint: new(false)}, contract.Prepare, p.prepare)
@@ -106,6 +108,12 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 		addWorkspaceTool[retireInput, contract.Retired](s, tools, label, contract.OpRetire,
 			"Remove a workspace that is no longer needed. Without discard, no work is lost. With discard, unfinished work can be deleted for good. A commit of an unfinished publication that you could not see is kept, and named in kept, only if the backend knows it and it still exists. Never closes a pull request. Never deletes a remote branch that has commits which are not in the target branch.",
 			&mcp.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true}, contract.Retire, p.retire)
+		for name := range tools {
+			if p.offers != nil && !slices.Contains(reads, name) && !p.offers(contract.Operation(name)) {
+				s.RemoveTools(name)
+				delete(tools, name)
+			}
+		}
 	}
 	report := func(tool string) { writeStack(os.Stderr, tool) }
 	if p != nil {
