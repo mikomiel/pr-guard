@@ -3,6 +3,7 @@ package redact
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -20,12 +21,13 @@ const (
 )
 
 // The codes of a colored log. They have no text of their own.
-var colors = regexp.MustCompile(`(?:\x1b\[|\x{9b})[0-9;]*[mK]`)
+var colors = regexp.MustCompile(`(?:\x1b\[|\x{9b})[0-9;:]*[mK]`)
 
 // What starts any other terminal code. Where such a code ends is not sure, so it
 // could take or keep a part of a secret.
 const starts = "\x1b\u0090\u0098\u009b\u009d\u009e\u009f"
 
+// A rule removes too much rather than too little.
 var rules = []struct {
 	find    *regexp.Regexp
 	replace string
@@ -35,18 +37,17 @@ var rules = []struct {
 	// Tokens of GitHub, GitLab, AWS, Google and Slack.
 	{regexp.MustCompile(`ghs_[A-Za-z0-9._-]{36,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|` +
 		`(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35}|ya29\.[A-Za-z0-9_-]{20,}|xox[abeoprs]-[A-Za-z0-9-]{10,}`), removed},
-	// Every scheme: the rest of the line, or up to the quote that opens the value.
-	{regexp.MustCompile(`(?i)(authorization[\\"'\x60*]*[ \t]*[:=][ \t*]*)(?:` +
-		`(")(?:\\.|[^"\\\n])+|(')(?:\\.|[^'\\\n])+|(\x60)[^\x60\n]+|[^\n"'\x60*][^\n]*)`), "${1}${2}${3}${4}" + removed},
+	// Every scheme and every quoting: the rest of the line.
+	{regexp.MustCompile(`(?i)(authorization[\\"'\x60*]*[ \t]*[:=])[^\n]+`), "${1} " + removed},
 	// Without the name of the header, a short word can be normal text.
 	{regexp.MustCompile(`(?i)((?:bearer|basic)[ \t]+)[A-Za-z0-9._~+/=-]{16,}`), "${1}" + removed},
 	{regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/\\?#\s"'<>]*@`), "${1}" + removed + "@"},
 	// Also "client_secret" and "X-Amz-Signature", and ";" as the end of "&amp;".
 	{regexp.MustCompile(`(?i)([?&#;](?:[a-z0-9_.-]*(?:token|password|secret|signature|credential|api[_-]?key)|key|sig)=)[^&#\s"'<>]+`),
 		"${1}" + removed},
-	// A name in a Windows path can have spaces, if a separator follows it.
-	{regexp.MustCompile(`(?i)([A-Za-z]:(?:\\+|/)Users(?:\\+|/))(?:[^\\/\n"':]+([\\/])|[^\\/\s"':]+)`), "${1}" + removed + "${2}"},
-	{regexp.MustCompile(`(/home/|/Users/)[^/\\\s\x1b"':\[]+`), "${1}" + removed},
+	// A name in a Windows path can have spaces, so it goes on to the next separator.
+	{regexp.MustCompile(`(?i)([A-Z]:(?:\\+|/)Users(?:\\+|/))[^\\/\n":]+`), "${1}" + removed},
+	{regexp.MustCompile(`(/home/|/Users/)[^/\\\s":\[]+`), "${1}" + removed},
 }
 
 // Text removes control characters except newline and tab, color codes and
@@ -73,6 +74,8 @@ func Text(text string, secrets ...string) string {
 }
 
 func hide(text string, secrets []string) string {
+	// The longest goes first: another one can be a part of it.
+	secrets = slices.SortedFunc(slices.Values(secrets), func(a, b string) int { return len(b) - len(a) })
 	for _, secret := range secrets {
 		if secret != "" {
 			text = strings.ReplaceAll(text, secret, removed)

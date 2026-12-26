@@ -19,7 +19,7 @@ func TestText(t *testing.T) {
 		{"plain\ttext\nwith lines, ü and 1 < 2", "plain\ttext\nwith lines, ü and 1 < 2"},
 		{"a " + token + " b", "a [removed] b"},
 		{"a\r\n\x00\x07b\x7f\u0085", "a\nb"},
-		{"\x1b[1;31mred\x1b[0m\x1b[K \u009b32mgreen\u009bm", "red green"},
+		{"\x1b[38:2::255:0:0mred\x1b[0m\x1b[K \u009b32mgreen\u009bm", "red green"},
 		{"a \x1b]8;;https://example.com\x07link", codes},
 		{"a\u009b2Jb", codes},
 		{"a\u0090b", codes},
@@ -42,14 +42,14 @@ func TestText(t *testing.T) {
 		{"a\n" + key + "-----END RSA PRIVATE KEY-----\nb", "a\n[removed]\nb"},
 		{"a\n" + key + "no end", "a\n[removed]"},
 		{"Authorization: token " + body, "Authorization: [removed]"},
-		{`"authorization": "Basic c3ludGg="`, `"authorization": "[removed]"`},
-		{"AUTHORIZATION=abc", "AUTHORIZATION=[removed]"},
 		{"Authorization: Negotiate abc\nnext", "Authorization: [removed]\nnext"},
+		{"AUTHORIZATION=abc", "AUTHORIZATION= [removed]"},
 		{`Proxy-Authorization: Digest username="a", response="abc"`, "Proxy-Authorization: [removed]"},
-		{`{"Authorization": "Digest response=\"abc\"", "n": 1}`, `{"Authorization": "[removed]", "n": 1}`},
-		{`'authorization': 'ApiKey abc' x`, `'authorization': '[removed]' x`},
+		{`{"Authorization": "Digest response=\"abc\"", "n": 1}`, `{"Authorization": [removed]`},
+		{`'authorization': 'abc'def'`, `'authorization': [removed]`},
+		{`{\"authorization\":\"abc\"}`, `{\"authorization\": [removed]`},
 		{"**Authorization**: token abc", "**Authorization**: [removed]"},
-		{"**Authorization:** `ApiKey abc` x", "**Authorization:** `[removed]` x"},
+		{"**Authorization:** `ApiKey abc`", "**Authorization: [removed]"},
 		// A color code inside a value.
 		{"ghp_" + body[:20] + "\x1b[0m" + body[20:], "[removed]"},
 		{"Bearer " + body[:16] + "\x1b[0m" + body[16:], "Bearer [removed]"},
@@ -70,13 +70,18 @@ func TestText(t *testing.T) {
 		{"https://forge.example/#access_token=abc&amp;client_secret=d g", "https://forge.example/#access_token=[removed]&amp;client_secret=[removed] g"},
 		{"https://forge.example/?monkey=1&api-key=a&X-Goog-Signature=b", "https://forge.example/?monkey=1&api-key=[removed]&X-Goog-Signature=[removed]"},
 		{"/ho" + "me/alice/x /Users/bob. /mnt/c/Users/carol", "/home/[removed]/x /Users/[removed] /mnt/c/Users/[removed]"},
-		{`C:\Users\Jane Doe\x "C:\\Users\\jane" D:/Users/jo`, `C:\Users\[removed]\x "C:\\Users\\[removed]" D:/Users/[removed]`},
-		{`c:\users\jane\x`, `c:\users\[removed]\x`},
+		{"'/ho" + "me/o'brien/x' /home/bob: no", "'/home/[removed]/x' /home/[removed]: no"},
+		{`C:\Users\Jane Doe\x "C:\\Users\\jane" d:/users/jo`, `C:\Users\[removed]\x "C:\\Users\\[removed]" d:/users/[removed]`},
+		{`"C:\Users\Jane Doe" c:\users\O'Brien\x`, `"C:\Users\[removed]" c:\users\[removed]\x`},
+		{"C:\\Users\\Jane Doe\nnext", "C:\\Users\\[removed]\nnext"},
 		{strings.Repeat("x", maxInput+1), tooLong},
 	} {
 		if got := Text(test.in, "", token); got != test.want {
 			t.Errorf("%.80q: %q, want %q", test.in, got, test.want)
 		}
+	}
+	if got := Text("abcdef", "abc", "abcdef"); got != removed {
+		t.Errorf("a part of the longer secret stays: %q", got)
 	}
 	if got := Text("an [", "["); got != "" {
 		t.Errorf("a secret inside the marker stays: %q", got)
