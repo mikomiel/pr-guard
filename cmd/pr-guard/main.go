@@ -24,6 +24,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "backend" && !wantsHelp(os.Args[1:]) {
 		os.Exit(runBackend(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
+	// Also before it: "run" passes signals on to its program.
+	if len(os.Args) > 1 && os.Args[1] == "run" && !wantsHelp(os.Args[1:]) {
+		os.Exit(runLocked(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	if len(os.Args) == 2 && os.Args[1] == "mcp" {
 		if err := adapter.NewServer().Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 			fmt.Fprintln(os.Stderr, "MCP session failed")
