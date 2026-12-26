@@ -113,7 +113,7 @@ func runCommand(ctx context.Context, s Source) ([]byte, error) {
 	// Without Stdin and Stderr, the command gets the null device.
 	out := &capped{}
 	cmd.Dir, cmd.Stdout = "/", out
-	err := procgroup.Run(cmd, stopGrace)
+	_, err := procgroup.Run(cmd, stopGrace)
 	var exit *exec.ExitError
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded): // Also if it then ended well.
