@@ -131,6 +131,9 @@ func TestRules(t *testing.T) {
 		"then dismissed":       {both(stale, review(1, forge.ReviewChangesRequested, head), dismissed), ask},
 		"then approved":        {both(stale, review(1, approved, head)), ask},
 		"approval dismissed":   {both(changes, review(1, approved, head), dismissed), ask},
+		// GitHub gives a dismissed review as a comment.
+		"dismissed on GitHub":  {both(changes, review(1, forge.ReviewComment, head), dismissed), ask},
+		"approved on old head": {both(changes, review(1, approved, old)), address},
 		"approved before":      {both(review(1, approved, head), changes), address},
 		"then a comment":       {both(changes, review(1, forge.ReviewComment, head)), address},
 		"other one approved":   {both(changes, review(2, approved, head)), address},

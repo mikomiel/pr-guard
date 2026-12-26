@@ -264,7 +264,11 @@ rm -f /var/lib/pr-guard/workspaces/work-example.json /var/lib/pr-guard/workspace
 `findings` follows the [contract](contract.md#findings-and-excerpts). It comes from the
 reviews of the current head that are submitted and not dismissed:
 
-- A review that requests changes is blocking, whoever wrote it.
+- A review that requests changes is blocking, whoever wrote it. It has no entry if the
+  same reviewer approved or requested changes later on the same head. So only the newest
+  of these reviews of a reviewer counts, also if it is dismissed. A comment review does
+  not replace a change request. A review whose author the forge does not name is not
+  replaced.
 - An approval or a comment review has an entry only with a text or comments on lines.
 - Comments on lines are not shown. The entry says so. A comment on the pull request
   that is not a review is not included.
@@ -279,9 +283,8 @@ colors.
 On GitHub, pr-guard also reads the review requests, and the comments on lines, to say
 which review has some.
 GitHub can name the current head for an approval of an earlier one, if only the base
-branch was merged since. It does not say what a dismissed review was. A later approval
-does not dismiss an earlier review that requests changes: it stays blocking until GitHub
-dismisses it or the head changes.
+branch was merged since. It does not say what a dismissed review was. GitHub dismisses
+no comment review, so pr-guard takes it for an approval or a change request.
 
 `findings` is absent if pr-guard cannot read all reviews. On Forgejo, this is also so
 while another user has a review that is not submitted: Forgejo counts it but does not
@@ -296,7 +299,7 @@ permission to merge.
 | --- | --- |
 | `refresh` | On GitHub, the pull request has a conflict (`mergeable` is `false`). |
 | `fix_checks` | A required check failed. |
-| `address_review` | A review asks for changes, is not dismissed, and its author did not approve or ask for changes again. A comment does not replace it. After a push it still counts, unless a review of its author was requested again. |
+| `address_review` | A review asks for changes, is not dismissed, and its author did not approve or ask for changes later, also not in a review that is dismissed now. A comment does not replace it. A review of the current head is answered only by a review of that head. After a push it still counts, unless a review of its author was requested again. |
 | `wait` | A required check runs, is pending or has no entry yet, a name in [`waiting_checks`](#configuration-file) is pending, or a review is requested. |
 | `ask_maintainer` | Nothing of the above. For example, all required checks passed, or one is canceled, skipped, missing for too long or has a state that pr-guard does not know. |
 
