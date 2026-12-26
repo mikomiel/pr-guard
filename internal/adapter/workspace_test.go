@@ -97,7 +97,7 @@ func TestWorkspaceTools(t *testing.T) {
 		var request struct{ Session string }
 		json.Unmarshal(raw, &request)
 		sessions = append(sessions, request.Session)
-		if want := `{"version":1,"session":"` + sessions[0] + `","operation":"` + tc.name + `","arguments":` + tc.args + `}`; len(sessions[0]) != 64 || string(raw) != want {
+		if want := `{"version":1,"session":"` + sessions[0] + `","client":"example","operation":"` + tc.name + `","arguments":` + tc.args + `}`; len(sessions[0]) != 64 || string(raw) != want {
 			t.Errorf("got request %s, want %s", raw, want)
 		}
 	}

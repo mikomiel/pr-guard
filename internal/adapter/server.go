@@ -121,6 +121,7 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 	}
 	toolBoundary(s, tools, report)
 	if p != nil {
+		s.AddReceivingMiddleware(nameClient)
 		s.AddReceivingMiddleware(p.countReplies) // Added last, so it sees the final result.
 	}
 	return s
