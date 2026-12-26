@@ -168,7 +168,7 @@ func (w writer) build(ctx context.Context, req contract.PublishRequest) (draft, 
 		}
 		id = strings.TrimSpace(id)
 		if mode != "120000" {
-			left, err := w.leftMarkers(ctx, treeIndex, content, name, named, head, before[name])
+			left, err := w.leftMarkers(ctx, content, name, named, head, before[name])
 			if err != nil {
 				return draft{}, err
 			}
@@ -216,34 +216,42 @@ func (w writer) build(ctx context.Context, req contract.PublishRequest) (draft, 
 }
 
 // leftMarkers reports if a file has a conflict that the commit does not have at a
-// named path. Such a conflict is documentation, also in a file that moved. In a
-// file that the index has in conflict, a single new marker line is enough.
-func (w writer) leftMarkers(ctx context.Context, index string, content []byte, name string, named []string, head map[string]string, entry string) (bool, error) {
+// named path. Such a conflict is documentation, also in a copy or in a file that
+// moved. In a file that the index has in conflict, one more loose marker line than
+// the file had is enough.
+func (w writer) leftMarkers(ctx context.Context, content []byte, name string, named []string, head map[string]string, entry string) (bool, error) {
 	found := findMarkers(content)
 	info := strings.Fields(entry) // flag mode id stage
-	unmerged := len(info) > 3 && info[3] != "0"
-	if len(found.conflicts) == 0 && (!unmerged || len(found.lines) == 0) {
+	if len(info) < 4 || info[3] == "0" {
+		found.loose = nil
+	}
+	if len(found.conflicts) == 0 && len(found.loose) == 0 {
 		return false, nil
 	}
-	old, own := map[string]int{}, map[string]int{}
+	loose := map[string]int{}
 	for _, path := range named {
 		info := strings.Fields(head[path])
 		if len(info) != 4 || info[1] == "160000" {
 			continue
 		}
-		blob, err := w.run(ctx, index, nil, "cat-file", "blob", info[2])
+		blob, err := w.git.Run(ctx, gitcmd.Command{Repo: w.repo, Args: []string{"cat-file", "blob", info[2]}, MaxOutput: maxFile})
 		if err != nil {
 			return false, err
 		}
-		had := findMarkers([]byte(blob))
-		for text, n := range had.conflicts {
-			old[text] = max(old[text], n)
-		}
-		if path == name {
-			own = had.lines
+		had := findMarkers(blob)
+		maps.DeleteFunc(found.conflicts, func(text string, _ bool) bool { return had.conflicts[text] })
+		if path == name || head[name] == "" { // A new name can be a file that moved.
+			for line, n := range had.loose {
+				loose[line] = max(loose[line], n)
+			}
 		}
 	}
-	return more(found.conflicts, old) || unmerged && more(found.lines, own), nil
+	for line, n := range found.loose {
+		if n > loose[line] {
+			return true, nil
+		}
+	}
+	return len(found.conflicts) > 0, nil
 }
 
 // sameNames compares two sorted lists. It names the first path that only one has.

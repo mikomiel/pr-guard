@@ -117,12 +117,22 @@ func at(t *testing.T, name string, act func()) {
 }
 
 // conflict leaves "a" in conflict.
-func conflict(f *fixture) {
+func conflict(f *fixture) { conflictWith(f, func() { f.write("a", "theirs\n") }) }
+
+func conflictWith(f *fixture, theirs func()) {
 	f.write("a", "mine\n")
 	f.run("stash", "--quiet")
-	f.write("a", "theirs\n")
+	theirs()
 	f.run("commit", "--quiet", "--all", "-m", "next")
 	sandbox.Git(f.t.Context(), f.repo.WorkTree, "stash", "pop").Run() // It fails with the conflict.
+}
+
+// inExample writes "a" while it is in conflict. The commit has the example in it.
+func inExample(content string) func(*fixture) {
+	return func(f *fixture) {
+		conflictWith(f, func() { f.write("a", example) })
+		f.write("a", content)
+	}
 }
 
 // left writes what remains of a conflict after a partial edit.
@@ -175,6 +185,12 @@ var changes = map[string]struct {
 		f.run("mv", "doc", "doc2")
 		f.write("doc2", "New.\r\n"+strings.ReplaceAll(example, "\n", "\r\n"))
 	}, "doc doc2", "D doc A doc2"},
+	"a conflict that was resolved, with an example": {inExample("mine\n" + example + example), "a", "M a"},
+	"a conflict that was resolved in a new name for a file": {func(f *fixture) {
+		conflictWith(f, func() { f.remove("a"); f.write("doc", example+"=======\n") })
+		f.remove("doc")
+		f.write("a", example+"=======\n")
+	}, "a doc", "A a D doc"},
 }
 
 // draft builds a commit without moving HEAD.
@@ -258,20 +274,12 @@ func TestBuildRefused(t *testing.T) {
 		"another conflict in place of the example": {change: func(f *fixture) {
 			f.write("doc", strings.Replace(example, "two", "three", 1))
 		}, paths: "doc", want: `markers are left in "doc"`},
-		"a conflict with the lines of the example": {change: func(f *fixture) {
-			f.write("a", example)
-			f.run("commit", "--quiet", "--all", "-m", "example")
-			conflict(f)
-			f.write("a", strings.Replace(example, "two", "theirs", 1))
-		}, paths: "a", want: `markers are left in "a"`},
-		"the example is gone, a part of a conflict stays": {change: func(f *fixture) {
-			f.write("a", example)
-			f.run("commit", "--quiet", "--all", "-m", "example")
-			conflict(f)
-			f.write("a", "mine\n>>>>>>> Stashed changes\n")
-		}, paths: "a", want: `markers are left in "a"`},
-		"more markers": {change: func(f *fixture) { f.write("doc", example+example) },
-			paths: "doc", want: `markers are left in "doc"`},
+		"a conflict with the lines of the example": {change: inExample(strings.Replace(example, "two", "theirs", 1)),
+			paths: "a", want: `markers are left in "a"`},
+		"a part of the example": {change: inExample(strings.TrimSuffix(example, ">>>>>>> theirs\n")),
+			paths: "a", want: `markers are left in "a"`},
+		"a conflict around the example": {change: inExample("<<<<<<< x\n" + example),
+			paths: "a", want: `markers are left in "a"`},
 		"name that Git skips": {change: func(f *fixture) { f.write("git~1", "x") }, paths: "git~1", want: "does not accept"},
 		"edit before the hash": {change: edit, paths: "a", want: ErrStale.Error(),
 			act: func(f *fixture) { f.write("a", "later") }},

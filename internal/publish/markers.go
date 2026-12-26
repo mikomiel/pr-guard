@@ -5,17 +5,17 @@ import (
 	"strings"
 )
 
-// markers is what a text has of conflicts, each with its count. A conflict is the
-// text from a line that starts with seven "<", over a line of seven "=", to a line
-// that starts with seven ">". After seven "<", "|" or ">" comes a space or the end
-// of the line. Indented lines do not count, and neither does a binary file.
+// markers is what a text has of conflicts. A conflict is the text from a line that
+// starts with seven "<", over a line of seven "=", to a line that starts with seven
+// ">". After seven "<", "|" or ">" comes a space or the end of the line. Indented
+// lines do not count, and neither does a binary file.
 type markers struct {
-	conflicts map[string]int
-	lines     map[string]int // Also a marker without the rest of its conflict.
+	conflicts map[string]bool
+	loose     map[string]int // Marker lines that are in no whole conflict, counted.
 }
 
 func findMarkers(content []byte) markers {
-	m := markers{map[string]int{}, map[string]int{}}
+	m := markers{map[string]bool{}, map[string]int{}}
 	if bytes.IndexByte(content, 0) >= 0 {
 		return m
 	}
@@ -23,38 +23,42 @@ func findMarkers(content []byte) markers {
 		rest, ok := strings.CutPrefix(line, strings.Repeat(mark, 7))
 		return ok && (rest == "" || rest[0] == ' ')
 	}
-	var text strings.Builder // The conflict that is open.
+	// The conflict that is open: its text and its marker lines.
+	var text strings.Builder
+	var lines []string
 	open, middle := false, false
+	flush := func() { // It never ended, so its lines are loose.
+		for _, line := range lines {
+			m.loose[line]++
+		}
+		lines = nil
+	}
 	for line := range strings.Lines(string(content)) {
 		line = strings.TrimRight(line, "\r\n")
 		first, last := starts(line, "<"), starts(line, ">")
 		if first {
+			flush()
 			text.Reset()
 			open, middle = true, false
 		}
 		if open {
 			text.WriteString(line + "\n")
 		}
+		if first || last || line == "=======" || starts(line, "|") {
+			lines = append(lines, line)
+		}
 		switch {
 		case line == "=======":
 			middle = open
 		case last && middle:
-			m.conflicts[text.String()]++
+			m.conflicts[text.String()] = true
+			lines = nil
 			open, middle = false, false
 		}
-		if first || last || line == "=======" || starts(line, "|") {
-			m.lines[line]++
+		if !open {
+			flush()
 		}
 	}
+	flush()
 	return m
-}
-
-// more reports if a has something more often than b.
-func more(a, b map[string]int) bool {
-	for text, n := range a {
-		if n > b[text] {
-			return true
-		}
-	}
-	return false
 }
