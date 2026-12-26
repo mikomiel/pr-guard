@@ -362,3 +362,69 @@ func TestRefusedDirectory(t *testing.T) {
 		}
 	}
 }
+
+func TestReserveAndRemove(t *testing.T) {
+	d := open(t, filepath.Join(t.TempDir(), "state"))
+	l, err := d.Reserve("one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := l.Write(1, value{Text: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Reserve("one"); !errors.Is(err, ErrTaken) {
+		t.Errorf("with a record: %v", err)
+	}
+	for range 2 {
+		if err := l.Remove(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got value
+	if err := d.Read("one", 1, &got); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("after Remove: %v", err)
+	}
+	// The lock file alone keeps the name taken, and so does a record alone.
+	if _, err := d.Reserve("one"); !errors.Is(err, ErrTaken) {
+		t.Errorf("with a lock file: %v", err)
+	}
+	if err := d.root.WriteFile("two.json", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Reserve("two"); !errors.Is(err, ErrTaken) {
+		t.Errorf("with a record only: %v", err)
+	}
+	l.Close()
+	if err := l.Remove(); err == nil {
+		t.Error("Remove without the lock")
+	}
+}
+
+// A record can be removed between the look at its name and the open.
+func TestOpenWhileRemoved(t *testing.T) {
+	d := open(t, filepath.Join(t.TempDir(), "state"))
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			d.root.WriteFile("one.tmp", nil, 0o600)
+			d.root.Rename("one.tmp", "one.json")
+			d.root.Remove("one.json")
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	for range 50000 {
+		f, err := d.open("one.json", os.O_RDONLY)
+		if err == nil {
+			f.Close()
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+}
