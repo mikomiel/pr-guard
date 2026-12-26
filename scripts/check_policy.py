@@ -70,8 +70,11 @@ for path in program:
 workflows = Path(".github/workflows")
 relay = (workflows / "review-relay.yml").read_text()
 gate = (workflows / rules.review_workflow).read_text()
-assert "  pull_request:\n    branches: [main]\n    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, closed]" in relay
+assert "  pull_request:\n    branches: [main]\n    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, closed, edited]" in relay
 assert "  pull_request_review:\n    types: [submitted, edited, dismissed]" in relay
+# Without this event an old approval could look current until the next scheduled run.
+assert ("    if: github.event_name != 'pull_request' || github.event.action != 'edited'"
+        " || github.event.changes.base\n") in relay
 assert "permissions: {}" in relay and relay.count("permissions:") == 1
 assert "uses:" not in relay and "$" not in relay and relay.count("run:") == 1
 assert relay.rstrip().endswith('- run: echo "Pull request or review event received"')
@@ -117,10 +120,12 @@ assert approved(human, rules=replace(rules, require_app_approval=False))
 # retain a previously green status to demonstrate that it cannot override them.
 base = "2" * 40
 stamp = "2025-01-01T00:00:00Z"
-pr = {"number": 1, "state": "open", "draft": False, "user": {"login": "author"},
+pr = {"number": 1, "title": "docs: say more", "body": "Why.",
+      "state": "open", "draft": False, "user": {"login": "author"},
       "base": {"ref": "main", "repo": {"full_name": rules.repository}, "sha": base},
-      "head": {"sha": head}, "mergeable": True, "mergeable_state": "clean", "changed_files": 1,
-      "reviews": reviews(bot), "head_committed_at": stamp}
+      "head": {"sha": head, "repo": {"full_name": rules.repository}},
+      "mergeable": True, "mergeable_state": "clean", "changed_files": 1,
+      "reviews": reviews(bot), "head_committed_at": stamp, "base_changed_at": None}
 runs = [{"id": n, "name": name, "app": {"id": policy.ACTIONS_APP_ID}, "head_sha": head,
          "status": "completed", "conclusion": "success"}
         for n, name in enumerate(rules.required_checks, 1)]
@@ -144,6 +149,9 @@ for updated in (dict(pr, draft=True), dict(pr, reviews=[]), dict(pr, reviews=[*p
                 dict(pr, reviews=[dict(pr["reviews"][0], state="DISMISSED")])):
     assert policy.review_plan([updated], rules)[head][0] != "success"
     assert not decision(updated)[0]
+# A person merges a pull request from a fork, also when its paths are on the list.
+fork = dict(pr, head=dict(pr["head"], repo={"full_name": "someone/pr-guard"}))
+assert decision(fork) == (False, "pull_request_from_fork")
 closed = dict(pr, state="closed")
 assert not decision(closed)[0] and not policy.same_refs(pr, closed, rules)
 assert not decision(dict(closed, state="open", reviews=[]))[0]
