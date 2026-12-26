@@ -7,9 +7,10 @@ pr-guard is an MCP server and command line tool that stands between a coding age
 and your pull requests. The agent gets a fixed set of typed tools. A program that
 you write, the backend, does the work and decides what is allowed.
 
-**Preview.** Two included backends read a real forge: an experimental one for
-[Forgejo](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md#built-in-backend)
-and an [example for GitHub](https://github.com/mikomiel/pr-guard/blob/main/examples/gh-backend/README.md).
+**Preview.** Two included backends read a real forge: an experimental
+[built-in one](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md#built-in-backend)
+for Forgejo and GitHub, and an
+[example for GitHub](https://github.com/mikomiel/pr-guard/blob/main/examples/gh-backend/README.md).
 Nothing that is included changes a pull request. Without a backend, every answer is
 example data.
 
@@ -35,7 +36,8 @@ the client, or the agent can go around pr-guard.
   repeats a write. If a result is uncertain, the client decides what to do.
 - **Experimental:** a
   [built-in backend](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md#built-in-backend)
-  reads pull requests and checks from Forgejo. The
+  reads pull requests and checks from Forgejo or GitHub, and creates, lists and claims
+  workspaces for Forgejo repositories. It cannot publish yet. The
   [rest of it](https://github.com/mikomiel/pr-guard/issues/106) is planned.
   Read [what it protects and what it does not](https://github.com/mikomiel/pr-guard/blob/main/docs/design/built-in-backend-trust.md)
   before you ever give it a token.

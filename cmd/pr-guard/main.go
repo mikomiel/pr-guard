@@ -104,11 +104,11 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 		res = readCLI(ctx, in, backend, version, op)
 		result = res
 	case len(args) > 0 && args[0] == "config":
-		outcome, err := checkFile(ctx, args)
+		report, err := checkFile(ctx, args)
 		if err != nil {
 			problem = err.Error()
 		}
-		res.Outcome, result = outcome, map[string]contract.Outcome{"outcome": outcome}
+		res.Outcome, result = report.Outcome, report
 	case len(args) == 0:
 		problem = "missing command" + helpHint
 	case !slices.Contains([]string{"help", "--help", "-h", "version", "doctor", "tools", "read", "mcp", "config"}, args[0]):

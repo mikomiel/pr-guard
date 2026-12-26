@@ -1,0 +1,69 @@
+{
+  "total_count": 4,
+  "workflow_runs": [
+    {
+      "id": 51985991444,
+      "name": "review relay",
+      "head_sha": "0123456789abcdef0123456789abcdef01234567",
+      "head_branch": "topic",
+      "event": "pull_request",
+      "status": "completed",
+      "conclusion": "success",
+      "run_attempt": 1,
+      "run_started_at": "2026-12-26T17:56:27Z",
+      "workflow_id": 458370411,
+      "check_suite_id": 140535879575,
+      "head_repository": {
+        "id": 1
+      }
+    },
+    {
+      "id": 51985991706,
+      "name": "CI",
+      "head_sha": "0123456789abcdef0123456789abcdef01234567",
+      "head_branch": "topic",
+      "event": "pull_request",
+      "status": "completed",
+      "conclusion": "success",
+      "run_attempt": 1,
+      "run_started_at": "2026-12-26T17:56:27Z",
+      "workflow_id": 458370407,
+      "check_suite_id": 140535880323,
+      "head_repository": {
+        "id": 1
+      }
+    },
+    {
+      "id": 51985991305,
+      "name": "Extended checks",
+      "head_sha": "0123456789abcdef0123456789abcdef01234567",
+      "head_branch": "topic",
+      "event": "pull_request",
+      "status": "completed",
+      "conclusion": "success",
+      "run_attempt": 1,
+      "run_started_at": "2026-12-26T17:56:27Z",
+      "workflow_id": 464231586,
+      "check_suite_id": 140535879185,
+      "head_repository": {
+        "id": 1
+      }
+    },
+    {
+      "id": 51985989575,
+      "name": "PR #7",
+      "head_sha": "0123456789abcdef0123456789abcdef01234567",
+      "head_branch": "topic",
+      "event": "dynamic",
+      "status": "completed",
+      "conclusion": "success",
+      "run_attempt": 1,
+      "run_started_at": "2026-12-26T17:56:26Z",
+      "workflow_id": 458370934,
+      "check_suite_id": 140535874089,
+      "head_repository": {
+        "id": 1
+      }
+    }
+  ]
+}

@@ -23,10 +23,11 @@ func TestForge(t *testing.T) {
 	cfg, err := Load(write(t, head+kind+at+token+entry+repo+"required_checks = [\"CI / test (pull_request)\"]\n"+
 		"[[repositories]]\nalias = \"other\"\nrepository = \"Owner_1/.name-2\"\n"))
 	want := &Config{
-		Forge: &Forge{URL: "https://forge.example", Token: secret.Source{File: "/synthetic/token"}},
+		Forge: &Forge{Kind: "forgejo", URL: "https://forge.example", Token: secret.Source{File: "/synthetic/token"}},
 		Repositories: []Repository{
-			{Alias: "sample", Repository: "owner/name", RequiredChecks: []string{"CI / test (pull_request)"}},
-			{Alias: "other", Repository: "Owner_1/.name-2"},
+			{Alias: "sample", Repository: "owner/name", RequiredChecks: []string{"CI / test (pull_request)"},
+				TargetBranch: "main", MaxWorkspaces: 20},
+			{Alias: "other", Repository: "Owner_1/.name-2", TargetBranch: "main", MaxWorkspaces: 20},
 		},
 	}
 	if err != nil || !reflect.DeepEqual(cfg, want) {
@@ -49,6 +50,23 @@ func TestForge(t *testing.T) {
 	}
 	if cfg, err := Load(write(t, head+kind+at+token+entry+repo+"required_checks = "+checks(50))); err != nil || len(cfg.Repositories[0].RequiredChecks) != 50 {
 		t.Errorf("50 checks: %+v, %v", cfg, err)
+	}
+}
+
+func TestForgeGitHub(t *testing.T) {
+	const gitHub = head + "kind = \"github\"\n"
+	cfg, err := Load(write(t, gitHub+"url = \"https://github.com\"\n"+token+entry+repo))
+	if err != nil || cfg.Forge.Kind != "github" || cfg.Repositories[0].Repository != "owner/name" {
+		t.Fatalf("%+v, %v", cfg, err)
+	}
+	const refused = "key forge.url must be https://github.com; GitHub Enterprise Server is not supported"
+	for _, content := range []string{gitHub + at + token, gitHub + "url = 1\n" + token} {
+		if _, err := Load(write(t, content)); err == nil || err.Error() != refused {
+			t.Errorf("%q: %v", content, err)
+		}
+	}
+	if _, err := Load(write(t, gitHub+"url = \"https://github.com\"\n"+token+entry+"repository = \"o.o/name\"\n")); err == nil {
+		t.Error("an owner with a dot")
 	}
 }
 
@@ -77,12 +95,14 @@ func TestForgeErrors(t *testing.T) {
 		head + at + token:                       "key forge.kind is missing",
 		head + kind + token:                     "key forge.url is missing",
 		head + kind + at:                        "key forge.token is missing",
-		head + "kind=\"marker\"\n" + at + token: `key forge.kind must be "forgejo"`,
+		head + "kind=\"marker\"\n" + at + token: `key forge.kind must be "forgejo" or "github"`,
 		head + kind + at + token + "marker = 1": "unknown key marker in forge",
 
 		"version=1\n" + entry + repo:                                                                           "key repository in entry 1 of repositories needs a [forge] table",
 		"version=1\n" + entry + "required_checks=[\"a\"]":                                                      "key required_checks in entry 1 of repositories needs a [forge] table",
 		head + kind + at + token + entry:                                                                       "key repository is missing in entry 1 of repositories",
+		head + kind + at + token + entry + "repository=\"marker\"":                                             "key repository in entry 1 of repositories is not owner/name",
+		head + kind + at + token + entry + "repository=7":                                                      "key repository in entry 1 of repositories is not owner/name",
 		head + kind + at + token + entry + repo + "[[repositories]]\nalias=\"two\"\n" + repo:                   "key repository in entry 2 of repositories repeats an earlier repository",
 		head + kind + at + token + entry + repo + "[[repositories]]\nalias=\"two\"\nrepository=\"Owner/NAME\"": "key repository in entry 2 of repositories repeats an earlier repository",
 	} {

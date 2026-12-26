@@ -32,9 +32,10 @@ not --backend=PATH.
 With --backend, mcp also offers workspace tools. Most of them change things.
 
 The same commands accept --config FILE instead of --backend. It selects the
-built-in backend. It is experimental: it reads pull requests and checks from a
-Forgejo server and writes nothing. FILE is the absolute path of a TOML file that other
-users cannot write. pr-guard starts "backend" itself.
+built-in backend. It is experimental: it reads pull requests and checks from
+Forgejo or GitHub, creates workspaces for Forgejo, and cannot publish yet. FILE is the
+absolute path of a TOML file that other users cannot write. pr-guard starts "backend"
+itself.
 
 Example:
   printf '%s\n' '{"pull_request":1}' | pr-guard read status

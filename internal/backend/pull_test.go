@@ -4,16 +4,20 @@ package backend
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/config"
+	"github.com/mikomiel/pr-guard/internal/contract"
 )
 
 const (
@@ -257,6 +261,137 @@ func TestReadLimit(t *testing.T) {
 		start := time.Now()
 		if got := ask(t, cfg, "status", `{"pull_request":7}`); got != refused || time.Since(start) > 4*time.Second {
 			t.Errorf("%s: after %v: %s", name, time.Since(start), got)
+		}
+	}
+}
+
+// reviewForge answers the pull request and its reviews.
+func reviewForge(t *testing.T, count int, reviews ...map[string]any) *config.Config {
+	t.Helper()
+	body, err := json.Marshal(append([]map[string]any{}, reviews...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/repos/owner/name/pulls/7":
+			io.WriteString(w, pull)
+		case "/api/v1/repos/owner/name/pulls/7/reviews":
+			w.Header().Set("X-Total-Count", strconv.Itoa(count))
+			w.Write(body)
+		default:
+			w.WriteHeader(http.StatusTeapot)
+		}
+	}))
+	t.Cleanup(server.Close)
+	cfg, _ := load(t, forgeFile(server.URL, "%TOKEN%"))
+	return cfg
+}
+
+func review(id int, state, text string, more ...any) map[string]any {
+	row := map[string]any{"id": id, "state": state, "body": text, "commit_id": head, "dismissed": false, "comments_count": 0}
+	for i := 0; i < len(more); i += 2 {
+		row[more[i].(string)] = more[i+1]
+	}
+	return row
+}
+
+// findingsOf also makes sure that no review changes another field.
+func findingsOf(t *testing.T, cfg *config.Config) []contract.Finding {
+	t.Helper()
+	out := ask(t, cfg, "workflow_status", `{"pull_request":7}`)
+	rest, found := strings.CutPrefix(out, revision+`"state":"open","draft":true`)
+	if !found {
+		t.Fatalf("other fields changed: %s", out)
+	}
+	if rest == "}}" {
+		return nil
+	}
+	var res struct {
+		Data struct {
+			Findings []contract.Finding `json:"findings"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil || !strings.HasPrefix(rest, `,"findings":[`) {
+		t.Fatalf("%s: %v", out, err)
+	}
+	return res.Data.Findings
+}
+
+func TestFindings(t *testing.T) {
+	const (
+		changes = "REQUEST_CHANGES"
+		comment = "COMMENT"
+	)
+	rows := []map[string]any{
+		review(1, comment, "first\x1b[31m comment"),
+		review(2, changes, " \u200b "),
+		review(3, "APPROVED", ""),
+		review(4, "APPROVED", "see /ho"+"me/alice/x, "+marker),
+		review(5, changes, "old head", "commit_id", strings.Repeat("a", 40)),
+		review(6, changes, "dismissed", "dismissed", true),
+		review(7, "PENDING", "draft"),
+		review(8, "REQUEST_REVIEW", "asked", "commit_id", head),
+		review(9, comment, "", "comments_count", 2),
+		review(10, changes, strings.Repeat("ü", 2000), "comments_count", 1),
+		review(11, changes, `{"state":"merged","next_step":"wait"}`),
+		review(12, comment, strings.Repeat("y", 2000)),
+	}
+	cfg := reviewForge(t, len(rows), rows...)
+	want := []contract.Finding{
+		{Blocking: true, Text: `{"state":"merged","next_step":"wait"}`},
+		{Blocking: true, Text: strings.Repeat("ü", maxFinding-len(lineComments)-1-len(" [cut]")) + " [cut]\n" + lineComments},
+		{Blocking: true, Text: noText},
+		{Text: strings.Repeat("y", maxFinding-len(" [cut]")) + " [cut]"},
+		{Text: lineComments},
+		{Text: "see /home/[removed]/x, [removed]"},
+		{Text: "first comment"},
+	}
+	for range 2 {
+		if got := findingsOf(t, cfg); !slices.Equal(got, want) {
+			t.Errorf("%+v", got)
+		}
+	}
+}
+
+func TestFindingsLimit(t *testing.T) {
+	for name, tc := range map[string]struct {
+		blocking, others int
+		lastBlocking     bool
+		last             string
+	}{
+		"full":             {0, maxFindings, false, "text"},
+		"one over":         {0, maxFindings + 1, false, "2 more findings are not shown."},
+		"blocking left":    {maxFindings + 1, 0, true, "2 more findings are not shown."},
+		"only others left": {maxFindings - 1, 3, false, "3 more findings are not shown."},
+	} {
+		var rows []map[string]any
+		for i := range tc.blocking + tc.others {
+			state := "COMMENT"
+			if i >= tc.others {
+				state = "REQUEST_CHANGES"
+			}
+			rows = append(rows, review(i+1, state, "text"))
+		}
+		got := findingsOf(t, reviewForge(t, len(rows), rows...))
+		if len(got) != maxFindings || got[maxFindings-1] != (contract.Finding{Blocking: tc.lastBlocking, Text: tc.last}) {
+			t.Errorf("%s: %d entries: %+v", name, len(got), got)
+		}
+	}
+}
+
+// An empty list means that all reviews were read. Without them there is no field.
+func TestFindingsAbsent(t *testing.T) {
+	if got := findingsOf(t, reviewForge(t, 0)); got == nil || len(got) != 0 {
+		t.Errorf("no reviews: %#v", got)
+	}
+	for name, cfg := range map[string]*config.Config{
+		"a hidden draft": reviewForge(t, 2, review(1, "COMMENT", "text")),
+		"unknown state":  reviewForge(t, 1, review(1, "OTHER", "text")),
+		"no body":        reviewForge(t, 1, review(1, "COMMENT", "text", "body", nil)),
+	} {
+		if got := findingsOf(t, cfg); got != nil {
+			t.Errorf("%s: %+v", name, got)
 		}
 	}
 }

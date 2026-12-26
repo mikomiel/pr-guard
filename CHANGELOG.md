@@ -1,5 +1,59 @@
 # Changelog
 
+## [0.7.0](https://github.com/mikomiel/pr-guard/compare/v0.6.0...v0.7.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* require Forgejo 17 and keep its rules in the driver ([#192](https://github.com/mikomiel/pr-guard/issues/192))
+
+### Features
+
+* change the labels of a pull request on Forgejo ([#186](https://github.com/mikomiel/pr-guard/issues/186)) ([8ef4188](https://github.com/mikomiel/pr-guard/commit/8ef4188da8576deecdb2f82ae6c679f1f2651d69))
+* create a workspace with the built-in backend ([#203](https://github.com/mikomiel/pr-guard/issues/203)) ([a2550d2](https://github.com/mikomiel/pr-guard/commit/a2550d239b1ad05b722581a8a0377d442120c1e7))
+* list and claim workspaces with the built-in backend ([#206](https://github.com/mikomiel/pr-guard/issues/206)) ([37511be](https://github.com/mikomiel/pr-guard/commit/37511be52bd08aa090f9d8b2621f69e6857ee185))
+* name the checks of a repository in the configuration ([#190](https://github.com/mikomiel/pr-guard/issues/190)) ([c227a31](https://github.com/mikomiel/pr-guard/commit/c227a317018236cdb435c49b550344a0b339be3f))
+* push a commit without force and confirm it by a read ([#191](https://github.com/mikomiel/pr-guard/issues/191)) ([87d7c44](https://github.com/mikomiel/pr-guard/commit/87d7c4424e61c68a22c2e62c66ef1cbdb06a1521)), refs [#133](https://github.com/mikomiel/pr-guard/issues/133)
+* read pull requests and checks from GitHub ([#202](https://github.com/mikomiel/pr-guard/issues/202)) ([e3b65dc](https://github.com/mikomiel/pr-guard/commit/e3b65dc371e223376f6714e5f0efca9435e0a517))
+* require Forgejo 17 and keep its rules in the driver ([#192](https://github.com/mikomiel/pr-guard/issues/192)) ([f778f90](https://github.com/mikomiel/pr-guard/commit/f778f90215bf924aadb3d8c0ee39fe6d4080e1e4))
+* show review findings from GitHub ([#204](https://github.com/mikomiel/pr-guard/issues/204)) ([01869f0](https://github.com/mikomiel/pr-guard/commit/01869f08712659d9beba8434c01c76130fd3fa42))
+* show the findings of reviews without secrets ([#197](https://github.com/mikomiel/pr-guard/issues/197)) ([e52b60c](https://github.com/mikomiel/pr-guard/commit/e52b60c9786e28ff3d25efc46d76ecaa39916b03)), refs [#115](https://github.com/mikomiel/pr-guard/issues/115)
+
+## [0.6.0](https://github.com/mikomiel/pr-guard/compare/v0.5.0...v0.6.0) (2026-12-26)
+
+
+### Features
+
+* **adapter:** expose contract limits in input schemas ([#170](https://github.com/mikomiel/pr-guard/issues/170)) ([2dfc2ef](https://github.com/mikomiel/pr-guard/commit/2dfc2ef09793d543f6c27bea72a061bbf3494347))
+* add an example backend that reads GitHub ([#105](https://github.com/mikomiel/pr-guard/issues/105)) ([8862cef](https://github.com/mikomiel/pr-guard/commit/8862cefe310c55c76762fec136251ca54c3cb7b0))
+* build a commit from exactly the named files ([#167](https://github.com/mikomiel/pr-guard/issues/167)) ([a894535](https://github.com/mikomiel/pr-guard/commit/a894535ad6adb01f978fca9c2a48ea3d07d9d792))
+* check a repository before Git runs in it ([#154](https://github.com/mikomiel/pr-guard/issues/154)) ([9bc0237](https://github.com/mikomiel/pr-guard/commit/9bc02376dbe5b7bf727b2ac7f218639bddbbeb23)), refs [#120](https://github.com/mikomiel/pr-guard/issues/120)
+* commit the named files and move HEAD only from the expected commit ([#179](https://github.com/mikomiel/pr-guard/issues/179)) ([61b2bbc](https://github.com/mikomiel/pr-guard/commit/61b2bbc11ef33994f62d0918726c96a23f0f451f))
+* compute the snapshot of a workspace ([#162](https://github.com/mikomiel/pr-guard/issues/162)) ([56fbf16](https://github.com/mikomiel/pr-guard/commit/56fbf16550a0476ed12fbee156b3f22f2536579b)), refs [#125](https://github.com/mikomiel/pr-guard/issues/125)
+* create a workspace from the target branch ([#187](https://github.com/mikomiel/pr-guard/issues/187)) ([9736e67](https://github.com/mikomiel/pr-guard/commit/9736e67b609ce44db2d63ae4f271f86394e6b5a7))
+* create and edit a pull request on Forgejo ([#184](https://github.com/mikomiel/pr-guard/issues/184)) ([5800ce3](https://github.com/mikomiel/pr-guard/commit/5800ce332334e9b6da9fee3b02b2e310bc3bce84))
+* decide the results of the checks of a commit ([#177](https://github.com/mikomiel/pr-guard/issues/177)) ([d5bb4c3](https://github.com/mikomiel/pr-guard/commit/d5bb4c36443583f348845fbbba47d625fe0f7dae))
+* export the exact objects of new commits for a check ([#165](https://github.com/mikomiel/pr-guard/issues/165)) ([143160d](https://github.com/mikomiel/pr-guard/commit/143160dd16440a46bccb82c766ca0d442cb314ad))
+* keep a private clone and fetch the target branch into it ([#182](https://github.com/mikomiel/pr-guard/issues/182)) ([8734c74](https://github.com/mikomiel/pr-guard/commit/8734c74b5e1ce5380b98f1e06d5b7d07a2f5bb08))
+* keep records and locks in a state directory ([#168](https://github.com/mikomiel/pr-guard/issues/168)) ([b797338](https://github.com/mikomiel/pr-guard/commit/b797338759dfbab5b05d12766b66d44a303a7455))
+* keep untracked and ignored files in every merge ([#163](https://github.com/mikomiel/pr-guard/issues/163)) ([01f945c](https://github.com/mikomiel/pr-guard/commit/01f945c7a1c184fc64d7872cc16b8d6cef078c6e)), refs [#129](https://github.com/mikomiel/pr-guard/issues/129)
+* prove that the work of a workspace has landed ([#161](https://github.com/mikomiel/pr-guard/issues/161)) ([5900f16](https://github.com/mikomiel/pr-guard/commit/5900f16765c68ecc0333529bda512102f25f7d7b)), refs [#127](https://github.com/mikomiel/pr-guard/issues/127)
+* read a token from a private file or a command ([#174](https://github.com/mikomiel/pr-guard/issues/174)) ([9b213ce](https://github.com/mikomiel/pr-guard/commit/9b213ce083e831cd88fd25dc73ebbbef1a293f16))
+* read pull requests and checks from Forgejo ([#181](https://github.com/mikomiel/pr-guard/issues/181)) ([3608fd8](https://github.com/mikomiel/pr-guard/commit/3608fd85375f87cc4461df5802b6a54e556364b3))
+* read pull requests and statuses from Forgejo ([#173](https://github.com/mikomiel/pr-guard/issues/173)) ([53f0cd7](https://github.com/mikomiel/pr-guard/commit/53f0cd7e45832eac83fa37ae06c9329ab161a3be))
+* read the configuration file and add config check ([#164](https://github.com/mikomiel/pr-guard/issues/164)) ([891b0d6](https://github.com/mikomiel/pr-guard/commit/891b0d6edef95dd147a99100ac731b18c93cb62e))
+* read the forge, its token and the required checks from the file ([#176](https://github.com/mikomiel/pr-guard/issues/176)) ([72b2bc7](https://github.com/mikomiel/pr-guard/commit/72b2bc7a684e28628addcfb90f1698a8c40967a6))
+* refuse a file with a conflict that is not resolved ([#172](https://github.com/mikomiel/pr-guard/issues/172)) ([5bd5976](https://github.com/mikomiel/pr-guard/commit/5bd5976aece3e4900b9f5fc917bb6f180e28b13d))
+* reserve the name of a record for one use ([#185](https://github.com/mikomiel/pr-guard/issues/185)) ([33edc9e](https://github.com/mikomiel/pr-guard/commit/33edc9e37fb757a57c268f991858e6ac64e631c1))
+* run a check command of the operator ([#169](https://github.com/mikomiel/pr-guard/issues/169)) ([09a9feb](https://github.com/mikomiel/pr-guard/commit/09a9feb0ec6c75490b0808a16cbb6976f3f54023))
+* start a built-in backend with --config ([#158](https://github.com/mikomiel/pr-guard/issues/158)) ([d79e0a5](https://github.com/mikomiel/pr-guard/commit/d79e0a541633d0f0004d8b08785e21f7fac8d2b3))
+* start and stop Git with a built environment ([#156](https://github.com/mikomiel/pr-guard/issues/156)) ([8000de1](https://github.com/mikomiel/pr-guard/commit/8000de1da7a2fb623fd2903602ff6cfd50dcf240))
+
+
+### Bug Fixes
+
+* answer instead of ending when a tool call panics ([#150](https://github.com/mikomiel/pr-guard/issues/150)) ([e0a9282](https://github.com/mikomiel/pr-guard/commit/e0a9282afb7f57ef2d41bae47b89a8c7b061d7be)), refs [#147](https://github.com/mikomiel/pr-guard/issues/147)
+
 ## [0.5.0](https://github.com/mikomiel/pr-guard/compare/v0.4.0...v0.5.0) (2026-12-25)
 
 

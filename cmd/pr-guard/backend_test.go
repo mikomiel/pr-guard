@@ -22,12 +22,20 @@ import (
 // Two visible repositories: a read of one pull request would have to name one.
 const emptyLanes = `{"version":1,"outcome":"ok","data":{"synthetic":false,"repositories":["alpha","beta"],"lanes":[]}}`
 
+// ignoreTERM in a body of script also runs before the pid file is written.
+const ignoreTERM = "trap '' TERM; "
+
 // script writes a backend program that keeps its process ID in the file "pid".
 func script(t *testing.T, body string) (path, pid string) {
 	t.Helper()
 	dir := t.TempDir()
 	path, pid = filepath.Join(dir, "synthetic-marker"), filepath.Join(dir, "pid")
-	text := "#!/bin/sh\necho $$ > '" + dir + "/new'; mv '" + dir + "/new' '" + pid + "'\n" + body
+	text := "#!/bin/sh\n"
+	// The pid file says that the program is ready for a signal.
+	if strings.Contains(body, ignoreTERM) {
+		text += ignoreTERM + "\n"
+	}
+	text += "echo $$ > '" + dir + "/new'; mv '" + dir + "/new' '" + pid + "'\n" + body
 	if err := os.WriteFile(path, []byte(text), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +222,7 @@ func TestStopWithProgram(t *testing.T) {
 // The first signal waits for a program that ignores it. The second does not.
 func TestSecondSignal(t *testing.T) {
 	for _, command := range []string{"mcp", "read"} {
-		cmd, _, _, program := startAdapter(t, "", command, "trap '' TERM; while :; do sleep 0.05; done")
+		cmd, _, _, program := startAdapter(t, "", command, ignoreTERM+"while :; do sleep 0.05; done")
 		start := time.Now()
 		waitAdapter(t, cmd, func() { cmd.Process.Signal(syscall.SIGTERM) })
 		status := cmd.ProcessState.Sys().(syscall.WaitStatus)
@@ -227,7 +235,7 @@ func TestSecondSignal(t *testing.T) {
 // The adapter waits for a program that ignores the signal, but not for a client
 // that reads nothing.
 func TestStopWithoutReader(t *testing.T) {
-	cmd, in, _, program := startAdapter(t, "", "mcp", "trap '' TERM; while :; do sleep 0.05; done")
+	cmd, in, _, program := startAdapter(t, "", "mcp", ignoreTERM+"while :; do sleep 0.05; done")
 	for id := range 100 { // Their replies fill the pipe.
 		fmt.Fprintf(in, `{"jsonrpc":"2.0","id":%d,"method":"tools/list"}`+"\n", id+10)
 	}
@@ -304,7 +312,7 @@ func TestStopDuringWrite(t *testing.T) {
 
 // A program that hangs in the release delays the exit only for a limited time.
 func TestHangingRelease(t *testing.T) {
-	path, pid := script(t, `trap '' TERM; cat > "${0%/*}/request"; while :; do sleep 0.05; done`)
+	path, pid := script(t, ignoreTERM+`cat > "${0%/*}/request"; while :; do sleep 0.05; done`)
 	cmd := exec.Command(os.Args[0], "mcp", "--backend", path) // Its stdin is empty.
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

@@ -1,0 +1,19 @@
+{
+  "number": 192,
+  "state": "open",
+  "locked": false,
+  "draft": false,
+  "merged": false,
+  "mergeable_state": "behind",
+  "head": {
+    "ref": "topic",
+    "sha": "0123456789abcdef0123456789abcdef01234567",
+    "repo": null
+  },
+  "base": {
+    "ref": "main",
+    "repo": {
+      "full_name": "owner/name"
+    }
+  }
+}

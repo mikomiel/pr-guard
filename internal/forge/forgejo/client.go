@@ -28,10 +28,17 @@ const (
 	maxReads     = 3
 )
 
-var (
-	commitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	token    = regexp.MustCompile(`^[!-~]+$`)
-)
+var token = regexp.MustCompile(`^[!-~]+$`)
+
+// reviewStates has every review state of Forgejo. An empty value is a review
+// that is not submitted.
+var reviewStates = map[string]string{
+	"APPROVED":        forge.ReviewApproved,
+	"COMMENT":         forge.ReviewComment,
+	"REQUEST_CHANGES": forge.ReviewChangesRequested,
+	"PENDING":         "",
+	"REQUEST_REVIEW":  "",
+}
 
 // Client is a forge.Reader for one server.
 type Client struct {
@@ -85,7 +92,7 @@ func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pul
 	}
 	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
 	if reply.Number == nil || *reply.Number != number || reply.State == nil || reply.Merged == nil || reply.Draft == nil ||
-		!commitID.MatchString(reply.Head.SHA) || reply.Base.Ref == "" {
+		!contract.IsCommit(reply.Head.SHA) || reply.Base.Ref == "" {
 		return forge.Pull{}, invalid
 	}
 	state := *reply.State
@@ -102,20 +109,21 @@ func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pul
 func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Status, error) {
 	const what = "statuses"
 	parts, err := split(repo)
-	if err != nil || !commitID.MatchString(commit) {
+	if err != nil || !contract.IsCommit(commit) {
 		return nil, errors.New("read statuses: bad repository name or commit ID")
 	}
 	path := c.base.JoinPath("api/v1/repos", parts[0], parts[1], "statuses", commit)
-	return readAll(what, func(s forge.Status) int64 { return s.ID }, func(page int) ([]forge.Status, string, error) {
+	return readAll(what, ascending, func(page int) ([]forge.Status, string, error) {
 		// Without page, Forgejo ignores limit. highestindex is ascending id.
 		path.RawQuery = fmt.Sprintf("sort=highestindex&page=%d&limit=%d", page, pageSize)
 		var reply *[]struct {
-			ID          int64          `json:"id"`
-			Context     *string        `json:"context"`
-			Status      *string        `json:"status"`
-			Description *string        `json:"description"`
-			TargetURL   *string        `json:"target_url"`
-			Creator     jsontext.Value `json:"creator"` // null for Actions
+			ID          int64   `json:"id"`
+			Context     *string `json:"context"`
+			Status      *string `json:"status"`
+			Description *string `json:"description"`
+			// Not used, but a row without them is not a whole answer.
+			TargetURL *string        `json:"target_url"`
+			Creator   jsontext.Value `json:"creator"` // null for Actions
 		}
 		header, err := c.get(ctx, what, path, &reply)
 		if err != nil {
@@ -131,21 +139,75 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 				row.Description == nil || row.TargetURL == nil || row.Creator == nil {
 				return nil, "", invalid
 			}
-			rows = append(rows, forge.Status{ID: row.ID, Name: *row.Context, State: *row.Status,
-				Description: *row.Description, URL: *row.TargetURL, FromUser: row.Creator.Kind() != 'n'})
+			rows = append(rows, forge.Status{ID: row.ID, Name: *row.Context, Conclusion: conclude(*row.Status, *row.Description)})
 		}
 		return rows, header.Get("X-Total-Count"), nil
 	})
 }
 
-// readAll reads the pages of a list that is in ascending id order. The server
-// can give smaller pages than asked, so only the total count marks the end. A
-// list that moved during the read is read again from the start.
-func readAll[T any](what string, id func(T) int64, page func(int) (rows []T, count string, err error)) ([]T, error) {
+// Reviews reads the reviews of a pull request with one request. A read in pages
+// can lose a row without a change of the count: a review request goes away when
+// its user answers. Without page, Forgejo sends every row. It counts the drafts
+// of other users but does not send them, so such a draft makes this fail. The
+// rows that are not submitted go only after the list proved to be whole.
+func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forge.Review, error) {
+	const what = "reviews"
+	parts, err := split(repo)
+	if err != nil || number <= 0 {
+		return nil, errors.New("read reviews: bad repository name or number")
+	}
+	path := c.base.JoinPath("api/v1/repos", parts[0], parts[1], "pulls", strconv.FormatInt(number, 10), "reviews")
+	var reply *[]struct {
+		ID        int64   `json:"id"`
+		State     string  `json:"state"`
+		Commit    *string `json:"commit_id"`
+		Dismissed *bool   `json:"dismissed"`
+		Body      *string `json:"body"`
+		Comments  *int64  `json:"comments_count"`
+	}
+	header, err := c.get(ctx, what, path, &reply)
+	if err != nil {
+		return nil, err
+	}
+	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
+	if reply == nil || header.Get("X-Total-Count") != strconv.Itoa(len(*reply)) {
+		return nil, invalid
+	}
+	var rows []forge.Review
+	for _, row := range *reply {
+		state, known := reviewStates[row.State]
+		if row.ID <= 0 || !known || row.Commit == nil || row.Dismissed == nil || row.Body == nil ||
+			row.Comments == nil || *row.Comments < 0 {
+			return nil, invalid
+		}
+		if state == "" {
+			continue
+		}
+		rows = append(rows, forge.Review{ID: row.ID, State: state, Commit: *row.Commit,
+			Dismissed: *row.Dismissed, Body: *row.Body, LineComments: *row.Comments})
+	}
+	return rows, nil
+}
+
+func ascending() func(forge.Status) bool {
+	var last int64
+	return func(s forge.Status) bool {
+		ok := s.ID > last
+		last = s.ID
+		return ok
+	}
+}
+
+// readAll reads the pages of a list. The server can give smaller pages than
+// asked, so only the total count marks the end. A list that moved during the
+// read is read again from the start: order makes the check of one read, which
+// rejects a row that cannot come next.
+func readAll[T any](what string, order func() func(T) bool, page func(int) (rows []T, count string, err error)) ([]T, error) {
 next:
 	for range maxReads {
-		var all []T
-		var total, last int64
+		all := []T{} // Never nil without an error.
+		var total int64
+		fits := order()
 		for n := 1; ; n++ {
 			rows, header, err := page(n)
 			if err != nil {
@@ -160,10 +222,9 @@ next:
 			}
 			total = int64(count)
 			for _, row := range rows {
-				if id(row) <= last {
+				if !fits(row) {
 					continue next
 				}
-				last = id(row)
 				all = append(all, row)
 			}
 			switch {
@@ -178,8 +239,8 @@ next:
 }
 
 func split(repo string) ([]string, error) {
-	if !forge.IsRepository(repo) {
-		return nil, errors.New("not owner/name")
+	if err := forge.CheckRepository(forge.Forgejo, repo); err != nil {
+		return nil, err
 	}
 	return strings.Split(repo, "/"), nil
 }

@@ -18,8 +18,9 @@ const (
 	maxChecks      = 50
 )
 
-// Forge is the table [forge]. Its kind is "forgejo", the only one so far.
+// Forge is the table [forge].
 type Forge struct {
+	Kind  string // a kind that package forge knows
 	URL   string
 	Token secret.Source // where the token is, never the token
 	// WriteToken is nil if the file does not set it. Then nothing may write.
@@ -39,18 +40,19 @@ func parseForge(value any) (*Forge, error) {
 			return nil, errors.New("key forge." + key + " is missing")
 		}
 	}
-	if table["kind"] != "forgejo" {
-		return nil, errors.New(`key forge.kind must be "forgejo"`)
+	kind, _ := table["kind"].(string)
+	if err := forge.CheckKind(kind); err != nil {
+		return nil, errors.New("key forge.kind " + err.Error())
 	}
-	address, ok := table["url"].(string)
-	if _, err := forge.ParseAddress(address); !ok || err != nil {
-		return nil, errors.New("key forge.url must be an https URL without user, query or fragment; http is only for this computer")
+	address, _ := table["url"].(string) // "" is not an address.
+	if err := forge.CheckAddress(kind, address); err != nil {
+		return nil, errors.New("key forge.url " + err.Error())
 	}
 	token, err := parseToken(table["token"], "forge.token")
 	if err != nil {
 		return nil, err
 	}
-	parsed := &Forge{URL: address, Token: token}
+	parsed := &Forge{Kind: kind, URL: address, Token: token}
 	if value, found := table["write_token"]; found {
 		write, err := parseToken(value, "forge.write_token")
 		if err != nil {
@@ -95,8 +97,7 @@ func parseToken(value any, name string) (secret.Source, error) {
 		return secret.Source{File: path}, nil
 	}
 	args, ok := texts(command)
-	if !ok || len(args) == 0 || !filepath.IsAbs(args[0]) ||
-		slices.ContainsFunc(args, func(s string) bool { return strings.ContainsRune(s, 0) }) {
+	if !ok || !isCommand(args) {
 		return none, errors.New("key " + name + ".command must be a list of arguments that starts with the absolute path of a program")
 	}
 	source := secret.Source{Command: args, Limit: defaultSeconds * time.Second}

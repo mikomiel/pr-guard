@@ -1,7 +1,7 @@
 # What a built-in Forgejo backend protects
 
-Status: experimental. The backend reads pull requests and checks with a read token.
-Workspaces and writes are planned in
+Status: experimental. The backend reads pull requests and checks with a read token
+and creates workspaces. Publication is planned in
 [#106](https://github.com/mikomiel/pr-guard/issues/106). No release includes this
 backend yet. This page states its limits
 ([#107](https://github.com/mikomiel/pr-guard/issues/107)), so that you can decide
@@ -9,8 +9,8 @@ before you give it a token. The issues of the epic have the details.
 
 With `pr-guard mcp --config FILE`, pr-guard starts its own executable
 for each request. There is no daemon and no network listener. One TOML file holds
-the setup. It is planned that pr-guard keeps its own clone of each repository, and that
-each workspace is a Git worktree of that clone. [`--backend`](../cli.md#backend) stays for your own
+the setup. pr-guard keeps its own clone of each repository, and each workspace is a
+Git worktree of that clone. [`--backend`](../cli.md#backend) stays for your own
 program.
 
 ## Accounts and files
@@ -34,7 +34,7 @@ The same applies to the directories that contain them. Who can write a directory
 can replace a file in it.
 
 pr-guard refuses a configuration file that other users can write and a token file
-that other users can read or write. It is planned to refuse state that others can
+that other users can read or write. It also refuses state that others can
 write or that is a link. These checks are about *other* accounts. They cannot stop a program
 that runs as the same account.
 
@@ -77,9 +77,8 @@ checks may refuse shared directories. There is no tested setup for separation.
 
 The configuration file never holds a token. It refers to one, with exactly one of a
 `file` or a `command`. A command is a list of arguments, run without a shell, with a
-limited environment. The read token does not appear in process arguments,
-URLs, results or errors. For the clone, the logs and the write token, this is
-planned.
+limited environment. The tokens do not appear in process arguments, URLs, the files
+of the clone, results or errors. For logs, this is planned.
 
 The read and write tokens are separate, each with its own reference.
 

@@ -11,17 +11,20 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/forge"
+	"github.com/mikomiel/pr-guard/internal/forge/forgetest"
 )
 
 const (
-	marker = "synthetic-marker"
-	sha    = "0123456789abcdef0123456789abcdef01234567"
+	marker = forgetest.ReadToken
+	sha    = forgetest.Commit
 )
 
 func serve(t *testing.T, handler http.HandlerFunc) *Client {
@@ -41,7 +44,8 @@ func check(t *testing.T, err, want error) {
 	if !errors.Is(err, want) {
 		t.Errorf("error %v, want %v", err, want)
 	}
-	if err != nil && (strings.Contains(err.Error(), marker) || strings.Contains(err.Error(), "127.0.0.1")) {
+	if err != nil && slices.ContainsFunc([]string{marker, writeMarker, forgetest.Text, "127.0.0.1"},
+		func(secret string) bool { return strings.Contains(err.Error(), secret) }) {
 		t.Errorf("error shows too much: %v", err)
 	}
 }
@@ -112,12 +116,17 @@ func TestPull(t *testing.T) {
 			t.Errorf("%s: %+v, %v", body, got, err)
 		}
 	}
+	sha256 := strings.Repeat("a", 64)
+	body = strings.Replace(good, sha, sha256, 1)
+	if got, err := c.Pull(t.Context(), "o/r.x", 7); err != nil || got.Head != sha256 {
+		t.Errorf("SHA-256: %+v, %v", got, err)
+	}
 	for _, repo := range []string{"o", "o/r/x", "o/..", "./r", "o/r?x", "o/%2e", "/r"} {
 		if _, err := c.Pull(t.Context(), repo, 7); err == nil || errors.Is(err, forge.ErrInvalid) {
 			t.Errorf("%s: %v", repo, err)
 		}
 	}
-	for _, commit := range []string{"main", sha[:39], strings.ToUpper(sha)} {
+	for _, commit := range []string{"main", sha[:39], sha + "a", strings.ToUpper(sha)} {
 		if _, err := c.Statuses(t.Context(), "o/r", commit); err == nil || errors.Is(err, forge.ErrInvalid) {
 			t.Errorf("%s: %v", commit, err)
 		}
@@ -132,8 +141,7 @@ func TestErrorClasses(t *testing.T) {
 		io.WriteString(w, marker)
 	})
 	for status, want := range map[int]error{
-		404: forge.ErrNotFound, 401: forge.ErrNotPermitted, 403: forge.ErrNotPermitted,
-		429: forge.ErrUnavailable, 500: forge.ErrUnavailable, 503: forge.ErrUnavailable, 302: forge.ErrUnavailable,
+		401: forge.ErrNotPermitted, 429: forge.ErrUnavailable, 503: forge.ErrUnavailable, 302: forge.ErrUnavailable,
 		201: forge.ErrInvalid, 400: forge.ErrInvalid, 200: forge.ErrInvalid,
 	} {
 		code = status
@@ -142,15 +150,6 @@ func TestErrorClasses(t *testing.T) {
 		_, err = c.Statuses(t.Context(), "o/r", sha)
 		check(t, err, want)
 	}
-}
-
-func TestRedirect(t *testing.T) {
-	second := serve(t, func(http.ResponseWriter, *http.Request) { t.Error("the second server got a request") })
-	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, second.base.String(), http.StatusTemporaryRedirect)
-	})
-	_, err := c.Pull(t.Context(), "o/r", 1)
-	check(t, err, forge.ErrUnavailable)
 }
 
 func TestLimits(t *testing.T) {
@@ -164,14 +163,6 @@ func TestLimits(t *testing.T) {
 	release := make(chan struct{})
 	c = serve(t, func(http.ResponseWriter, *http.Request) { <-release })
 	t.Cleanup(func() { close(release) }) // Runs before the server closes.
-	ctx, cancel := context.WithCancel(t.Context())
-	time.AfterFunc(20*time.Millisecond, cancel)
-	_, err = c.Pull(ctx, "o/r", 1)
-	check(t, err, context.Canceled)
-	ctx, cancel = context.WithTimeout(t.Context(), 20*time.Millisecond)
-	defer cancel()
-	_, err = c.Pull(ctx, "o/r", 1)
-	check(t, err, context.DeadlineExceeded)
 	c.http.Timeout = 20 * time.Millisecond
 	_, err = c.Pull(t.Context(), "o/r", 1)
 	check(t, err, forge.ErrUnavailable)
@@ -192,17 +183,14 @@ func TestPaging(t *testing.T) {
 		want  error
 	}{
 		"small pages":   {[]page{first, last}, 3, 2, nil},
-		"empty list":    {[]page{{"0", "[]"}}, 0, 1, nil},
 		"then settles":  {[]page{first, moved, first, last}, 3, 4, nil},
 		"keeps moving":  {[]page{first, moved, first, moved, first, moved}, 0, 6, forge.ErrUnavailable},
-		"early empty":   {[]page{{"3", "[]"}}, 0, 3, forge.ErrUnavailable},
 		"count changes": {[]page{first, {"4", rows(3)}, first, last}, 3, 4, nil},
 		"descending":    {[]page{{"2", rows(2, 1)}}, 0, 3, forge.ErrUnavailable},
 		"too many rows": {[]page{{"1", rows(1, 2)}}, 0, 3, forge.ErrUnavailable},
 		"no count":      {[]page{{"", "[]"}}, 0, 1, forge.ErrInvalid},
 		"bad count":     {[]page{{"-1", "[]"}}, 0, 1, forge.ErrInvalid},
 		"over bound":    {[]page{{strconv.Itoa(maxRows + 1), "[]"}}, 0, 1, forge.ErrInvalid},
-		"null list":     {[]page{{"0", "null"}}, 0, 1, forge.ErrInvalid},
 	} {
 		t.Run(name, func(t *testing.T) {
 			calls, next := 0, 1
@@ -247,48 +235,154 @@ func TestRow(t *testing.T) {
 
 // Every captured list of statuses must decode.
 func TestCaptured(t *testing.T) {
-	for _, file := range []string{"v15-cases.json", "v17-cases.json"} {
-		raw, err := os.ReadFile("testdata/" + file)
+	const file = "v17-cases.json"
+	raw, err := os.ReadFile("testdata/" + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replies []struct {
+		Request string         `json:"request"`
+		Body    jsontext.Value `json:"body"`
+	}
+	if err := json.Unmarshal(raw, &replies); err != nil {
+		t.Fatal(err)
+	}
+	var skip, posted bool
+	for _, reply := range replies {
+		if !strings.Contains(reply.Request, "/statuses/") {
+			continue
+		}
+		var sent []map[string]any
+		if err := json.Unmarshal(reply.Body, &sent); err != nil {
+			t.Fatal(err)
+		}
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Total-Count", strconv.Itoa(len(sent)))
+			w.Write(reply.Body)
+		})
+		got, err := c.Statuses(t.Context(), "o/r", sha)
+		if err != nil || len(got) != len(sent) {
+			t.Fatalf("%s: %s: %d rows, %v", file, reply.Request, len(got), err)
+		}
+		for i, s := range got {
+			want := forge.Status{ID: int64(sent[i]["id"].(float64)), Name: sent[i]["context"].(string),
+				Conclusion: conclude(sent[i]["status"].(string), sent[i]["description"].(string))}
+			if !reflect.DeepEqual(s, want) {
+				t.Errorf("%s: %+v, want %+v", file, s, want)
+			}
+			skip = skip || s.Conclusion == contract.ConclusionSkipped && sent[i]["creator"] == nil
+			posted = posted || sent[i]["creator"] != nil
+		}
+	}
+	if !skip || !posted {
+		t.Errorf("%s: a skipped job or an entry of a program is missing", file)
+	}
+}
+
+const reviewRow = `{"id":1,"state":"COMMENT","commit_id":"","dismissed":false,"body":"","comments_count":0}`
+
+func TestReviews(t *testing.T) {
+	var body, count string
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		// With a page, a row can move to a page that was read before.
+		if r.URL.Path != "/sub/api/v1/repos/o/r/pulls/7/reviews" || r.URL.RawQuery != "" {
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		w.Header().Set("X-Total-Count", count)
+		io.WriteString(w, body)
+	})
+	// More rows than a page has.
+	var rows []string
+	var want []forge.Review
+	for id := 1; id <= 60; id++ {
+		rows = append(rows, strings.Replace(reviewRow, `"id":1`, `"id":`+strconv.Itoa(id), 1))
+		want = append(want, forge.Review{ID: int64(id), State: forge.ReviewComment})
+	}
+	// Every state, and two reviews that are not submitted. They count for the
+	// whole list and then stay in the driver.
+	for i, state := range []string{"APPROVED", "PENDING", "REQUEST_CHANGES", "REQUEST_REVIEW"} {
+		row := strings.Replace(reviewRow, `"id":1`, `"id":`+strconv.Itoa(61+i), 1)
+		rows = append(rows, strings.Replace(row, "COMMENT", state, 1))
+	}
+	want = append(want, forge.Review{ID: 61, State: forge.ReviewApproved},
+		forge.Review{ID: 63, State: forge.ReviewChangesRequested})
+	body, count = "["+strings.Join(rows, ",")+"]", "64"
+	got, err := c.Reviews(t.Context(), "o/r", 7)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v, %v", got, err)
+	}
+	for name, test := range map[string]struct{ body, count string }{
+		"a missing row":  {"[" + reviewRow + "]", "2"},
+		"a row too many": {"[" + reviewRow + "]", "0"},
+		"null":           {"null", "0"},
+		"no count":       {"[]", ""},
+	} {
+		body, count = test.body, test.count
+		got, err := c.Reviews(t.Context(), "o/r", 7)
+		check(t, err, forge.ErrInvalid)
+		if got != nil {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+	for _, change := range [][2]string{
+		{`"id":1,`, ``}, {`"state":"COMMENT",`, ``}, {`"COMMENT"`, `"OTHER"`}, {`"commit_id":"",`, ``},
+		{`"dismissed":false,`, ``}, {`"body":"",`, ``}, {`,"comments_count":0`, ``}, {`:0}`, `:-1}`},
+	} {
+		body, count = "["+strings.Replace(reviewRow, change[0], change[1], 1)+"]", "1"
+		_, err := c.Reviews(t.Context(), "o/r", 7)
+		check(t, err, forge.ErrInvalid)
+	}
+	if _, err := c.Reviews(t.Context(), "o/r", 0); err == nil {
+		t.Error("number 0 accepted")
+	}
+}
+
+// Every captured list of reviews must decode. The capture left out the members
+// body and comments_count, so this test adds them.
+func TestCapturedReviews(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v15-reviews.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replies []struct {
+		Request string         `json:"request"`
+		Body    jsontext.Value `json:"body"`
+	}
+	if err := json.Unmarshal(raw, &replies); err != nil {
+		t.Fatal(err)
+	}
+	lists := 0
+	for _, reply := range replies {
+		if !strings.Contains(reply.Request, "/reviews") {
+			continue
+		}
+		var sent []map[string]any
+		if err := json.Unmarshal(reply.Body, &sent); err != nil {
+			t.Fatal(err)
+		}
+		submitted := 0
+		for _, row := range sent {
+			row["body"], row["comments_count"] = "", 0
+			if row["state"] != "REQUEST_REVIEW" && row["state"] != "PENDING" {
+				submitted++
+			}
+		}
+		body, err := json.Marshal(sent)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var replies []struct {
-			Request string         `json:"request"`
-			Body    jsontext.Value `json:"body"`
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Total-Count", strconv.Itoa(len(sent)))
+			w.Write(body)
+		})
+		got, err := c.Reviews(t.Context(), "o/r", 11)
+		if err != nil || len(got) != submitted {
+			t.Fatalf("%s: %d rows, %v", reply.Request, len(got), err)
 		}
-		if err := json.Unmarshal(raw, &replies); err != nil {
-			t.Fatal(err)
-		}
-		var skipped, posted bool
-		for _, reply := range replies {
-			if !strings.Contains(reply.Request, "/statuses/") {
-				continue
-			}
-			var sent []map[string]any
-			if err := json.Unmarshal(reply.Body, &sent); err != nil {
-				t.Fatal(err)
-			}
-			c := serve(t, func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("X-Total-Count", strconv.Itoa(len(sent)))
-				w.Write(reply.Body)
-			})
-			got, err := c.Statuses(t.Context(), "o/r", sha)
-			if err != nil || len(got) != len(sent) {
-				t.Fatalf("%s: %s: %d rows, %v", file, reply.Request, len(got), err)
-			}
-			for i, s := range got {
-				want := forge.Status{ID: int64(sent[i]["id"].(float64)), Name: sent[i]["context"].(string),
-					State: sent[i]["status"].(string), Description: sent[i]["description"].(string),
-					URL: sent[i]["target_url"].(string), FromUser: sent[i]["creator"] != nil}
-				if !reflect.DeepEqual(s, want) {
-					t.Errorf("%s: %+v, want %+v", file, s, want)
-				}
-				skipped = skipped || s.Description == "Has been skipped" && !s.FromUser
-				posted = posted || s.FromUser
-			}
-		}
-		if !skipped || !posted {
-			t.Errorf("%s: a skipped job or an entry of a program is missing", file)
-		}
+		lists++
+	}
+	if lists == 0 {
+		t.Error("no list")
 	}
 }

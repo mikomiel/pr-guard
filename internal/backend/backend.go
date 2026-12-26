@@ -1,6 +1,6 @@
 // Package backend is the built-in backend that --config selects. The adapter
 // starts it as a backend program, once for each request. It answers reads from a
-// Forgejo server and has no workspace operations yet.
+// forge, and it creates, lists and claims workspaces.
 package backend
 
 import (
@@ -17,12 +17,15 @@ import (
 
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/forge"
+	"github.com/mikomiel/pr-guard/internal/workspace"
 )
 
 const maxRequest = 1 << 20 // The limit of the adapter.
 
 type request struct {
 	Version   int                `json:"version"`
+	Session   string             `json:"session"` // The label of the connection.
 	Operation contract.Operation `json:"operation"`
 	Arguments jsontext.Value     `json:"arguments"`
 }
@@ -40,13 +43,17 @@ var (
 		contract.CIStatus:            pullRead(ciStatus),
 	}
 	// The MCP server offers a workspace tool only for an operation in this map.
-	workspace = map[contract.Operation]handler{}
+	workspaces = map[contract.Operation]handler{
+		contract.OpPrepare: prepare,
+		contract.OpClaim:   claim,
+		contract.OpRelease: release,
+	}
 )
 
 var errRequest = errors.New("cannot read the request")
 
 // Workspace returns the implemented workspace operations.
-func Workspace() []contract.Operation { return slices.Sorted(maps.Keys(workspace)) }
+func Workspace() []contract.Operation { return slices.Sorted(maps.Keys(workspaces)) }
 
 // CheckConfig accepts the absolute path of a regular file. Each backend process
 // reads the file with config.Load.
@@ -72,12 +79,12 @@ func Serve(cfg *config.Config, in io.Reader, out io.Writer, watch func() (contex
 	ctx, stop := watch()
 	defer stop()
 	res := unavailable
-	answer := reads[req.Operation]
-	if answer == nil {
-		answer = workspace[req.Operation]
+	handle := reads[req.Operation]
+	if handle == nil && (cfg == nil || cfg.Forge == nil || forge.CanWrite(cfg.Forge.Kind)) {
+		handle = workspaces[req.Operation]
 	}
-	if cfg != nil && req.Version == contract.Version && answer != nil {
-		if res, err = answer(ctx, cfg, req); err != nil {
+	if cfg != nil && req.Version == contract.Version && handle != nil {
+		if res, err = handle(ctx, cfg, req); err != nil {
 			return err
 		}
 	}
@@ -88,7 +95,8 @@ func Serve(cfg *config.Config, in io.Reader, out io.Writer, watch func() (contex
 	return nil
 }
 
-// lanes covers every configured repository, or only the named one.
+// lanes covers every configured repository, or only the named one. Without
+// state_dir there is no workspace.
 func lanes(_ context.Context, cfg *config.Config, req request) (contract.Response, error) {
 	var args struct {
 		Repository string `json:"repository"`
@@ -96,15 +104,32 @@ func lanes(_ context.Context, cfg *config.Config, req request) (contract.Respons
 	if jsonv2.Unmarshal(req.Arguments, &args) != nil {
 		return contract.Response{}, errRequest
 	}
-	names := []string{}
+	list := contract.LaneList{Repositories: []string{}, Lanes: []contract.Lane{}}
 	for _, repository := range cfg.Repositories {
-		names = append(names, repository.Alias)
+		list.Repositories = append(list.Repositories, repository.Alias)
+	}
+	if cfg.StateDir != "" {
+		if cfg.Principal == "" { // An empty list would hide its workspaces.
+			return refuse("lanes needs principal"), nil
+		}
+		all, err := workspace.Lanes(cfg.StateDir, cfg.WorkspaceDir, cfg.Principal, req.Session)
+		if err != nil {
+			return refuse(err.Error()), nil
+		}
+		for _, lane := range all {
+			// A workspace outlives its entry in the file, and stays listed.
+			if !slices.Contains(list.Repositories, lane.Repository) {
+				list.Repositories = append(list.Repositories, lane.Repository)
+			}
+			list.Lanes = append(list.Lanes, lane)
+		}
 	}
 	if args.Repository != "" {
-		if !slices.Contains(names, args.Repository) {
+		if !slices.Contains(list.Repositories, args.Repository) {
 			return unknownRepository, nil
 		}
-		names = []string{args.Repository}
+		list.Repositories = []string{args.Repository}
+		list.Lanes = slices.DeleteFunc(list.Lanes, func(l contract.Lane) bool { return l.Repository != args.Repository })
 	}
-	return contract.Response{Outcome: contract.OK, Data: contract.LaneList{Repositories: names, Lanes: []contract.Lane{}}}, nil
+	return contract.Response{Outcome: contract.OK, Data: list}, nil
 }
