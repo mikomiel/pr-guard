@@ -106,7 +106,7 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 		return nil, errors.New("read statuses: bad repository name or commit ID")
 	}
 	path := c.base.JoinPath("api/v1/repos", parts[0], parts[1], "statuses", commit)
-	return readAll(what, func(s forge.Status) int64 { return s.ID }, func(page int) ([]forge.Status, string, error) {
+	return readAll(what, ascending, func(page int) ([]forge.Status, string, error) {
 		// Without page, Forgejo ignores limit. highestindex is ascending id.
 		path.RawQuery = fmt.Sprintf("sort=highestindex&page=%d&limit=%d", page, pageSize)
 		var reply *[]struct {
@@ -138,14 +138,25 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 	})
 }
 
-// readAll reads the pages of a list that is in ascending id order. The server
-// can give smaller pages than asked, so only the total count marks the end. A
-// list that moved during the read is read again from the start.
-func readAll[T any](what string, id func(T) int64, page func(int) (rows []T, count string, err error)) ([]T, error) {
+func ascending() func(forge.Status) bool {
+	var last int64
+	return func(s forge.Status) bool {
+		ok := s.ID > last
+		last = s.ID
+		return ok
+	}
+}
+
+// readAll reads the pages of a list. The server can give smaller pages than
+// asked, so only the total count marks the end. A list that moved during the
+// read is read again from the start: order makes the check of one read, which
+// rejects a row that cannot come next.
+func readAll[T any](what string, order func() func(T) bool, page func(int) (rows []T, count string, err error)) ([]T, error) {
 next:
 	for range maxReads {
 		var all []T
-		var total, last int64
+		var total int64
+		fits := order()
 		for n := 1; ; n++ {
 			rows, header, err := page(n)
 			if err != nil {
@@ -160,10 +171,9 @@ next:
 			}
 			total = int64(count)
 			for _, row := range rows {
-				if id(row) <= last {
+				if !fits(row) {
 					continue next
 				}
-				last = id(row)
 				all = append(all, row)
 			}
 			switch {
