@@ -50,6 +50,15 @@ type State struct {
 	Head     string
 	Snapshot string
 	Changes  []contract.Change
+	// Files has the content on disk of each changed path, both names of a rename.
+	Files map[string]File
+}
+
+// File is the content of a path as the snapshot saw it. Mode is empty if there
+// is no file. Sum is the SHA-256 of the content, or of the target of a link.
+type File struct {
+	Mode string
+	Sum  [sha256.Size]byte
 }
 
 // Take reports how a workspace differs from its current commit. tip is part of
@@ -365,6 +374,7 @@ func (r *reader) report(head, tip string, files map[string]*file) (State, error)
 	hash := sha256.New()
 	fmt.Fprintf(hash, "%q %q\n", head, tip)
 	changes := []contract.Change{}
+	seen := map[string]File{}
 	removed := map[version][]string{} // Removed in the index, by content.
 	var old []string                  // Objects of the commit and the index.
 	var paths strings.Builder         // Changed paths, each with a NUL.
@@ -387,6 +397,7 @@ func (r *reader) report(head, tip string, files map[string]*file) (State, error)
 		if f.lfs { // Also a changed .gitattributes that is too large to check.
 			return State{}, Refusal(fmt.Sprintf("Git LFS content is not supported: %.200q", name))
 		}
+		seen[name] = File{f.work.mode, f.sum}
 		old = append(old, f.head.id)
 		for _, v := range f.index {
 			old = append(old, v.id)
@@ -434,7 +445,7 @@ func (r *reader) report(head, tip string, files map[string]*file) (State, error)
 	if err := r.checkAttributes(head, paths.String()); err != nil {
 		return State{}, err
 	}
-	return State{head, fmt.Sprintf("%x", hash.Sum(nil)), changes}, nil
+	return State{head, fmt.Sprintf("%x", hash.Sum(nil)), changes, seen}, nil
 }
 
 // checkAttributes refuses a changed path that the commit gives to the LFS
