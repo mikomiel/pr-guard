@@ -11,12 +11,12 @@
 | Linux, arm64 | Release archive, backend program | Build only |
 | macOS, amd64 | Release archive, backend program | Tests with the race detector, except Linux-only ones; the program from the archive starts (release pull requests and build changes) |
 | macOS, arm64 | Release archive, backend program | The program from the archive starts (release pull requests and build changes) |
-| Windows, amd64 | `go install` or your own build; no backend program | Build only |
+| Windows, amd64 | `go install` or your own build; no backend program | `go vet` and build only |
 | MCP client applications | Examples for Claude Code and Codex | None. Tests use the Go SDK client or send protocol messages |
 
 ## Race-test results
 
-CI runs `go test -race ./...` with Go 1.27.5 in two places:
+CI runs `go test -race` on `./...` with Go 1.27.5 in two places:
 
 - job `checks` of
   [CI](https://github.com/mikomiel/pr-guard/actions/workflows/ci.yml?query=branch%3Amain),
@@ -35,8 +35,9 @@ that `TestConformance` and `TestBuiltWorkflow` build.
 ## Verify a release
 
 The inputs of a release build are the tagged commit, the Go version, the modules in
-`go.mod` with their checksums in `go.sum`, and the flags in
-[scripts/build_release.sh](../scripts/build_release.sh).
+`go.mod` with their checksums in `go.sum`, and the
+[`release-go` action](https://github.com/mikomiel/merge-guard/blob/main/docs/release-actions.md#go-programs)
+of merge-guard at the commit in [release.yml](../.github/workflows/release.yml).
 
 `gh` must be logged in (`gh auth login`), and the `gh attestation verify` command
 below needs GitHub CLI 2.68.0 or later. Without them, download the archive and
@@ -67,8 +68,11 @@ line and each module with its checksum in a `dep` line. In the `build` lines,
 `GOOS` and `GOARCH` are the platform, `vcs.revision` must be the commit that
 `git ls-remote` prints, and `vcs.modified` must be `false`.
 
-To rebuild, use Linux with GNU tar, the Go version that the program shows and
-default Go settings:
+To rebuild, use Linux with Python 3.12, the Go version that the program shows and
+default Go settings. `ACTION_COMMIT` is the 40-digit commit after `release-go@` in
+`.github/workflows/release.yml` of the tag. If the tag has `scripts/build_release.sh`,
+run `bash scripts/build_release.sh X.Y.Z ../rebuilt` in place of the commands between
+`go mod verify` and `sha256sum`:
 
 ```sh
 git clone https://github.com/mikomiel/pr-guard.git pr-guard-source
@@ -76,13 +80,15 @@ cd pr-guard-source
 git checkout vX.Y.Z
 go mod download
 go mod verify
-bash scripts/build_release.sh X.Y.Z ../rebuilt
-cd ../rebuilt
-sha256sum pr-guard_*.tar.gz
+git clone https://github.com/mikomiel/merge-guard.git ../merge-guard
+git -C ../merge-guard checkout --detach ACTION_COMMIT
+GO_VERSION=X.Y.Z GO_PACKAGES=./cmd/pr-guard GO_TARGETS=linux/amd64 GO_OUTPUT=../rebuilt \
+  python3 -I ../merge-guard/actions/release-go/release_go.py
+sha256sum ../rebuilt/pr-guard_*.tar.gz
 ```
 
-Compare the lines with `SHA256SUMS`. The script says that the same clean checkout,
-tag and Go version give the same bytes. No job compares them on its own, but a
+Compare the line with `SHA256SUMS`. The action says that the same commit gives the same
+bytes with the same Go, Python and zlib. No job compares them on its own, but a
 maintainer can run the release workflow again on the tag. That run fails if its
-files differ from the published ones. The archive bytes can also depend on your
-`tar` and `gzip`. If only the archives differ, compare the programs inside them.
+files differ from the published ones. If only the archives differ, compare the programs
+inside them: the compressed bytes can depend on zlib.

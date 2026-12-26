@@ -1,0 +1,139 @@
+// Package config reads the configuration file of the built-in backend. It uses
+// all of the file or nothing. Its errors name a line or a key, never a value.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/pelletier/go-toml/v2"
+
+	"github.com/mikomiel/pr-guard/internal/contract"
+)
+
+const maxSize = 64 << 10
+
+// Config is the content of a valid file.
+type Config struct{ Repositories []Repository }
+
+// Repository is one entry of [[repositories]].
+type Repository struct{ Alias string }
+
+// A key from the file is shown only in this form. Another one could be a
+// misplaced secret.
+var plainKey = regexp.MustCompile(`^[a-z_-]{1,32}$`)
+
+// Load opens the file once and checks what it has opened, so the path cannot
+// change between the check and the read. It follows symlinks.
+func Load(path string) (*Config, error) {
+	f, err := os.OpenFile(path, openFlags, 0)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, errors.New("the configuration file does not exist")
+	case err != nil: // The text of err has the path.
+		return nil, errors.New("cannot open the configuration file")
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("the configuration file is not a regular file")
+	}
+	if err := checkOwner(info); err != nil {
+		return nil, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxSize+1))
+	if err != nil {
+		return nil, errors.New("cannot read the configuration file")
+	}
+	if len(raw) > maxSize {
+		return nil, errors.New("the configuration file is larger than 64 KiB")
+	}
+	return parse(raw)
+}
+
+// parse decodes into a map and checks the keys itself. Decoding into a struct
+// ignores the case of a key, so "Version" could replace "version".
+func parse(raw []byte) (*Config, error) {
+	var doc map[string]any
+	if err := toml.Unmarshal(raw, &doc); err != nil {
+		return nil, syntaxError(err)
+	}
+	// First, because another version can have other keys.
+	switch version, found := doc["version"]; {
+	case !found:
+		return nil, errors.New("key version is missing")
+	case version != int64(1):
+		return nil, errors.New("key version must be the number 1")
+	}
+	if err := knownKeys(doc, "", "version", "repositories"); err != nil {
+		return nil, err
+	}
+	cfg := &Config{}
+	value, found := doc["repositories"]
+	list, isList := value.([]any)
+	if found && !isList {
+		return nil, errors.New("key repositories must be a list of [[repositories]] tables")
+	}
+	seen := map[string]bool{}
+	for i, item := range list {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			return nil, errors.New("key repositories must be a list of [[repositories]] tables")
+		}
+		where := fmt.Sprintf(" in entry %d of repositories", i+1)
+		if err := knownKeys(entry, where, "alias"); err != nil {
+			return nil, err
+		}
+		alias, ok := entry["alias"].(string)
+		switch {
+		case entry["alias"] == nil:
+			return nil, errors.New("key alias is missing" + where)
+		case !ok || !contract.IsAlias(alias):
+			return nil, errors.New("key alias" + where + " is not a repository alias")
+		case seen[alias]:
+			return nil, errors.New("key alias" + where + " repeats an earlier alias")
+		}
+		seen[alias] = true
+		cfg.Repositories = append(cfg.Repositories, Repository{Alias: alias})
+	}
+	return cfg, nil
+}
+
+func knownKeys(table map[string]any, where string, known ...string) error {
+	for _, key := range slices.Sorted(maps.Keys(table)) {
+		if slices.Contains(known, key) {
+			continue
+		}
+		if !plainKey.MatchString(key) {
+			return errors.New("unknown key" + where + ", not shown because of its form")
+		}
+		return errors.New("unknown key " + key + where)
+	}
+	return nil
+}
+
+// syntaxError keeps only the line and the key of an error of the library. Its
+// text can quote the file.
+func syntaxError(err error) error {
+	var decode *toml.DecodeError
+	if !errors.As(err, &decode) {
+		return errors.New("the file is not valid TOML")
+	}
+	line, _ := decode.Position()
+	problem := "the file is not valid TOML"
+	if strings.Contains(decode.Error(), "already") {
+		problem = "defined more than once"
+	}
+	key := decode.Key()
+	if len(key) == 0 || len(key) > 4 || slices.ContainsFunc(key, func(part string) bool { return !plainKey.MatchString(part) }) {
+		return fmt.Errorf("line %d: %s", line, problem)
+	}
+	return fmt.Errorf("line %d, key %s: %s", line, strings.Join(key, "."), problem)
+}

@@ -19,6 +19,7 @@ Usage:
   pr-guard tools                       List the available tools and their schemas
   pr-guard read [--version N] NAME     Run one read with JSON arguments from stdin
   pr-guard mcp                         Serve MCP over stdio
+  pr-guard config check --config FILE  Check the configuration file
   pr-guard backend --config FILE       Answer one request as the built-in backend
 
 NAME is lanes, status, publish_requirements, workflow_status, ci_status or
@@ -31,9 +32,9 @@ not --backend=PATH.
 With --backend, mcp also offers workspace tools. Most of them change things.
 
 The same commands accept --config FILE instead of --backend. It selects the
-built-in backend. This is only a skeleton: it has no repository and contacts no
-forge. FILE is the absolute path of a regular file, which is not read yet.
-pr-guard starts "backend" itself.
+built-in backend. This is only a skeleton: it lists the repository aliases of
+FILE and contacts no forge. FILE is the absolute path of a TOML file that other
+users cannot write. pr-guard starts "backend" itself.
 
 Example:
   printf '%s\n' '{"pull_request":1}' | pr-guard read status
@@ -46,7 +47,7 @@ Exit codes: 0 success, 1 MCP session failed (mcp only), 2 invalid request,
 const helpHint = `. Run "pr-guard help" for usage.`
 
 func wantsHelp(args []string) bool {
-	if len(args) == 2 && slices.Contains([]string{"version", "doctor", "tools", "read", "mcp", "backend"}, args[0]) {
+	if len(args) == 2 && slices.Contains([]string{"version", "doctor", "tools", "read", "mcp", "backend", "config"}, args[0]) {
 		return args[1] == "--help" || args[1] == "-h"
 	}
 	return len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h")
