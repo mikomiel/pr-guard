@@ -220,6 +220,10 @@ the outcome is `uncertain`.
 | `canceled` | The operation stopped before it had a result. |
 | `uncertain` | No reliable outcome was established. |
 
+A panic of the adapter in a tool call also gives `uncertain`. The adapter writes a line
+that starts with `pr-guard: panic: tool=` and the stack, without the panic value or
+arguments, to stderr.
+
 The adapter never retries. Every outcome except `ok` is a tool error
 (`isError: true`, no structured result). Transport errors and unknown tools
 can produce protocol errors instead of tool results.
