@@ -195,8 +195,9 @@ Shared changes, before the three issues:
 repository, pull request and commit, not to the connection, so a new connection
 can continue from it. A backend never reuses a cursor for another commit. For a
 cursor of an older head, or one that it can no longer order, it refuses with
-`unknown_cursor`. The client then starts again from 0. Reuse of one watch is per
-workspace and connection.
+`unknown_cursor`. The client then starts again from 0. The adapter keeps no watch: it
+starts one program for each `wait_event`. Whether programs share a watch is a decision
+of the backend.
 
 **#18, publication.** Implements the record and the evidence rules
 [above](#interrupted-writes).

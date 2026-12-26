@@ -46,7 +46,19 @@ look where your MCP client keeps the stderr of its servers.
 With a program, `mcp` also offers the [workspace tools](contract.md#workspace-operations)
 `prepare`, `claim`, `preview`, `publish`, `hold`, `release_hold`, `refresh`, `resolve`
 and `retire`. All except `preview` change something, so choose the program with care.
-`tools --backend` lists them without starting the program.
+`tools --backend` lists them without starting the program. All of them appear, also if
+the program supports only reads. Such a program refuses them with `backend_unavailable`.
+
+The program does not get your environment: `HOME` and tokens are missing, so a tool such
+as `gh` is not logged in. Set what it needs in a
+[wrapper script](contract.md#backend-programs). If a read is `refused` or `uncertain`
+and you do not know why, run the program by hand in a similar environment. You then
+see its stderr:
+
+```sh
+(cd / && printf '%s\n' '{"version":1,"operation":"status","arguments":{"pull_request":7}}' |
+  env -i PATH=/usr/local/bin:/usr/bin:/bin /usr/local/bin/my-backend)
+```
 
 ## Doctor
 
