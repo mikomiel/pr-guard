@@ -119,7 +119,7 @@ type label struct {
 // AddLabel adds one label of the repository.
 func (w *Writer) AddLabel(ctx context.Context, repo string, number int64, name string) error {
 	const what = "add label"
-	found, _, path, err := w.label(ctx, what, repo, number, name)
+	found, path, err := w.label(ctx, what, repo, number, name)
 	if err != nil {
 		return err
 	}
@@ -137,25 +137,26 @@ func (w *Writer) AddLabel(ctx context.Context, repo string, number int64, name s
 // RemoveLabel removes one label of the repository.
 func (w *Writer) RemoveLabel(ctx context.Context, repo string, number int64, name string) error {
 	const what = "remove label"
-	found, all, path, err := w.label(ctx, what, repo, number, name)
+	found, path, err := w.label(ctx, what, repo, number, name)
 	if err != nil {
 		return err
 	}
-	// Forgejo takes the last part of the path as a name before an ID.
-	id := strconv.FormatInt(found.ID, 10)
-	if slices.ContainsFunc(all, func(l label) bool { return *l.Name == id && l.ID != found.ID }) {
-		return fmt.Errorf("%s: another label has the ID of this one as its name: %w", what, forge.ErrRefused)
+	// Such a part would name another path, not a label.
+	if slices.ContainsFunc(strings.Split(name, "/"), func(part string) bool { return part == "." || part == ".." }) {
+		return fmt.Errorf("%s: the name cannot be part of a path: %w", what, forge.ErrRefused)
 	}
-	if err := w.send(ctx, what, http.MethodDelete, path.JoinPath(id), nil, nil, http.StatusNoContent); err != nil {
+	// By name: Forgejo takes an ID as the name of a label of the repository or of
+	// its organization first.
+	if err := w.send(ctx, what, http.MethodDelete, path.JoinPath(url.PathEscape(name)), nil, nil, http.StatusNoContent); err != nil {
 		return err
 	}
 	return w.confirmLabel(ctx, what, path, found.ID, false)
 }
 
-// label finds name in the labels of the repository. It also returns all of them
-// and the path of the labels of the pull request.
-func (w *Writer) label(ctx context.Context, what, repo string, number int64, name string) (label, []label, *url.URL, error) {
-	fail := func(err error) (label, []label, *url.URL, error) { return label{}, nil, nil, err }
+// label finds name in the labels of the repository, without those of its
+// organization. It also returns the path of the labels of the pull request.
+func (w *Writer) label(ctx context.Context, what, repo string, number int64, name string) (label, *url.URL, error) {
+	fail := func(err error) (label, *url.URL, error) { return label{}, nil, err }
 	parts, err := split(repo)
 	if err != nil || number <= 0 || name == "" {
 		return fail(errors.New(what + ": bad repository name, number or label"))
@@ -167,7 +168,8 @@ func (w *Writer) label(ctx context.Context, what, repo string, number int64, nam
 	}
 	list := w.client.base.JoinPath("api/v1/repos", parts[0], parts[1], "labels")
 	// The list is in the order of the names, so only a repeated ID shows a move.
-	// A delete and an add between two pages can still hide a label.
+	// A delete and an add between two pages can still hide a label, which is then
+	// a missing one: nothing is written.
 	unique := func() func(label) bool {
 		seen := map[int64]bool{}
 		return func(l label) bool {
@@ -202,7 +204,7 @@ func (w *Writer) label(ctx context.Context, what, repo string, number int64, nam
 		return fail(fmt.Errorf("%s: %w", what, forge.MissingLabel{Name: name}))
 	case 1:
 		path := w.client.base.JoinPath("api/v1/repos", parts[0], parts[1], "issues", strconv.FormatInt(number, 10), "labels")
-		return matches[0], all, path, nil
+		return matches[0], path, nil
 	}
 	return fail(fmt.Errorf("%s: more than one label has this name: %w", what, forge.ErrRefused))
 }

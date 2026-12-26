@@ -159,7 +159,7 @@ var operations = []struct {
 	}},
 	{`PATCH pulls/7 {"title":"T","body":"B"}`, func(ctx context.Context, w *Writer) error { return w.EditPull(ctx, "o/r", 7, "T", "B") }},
 	{`POST issues/7/labels {"labels":[5]}`, func(ctx context.Context, w *Writer) error { return w.AddLabel(ctx, "o/r", 7, "hold") }},
-	{`DELETE issues/7/labels/5`, func(ctx context.Context, w *Writer) error { return w.RemoveLabel(ctx, "o/r", 7, "hold") }},
+	{`DELETE issues/7/labels/hold`, func(ctx context.Context, w *Writer) error { return w.RemoveLabel(ctx, "o/r", 7, "hold") }},
 }
 
 // each runs every write once against its own fake server.
@@ -310,7 +310,8 @@ func TestWriteRefused(t *testing.T) {
 	}{
 		{labelRow("3", "a", false) + "," + labelRow("5", "a", false), "a", w.AddLabel},
 		{labelRow("3", "s/a", true) + "," + labelRow("5", "b", false), "s/a", w.AddLabel},
-		{labelRow("3", "5", false) + "," + labelRow("5", "a", false), "a", w.RemoveLabel},
+		{labelRow("3", "..", false) + "," + labelRow("5", "a", false), "..", w.RemoveLabel},
+		{labelRow("3", "s/.", false) + "," + labelRow("5", "a", false), "s/.", w.RemoveLabel},
 	} {
 		f.labels = "[" + test.labels + "]"
 		check(t, test.run(ctx, "o/r", 7, test.name), forge.ErrRefused)
@@ -390,5 +391,34 @@ func TestLabelPages(t *testing.T) {
 	}
 	if err := w.AddLabel(t.Context(), "o/r", 7, "z"); err != nil || strings.TrimSpace(sent) != `{"labels":[2]}` {
 		t.Errorf("%v, %s", err, sent)
+	}
+}
+
+// Forgejo takes an ID in the path as the name of another label first, also of
+// one of the organization, which the list does not show.
+func TestRemoveLabelByName(t *testing.T) {
+	for name, want := range map[string]string{"hold": "hold", "7": "7", "s/a b": "s%2Fa%20b"} {
+		var sent string
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodDelete:
+				sent = r.URL.EscapedPath()
+				w.WriteHeader(http.StatusNoContent)
+			case strings.HasSuffix(r.URL.Path, "/issues/7/labels"):
+				io.WriteString(w, "[]")
+			case strings.HasSuffix(r.URL.Path, "/pulls/7"):
+				io.WriteString(w, "{}")
+			default:
+				w.Header().Set("X-Total-Count", "1")
+				io.WriteString(w, "["+labelRow("5", name, false)+"]")
+			}
+		})
+		w, err := NewWriter(c, writeMarker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.RemoveLabel(t.Context(), "o/r", 7, name); err != nil || !strings.HasSuffix(sent, "/issues/7/labels/"+want) {
+			t.Errorf("%s: %v, %s", name, err, sent)
+		}
 	}
 }
