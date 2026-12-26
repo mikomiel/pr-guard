@@ -13,6 +13,9 @@ import (
 // rule knows any more.
 const maxInput = 64 << 10
 
+// MaxLog is the limit of Log in bytes.
+const MaxLog = 1 << 20
+
 const (
 	removed = "[removed]"
 	tooLong = "[The text is too long to show.]"
@@ -56,7 +59,16 @@ var rules = []struct {
 // nobody sees must not hide a secret, so it goes first. A text with another
 // terminal code is not shown. Shorten the result, never the input.
 func Text(text string, secrets ...string) string {
-	if len(text) > maxInput {
+	return clean(text, maxInput, secrets)
+}
+
+// Log is Text for a whole log. Cut the result with Tail, never the input.
+func Log(text string, secrets ...string) string {
+	return clean(text, MaxLog, secrets)
+}
+
+func clean(text string, limit int, secrets []string) string {
+	if len(text) > limit {
 		text = tooLong
 	}
 	text = colors.ReplaceAllString(strings.ToValidUTF8(text, ""), "")
@@ -96,6 +108,16 @@ func strip(text string) string {
 		}
 		return r
 	}, text)
+}
+
+// Tail returns the end of text, at most limit characters, and marks a text that
+// it cut. limit has room for the mark.
+func Tail(text string, limit int) string {
+	if utf8.RuneCountInString(text) <= limit {
+		return text
+	}
+	runes := []rune(text)
+	return strings.TrimPrefix(cut, " ") + " " + string(runes[len(runes)-(limit-len(cut)):])
 }
 
 // Shorten returns at most limit characters and marks a text that it cut. limit

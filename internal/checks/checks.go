@@ -14,17 +14,10 @@ import (
 
 // Decide returns the current check of each name, sorted by name, and the one
 // conclusion of the required names. A required name without an entry is a
-// pending check. An entry names no run or attempt, so no check has one.
+// pending check. No check has a run, an attempt or an excerpt.
 func Decide(entries []forge.Status, required []string) ([]contract.Check, string) {
-	// The largest ID of a name is the newest, in any order of the entries.
-	newest := map[string]forge.Status{}
-	for _, entry := range entries {
-		if old, found := newest[entry.Name]; !found || entry.ID > old.ID {
-			newest[entry.Name] = entry
-		}
-	}
 	current := map[string]string{}
-	for name, entry := range newest {
+	for name, entry := range Newest(entries) {
 		current[name] = entry.Conclusion
 	}
 	for _, name := range required {
@@ -37,6 +30,18 @@ func Decide(entries []forge.Status, required []string) ([]contract.Check, string
 		list = append(list, contract.Check{Name: shown(name), Conclusion: current[name]})
 	}
 	return list, summarize(current, required)
+}
+
+// Newest returns the entry of each name that counts: the one with the largest
+// ID, in any order of the entries.
+func Newest(entries []forge.Status) map[string]forge.Status {
+	newest := map[string]forge.Status{}
+	for _, entry := range entries {
+		if old, found := newest[entry.Name]; !found || entry.ID > old.ID {
+			newest[entry.Name] = entry
+		}
+	}
+	return newest
 }
 
 // shown is a name that the contract accepts. The contract refuses the whole

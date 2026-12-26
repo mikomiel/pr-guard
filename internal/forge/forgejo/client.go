@@ -117,13 +117,12 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 		// Without page, Forgejo ignores limit. highestindex is ascending id.
 		path.RawQuery = fmt.Sprintf("sort=highestindex&page=%d&limit=%d", page, pageSize)
 		var reply *[]struct {
-			ID          int64   `json:"id"`
-			Context     *string `json:"context"`
-			Status      *string `json:"status"`
-			Description *string `json:"description"`
-			// Not used, but a row without them is not a whole answer.
-			TargetURL *string        `json:"target_url"`
-			Creator   jsontext.Value `json:"creator"` // null for Actions
+			ID          int64          `json:"id"`
+			Context     *string        `json:"context"`
+			Status      *string        `json:"status"`
+			Description *string        `json:"description"`
+			TargetURL   *string        `json:"target_url"`
+			Creator     jsontext.Value `json:"creator"` // null for Actions
 		}
 		header, err := c.get(ctx, what, path, &reply)
 		if err != nil {
@@ -139,7 +138,12 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 				row.Description == nil || row.TargetURL == nil || row.Creator == nil {
 				return nil, "", invalid
 			}
-			rows = append(rows, forge.Status{ID: row.ID, Name: *row.Context, Conclusion: conclude(*row.Status, *row.Description)})
+			entry := forge.Status{ID: row.ID, Name: *row.Context, Conclusion: conclude(*row.Status, *row.Description)}
+			// The link of another program proves nothing.
+			if string(row.Creator) == "null" {
+				entry.Link = *row.TargetURL
+			}
+			rows = append(rows, entry)
 		}
 		return rows, header.Get("X-Total-Count"), nil
 	})
@@ -247,11 +251,25 @@ func split(repo string) ([]string, error) {
 
 // get decodes the body of a 200 answer into out. It reads no other body.
 func (c *Client) get(ctx context.Context, what string, target *url.URL, out any) (http.Header, error) {
-	fail := func(class error) (http.Header, error) {
+	header, body, err := c.read(ctx, what, target, maxBody)
+	if err != nil {
+		return nil, err
+	}
+	// The text of a decode error can quote the body.
+	if json.Unmarshal(body, out) != nil {
+		return nil, fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
+	}
+	return header, nil
+}
+
+// read returns the body of a 200 answer of at most limit bytes. It reads no
+// other body.
+func (c *Client) read(ctx context.Context, what string, target *url.URL, limit int) (http.Header, []byte, error) {
+	fail := func(class error) (http.Header, []byte, error) {
 		if ctx.Err() != nil {
 			class = ctx.Err()
 		}
-		return nil, fmt.Errorf("read %s: %w", what, class)
+		return nil, nil, fmt.Errorf("read %s: %w", what, class)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
@@ -275,15 +293,14 @@ func (c *Client) get(ctx context.Context, what string, target *url.URL, out any)
 		case code == http.StatusTooManyRequests || code >= 500 || code >= 300 && code < 400:
 			class = forge.ErrUnavailable
 		}
-		return nil, fmt.Errorf("read %s: HTTP %d: %w", what, code, class)
+		return nil, nil, fmt.Errorf("read %s: HTTP %d: %w", what, code, class)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
 		return fail(forge.ErrUnavailable)
 	}
-	// The text of a decode error can quote the body.
-	if len(body) > maxBody || json.Unmarshal(body, out) != nil {
+	if len(body) > limit {
 		return fail(forge.ErrInvalid)
 	}
-	return resp.Header, nil
+	return resp.Header, body, nil
 }
