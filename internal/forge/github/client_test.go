@@ -194,3 +194,11 @@ func TestReplies(t *testing.T) {
 		}
 	}
 }
+
+// An empty list would say that there is no pull request.
+func TestPullsNotImplemented(t *testing.T) {
+	pulls, err := (&Client{}).Pulls(t.Context(), "o/r", "topic", "main")
+	if pulls != nil || !errors.Is(err, forge.ErrUnavailable) {
+		t.Error(pulls, err)
+	}
+}

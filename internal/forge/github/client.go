@@ -64,6 +64,11 @@ func New(address, secret string) (*Client, error) {
 	}}, nil
 }
 
+// Pulls is not implemented for GitHub.
+func (c *Client) Pulls(context.Context, string, string, string) ([]forge.Pull, error) {
+	return nil, fmt.Errorf("read pull requests: not implemented for GitHub: %w", forge.ErrUnavailable)
+}
+
 // Pull reads one pull request. It does not read the head repository, which is
 // another one for a fork and null after its deletion.
 func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pull, error) {

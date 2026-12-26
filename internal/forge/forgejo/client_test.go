@@ -424,3 +424,112 @@ func TestCapturedReviews(t *testing.T) {
 		t.Error("no list")
 	}
 }
+
+// listed is one entry of the list of pull requests, by default a match.
+func listed(n int, replace ...string) string {
+	entry := fmt.Sprintf(`{"number":%d,"title":"T","body":"","state":"open","merged":false,"draft":false,`+
+		`"head":{"label":"topic","ref":"topic","sha":"%s","repo":{"full_name":"O/r"}},`+
+		`"base":{"label":"main","ref":"main","repo":{"full_name":"o/r"}}}`, n, sha)
+	return strings.NewReplacer(replace...).Replace(entry)
+}
+
+func TestPulls(t *testing.T) {
+	end := strings.Repeat("e", 40)
+	var pages, counts []string
+	var ref string
+	var queries, refs int
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/sub/api/v1/repos/o/r/git/refs/pull/3/head" {
+			refs++
+			io.WriteString(w, ref)
+			return
+		}
+		q := r.URL.Query()
+		if r.URL.Path != "/sub/api/v1/repos/o/r/pulls" || q.Get("state") != "all" || q.Get("head") != "topic" || q.Get("limit") != "50" {
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		n, _ := strconv.Atoi(q.Get("page"))
+		w.Header().Set("X-Total-Count", counts[min(queries, len(counts)-1)])
+		queries++
+		if n > len(pages) {
+			io.WriteString(w, "[]")
+			return
+		}
+		io.WriteString(w, "["+pages[n-1]+"]")
+	})
+	read := func(want error, numbers ...int64) []forge.Pull {
+		t.Helper()
+		queries, refs = 0, 0
+		got, err := c.Pulls(t.Context(), "o/r", "topic", "main")
+		check(t, err, want)
+		var all []int64
+		for _, p := range got {
+			all = append(all, p.Number)
+		}
+		if !reflect.DeepEqual(all, numbers) {
+			t.Errorf("numbers %v, want %v", all, numbers)
+		}
+		return got
+	}
+
+	// Two pages, and a server that ignores the filter.
+	pages = []string{
+		listed(1) + "," + listed(2, `"label":"topic","ref":"topic"`, `"label":"other","ref":"other"`),
+		strings.Join([]string{
+			listed(4, `"O/r"`, `"fork/r"`),
+			// Opened through refs/for: the label is a topic.
+			listed(8, `"draft":false`, `"draft":false,"flow":1`, `"ref":"topic"`, `"ref":"refs/pull/8/head"`),
+			listed(5, `{"full_name":"O/r"}`, `null`),
+			listed(6, `"label":"main","ref":"main"`, `"label":"dev","ref":"dev"`),
+			// The branch is deleted.
+			listed(7, `"ref":"topic"`, `"ref":"refs/pull/7/head"`, `"open","merged":false`, `"closed","merged":true`),
+		}, ","),
+	}
+	counts = []string{"7"}
+	got := read(nil, 1, 7)
+	if want := (forge.Pull{Number: 7, Head: sha, Base: "main", State: "merged", Title: "T"}); len(got) == 2 && got[1] != want || refs != 0 {
+		t.Errorf("%+v, %d ref reads", got, refs)
+	}
+
+	// A closed one whose branch still exists shows the tip of the branch.
+	pages, counts = []string{listed(3, `"open"`, `"closed"`)}, []string{"1"}
+	// Forgejo answers every ref that starts with the name.
+	ref = `[{"ref":"refs/pull/3/head2","object":{"sha":"` + sha + `"}},{"ref":"refs/pull/3/head","object":{"sha":"` + end + `"}}]`
+	if got := read(nil, 3); len(got) == 1 && got[0].Head != end {
+		t.Errorf("%+v", got)
+	}
+	for _, bad := range []string{`{"ref":"refs/pull/3/head"}`, `[]`, `null`, strings.Replace(ref, "/3/head\"", "/30/head\"", 1), strings.Replace(ref, end, "e", 1)} {
+		ref = bad
+		read(forge.ErrInvalid)
+	}
+
+	// The count moves once, then always.
+	pages, counts = []string{listed(1), listed(2)}, []string{"3", "2"}
+	read(nil, 1, 2)
+	counts = []string{"3", "2", "3", "2", "3", "2"}
+	read(forge.ErrUnavailable)
+
+	// A list that is not complete, or that is too long.
+	pages, counts = []string{listed(1)}, []string{"2"}
+	read(forge.ErrUnavailable)
+	for _, count := range []string{"", "10001"} {
+		counts = []string{count}
+		read(forge.ErrInvalid)
+	}
+	counts = []string{"1"}
+	for _, bad := range []string{
+		"null",
+		listed(1, `"number":1,`, ``),
+		listed(1, `"label":"topic","ref":"topic",`, ``),
+		listed(1, `"label":"main","ref":"main"`, `"label":"main"`),
+		listed(1, `,"repo":{"full_name":"o/r"}`, ``),
+		listed(1, `"title":"T",`, ``),
+		listed(1, `"body":""`, `"body":null`),
+		listed(1, `"state":"open"`, `"state":"other"`),
+		listed(1, sha, "e"),
+	} {
+		pages = []string{bad}
+		read(forge.ErrInvalid)
+	}
+}
