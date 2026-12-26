@@ -116,6 +116,8 @@ func newFixture(t *testing.T) *fixture {
 	}
 	t.Setenv("OUT", f.out)
 	f.git("", "init", "--quiet", "--bare", "--template=", f.Repo)
+	// On macOS, init sets it to true, and then fast-import treats A.txt as a.txt.
+	f.git("", "config", "core.ignorecase", "false")
 	f.git(history, "fast-import", "--quiet")
 	return f
 }
