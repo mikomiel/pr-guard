@@ -135,7 +135,7 @@ func (r *Runner) run(ctx context.Context, c Check, commits []string) (Result, er
 	if r.Stderr != nil {
 		cmd.Stderr = diagnostics
 	}
-	err = procgroup.Run(cmd, stopGrace)
+	_, err = procgroup.Run(cmd, stopGrace)
 	if r.Stderr != nil {
 		r.Stderr.Write(diagnostics.buf.Bytes())
 	}

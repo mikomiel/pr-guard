@@ -213,7 +213,7 @@ func TestStopEndsTheGroup(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			if name == "time limit" {
 				f.runner.limit, want = 3*time.Second, context.DeadlineExceeded
-				ctx, cancel = f.runner.bounded(t.Context())
+				ctx, cancel = f.runner.bounded(t.Context(), 0)
 			}
 			defer cancel()
 			done := make(chan error, 1)
