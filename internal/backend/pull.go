@@ -124,16 +124,18 @@ const (
 )
 
 // findings has the reviews of head that say something: blocking ones first, and
-// then the newest first. It is not nil.
+// then the newest first. A change request that its author answered on head is
+// not there. It is not nil.
 func findings(reviews []forge.Review, head, token string) []contract.Finding {
 	reviews = slices.Clone(reviews)
 	slices.SortFunc(reviews, func(a, b forge.Review) int { return cmp.Compare(b.ID, a.ID) })
 	var blockers, others []contract.Finding
 	for _, review := range reviews {
-		if review.State == forge.ReviewRequested || review.Dismissed || review.Commit != head {
+		blocking := review.State == forge.ReviewChangesRequested
+		if review.Commit != head || review.State == forge.ReviewRequested || review.Dismissed ||
+			blocking && nextstep.Answered(reviews, review, head) {
 			continue
 		}
-		blocking := review.State == forge.ReviewChangesRequested
 		text := strings.TrimSpace(redact.Text(review.Body, token))
 		if text == "" && blocking {
 			text = noText

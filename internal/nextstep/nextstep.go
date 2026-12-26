@@ -51,7 +51,7 @@ func Decide(pull forge.Pull, statuses []forge.Status, reviews []forge.Review, re
 		switch {
 		case review.State == forge.ReviewRequested:
 			running = true
-		case review.State != forge.ReviewChangesRequested || review.Dismissed || answered(reviews, review):
+		case review.State != forge.ReviewChangesRequested || review.Dismissed || Answered(reviews, review, pull.Head):
 		// The author pushed and asked this reviewer again.
 		case review.Commit == pull.Head || !asked(reviews, review.Author):
 			return contract.NextAddressReview
@@ -73,12 +73,14 @@ func runs(entry forge.Status) bool {
 	return entry.Running || entry.Conclusion == contract.ConclusionPending && !entry.Unknown
 }
 
-// answered reports whether the author of review approved or asked for changes
-// later. A comment does not replace a change request.
-func answered(reviews []forge.Review, review forge.Review) bool {
+// Answered reports whether the author of review approved or asked for changes
+// later, in reviews. A review of head is answered only by one of head. A comment
+// does not replace a change request. A dismissed review was one of the two: no
+// forge dismisses a comment, and GitHub does not say which of the two it was.
+func Answered(reviews []forge.Review, review forge.Review, head string) bool {
 	return review.Author != 0 && slices.ContainsFunc(reviews, func(later forge.Review) bool {
-		return later.Author == review.Author && later.ID > review.ID &&
-			(later.State == forge.ReviewApproved || later.State == forge.ReviewChangesRequested)
+		return later.Author == review.Author && later.ID > review.ID && (review.Commit != head || later.Commit == head) &&
+			(later.Dismissed || later.State == forge.ReviewApproved || later.State == forge.ReviewChangesRequested)
 	})
 }
 
