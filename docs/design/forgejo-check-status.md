@@ -76,8 +76,8 @@ moment. Where one column is given, both versions gave the same. A name is
 | Another program posts the failed job's name | after "Failed": 4 success +16 | after "Failed": 4 success +14 | **success** |
 | Two workflows with one name, one job fails | 2 pending W +0, 10 pending S +3, 11 success +3, 12 pending S +5, 13 failure +5 | same | see below |
 
-The last row is one name in a commit that also had other jobs. So its combined status
-says nothing about that name alone. The newest entry of the name was the failure.
+The last row is one name in a commit that also had other jobs. So the combined
+`state` says nothing about that name alone. The newest entry of the name was the failure.
 
 A canceled run also ends this way after a cancel by API or web page (first round).
 
@@ -138,8 +138,8 @@ depend on the order of the names.** Two names, posted in the order shown:
 | `error` | failure | failure | failure | failure |
 
 So a state in the first two rows that comes first **can hide a later failure**. The API accepted all
-of these states. The fixtures hold only the cases with `canceled`, an invented word
-and `skipped` before or after `failure`, not the whole table.
+of these states. The fixtures hold only some cases with `canceled`, an invented word
+and `skipped`, not the whole table.
 
 One entry alone keeps its own value, for example `skipped` or an invented word.
 `error` alone gives `failure`. No entry gives `""`.
@@ -188,7 +188,7 @@ last page. Runs are listed newest first by `id`. A rerun does not move its run.
 
 ### Reviews
 
-- A push sets `stale` on earlier reviews. A stale `REQUEST_CHANGES` is not `dismissed`.
+- A push sets `stale` on earlier reviews. The push does not set `dismissed`.
 - An approval by the same user set `dismissed` on their earlier `REQUEST_CHANGES`. A
   `COMMENT` review did not.
 - A later `REQUEST_CHANGES` by the same user also set `dismissed` on the earlier one.
