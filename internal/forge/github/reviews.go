@@ -24,8 +24,9 @@ var reviewStates = map[string]string{
 	"PENDING":           "",
 }
 
-// Reviews reads the reviews of a pull request and then its comments on lines,
-// which GitHub does not count for a review.
+// Reviews reads the review requests of a pull request, its reviews and then its
+// comments on lines, which GitHub does not count for a review. The requests are
+// read first: a user who answers between the reads is then in both, not in none.
 func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forge.Review, error) {
 	if forge.CheckRepository(forge.GitHub, repo) != nil || number <= 0 {
 		return nil, errors.New("read reviews: bad repository name or number")
@@ -35,12 +36,17 @@ func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forg
 		State  string         `json:"state"`
 		Commit jsontext.Value `json:"commit_id"` // can be null
 		Body   *string        `json:"body"`
+		User   *account       `json:"user"` // null for a deleted user
 	}
 	type comment struct {
 		ID     int64          `json:"id"`
 		Review jsontext.Value `json:"pull_request_review_id"` // can be null
 	}
 	pull := strconv.FormatInt(number, 10)
+	requests, err := c.requests(ctx, c.path(repo, "pulls", pull, "requested_reviewers"))
+	if err != nil {
+		return nil, err
+	}
 	reviews, err := readPages(ctx, c, "reviews", c.path(repo, "pulls", pull, "reviews"), func(r review) int64 { return r.ID })
 	if err != nil {
 		return nil, err
@@ -70,10 +76,46 @@ func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forg
 			continue
 		}
 		row := forge.Review{ID: r.ID, State: state, Dismissed: r.State == "DISMISSED", Body: *r.Body, LineComments: onLines[r.ID]}
+		if r.User != nil && r.User.ID > 0 {
+			row.Author = r.User.ID
+		}
 		if commit != nil { // Without a commit, it is of no head.
 			row.Commit = *commit
 		}
 		rows = append(rows, row)
+	}
+	return append(rows, requests...), nil
+}
+
+type account struct {
+	ID int64 `json:"id"`
+}
+
+// requests returns the reviews that are asked for and not answered. GitHub sends
+// them in one reply without pages, and they are no reviews, so they have no ID.
+func (c *Client) requests(ctx context.Context, target *url.URL) ([]forge.Review, error) {
+	const what = "review requests"
+	var reply struct {
+		Users *[]account `json:"users"`
+		Teams *[]account `json:"teams"`
+	}
+	header, err := c.get(ctx, what, target, "", &reply)
+	if err != nil {
+		return nil, err
+	}
+	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
+	if reply.Users == nil || reply.Teams == nil || strings.Contains(header.Get("Link"), `rel="next"`) {
+		return nil, invalid
+	}
+	var rows []forge.Review
+	for _, user := range *reply.Users {
+		if user.ID <= 0 {
+			return nil, invalid
+		}
+		rows = append(rows, forge.Review{State: forge.ReviewRequested, Author: user.ID})
+	}
+	for range *reply.Teams { // A team is not the author of a review.
+		rows = append(rows, forge.Review{State: forge.ReviewRequested})
 	}
 	return rows, nil
 }
