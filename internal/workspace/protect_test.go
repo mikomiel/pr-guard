@@ -32,7 +32,9 @@ type protectCase struct {
 	staged []string
 	// Left unmerged in the index.
 	conflict []string
-	discard  []string
+	// Taken out of the index, the disk stays.
+	removed []string
+	discard []string
 }
 
 type mover struct {
@@ -220,6 +222,18 @@ func TestApply(t *testing.T) {
 		"abort, staged above": {from: a, to: with(layout{"d/x": "new"}), disk: layout{"d": "mine"},
 			staged: []string{"d"}, discard: []string{"d"}},
 
+		// Out of the index, so Git no longer tracks what is on disk.
+		"unstaged file":        {from: a, to: with(layout{"a": "two"}), disk: layout{"a": "mine"}, removed: []string{"a"}, want: "?a"},
+		"abort, unstaged file": {from: a, to: with(layout{"a": "two"}), disk: layout{"a": "mine"}, removed: []string{"a"}, discard: []string{"a"}, want: "?a"},
+		"abort, unstaged file goes": {from: a, to: layout{".gitignore": "ign*\n"}, disk: layout{"a": "mine"},
+			removed: []string{"a"}, discard: []string{"a"}, want: "?a"},
+		"removal":        {from: a, to: with(layout{"a": "two"}), disk: layout{"a": ""}, removed: []string{"a"}, want: "Ma"},
+		"abort, removal": {from: a, to: with(layout{"a": "two"}), disk: layout{"a": ""}, removed: []string{"a"}, discard: []string{"a"}},
+
+		// Another repository in the place of a tracked path. Discard names only the path.
+		"abort, file is a repository": {from: a, to: with(layout{"a": "two"}), disk: layout{"a": "", "a/.git/HEAD": "h"},
+			discard: []string{"a"}, want: "?a"},
+
 		// The trees agree on the path of the conflict.
 		"conflict, now a dir with ignored": {from: a, to: a, disk: layout{"a": "", "a/ign": "mine"},
 			conflict: []string{"a"}, discard: []string{"a"}, want: "?a/ign"},
@@ -259,6 +273,9 @@ func TestApply(t *testing.T) {
 			for _, path := range test.staged {
 				m.plain("", []string{"GIT_DIR=" + m.repo.GitDir, "GIT_WORK_TREE=" + m.repo.WorkTree}, "-C", m.repo.WorkTree, "add", path)
 				m.write(layout{path: test.from[path]})
+			}
+			for _, path := range test.removed {
+				m.plain("0 "+strings.Repeat("0", 40)+"\t"+path+"\n", []string{"GIT_INDEX_FILE=" + filepath.Join(m.repo.GitDir, "index")}, "update-index", "--index-info")
 			}
 			before, index := read(t, m.repo.WorkTree), m.index()
 			err := Apply(t.Context(), m.git, Move{m.repo, from, m.tree(test.to), test.discard})

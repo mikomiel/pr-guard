@@ -24,7 +24,7 @@ type Move struct {
 	Repo     gitcmd.Repo // With a work tree.
 	From, To string      // Full IDs of a tree or a commit.
 	// Tracked files whose local edits the move drops, for an abort. It never
-	// covers a file that Git does not track.
+	// covers a file that is not in the index, or another repository.
 	Discard []string
 }
 
@@ -57,14 +57,23 @@ const maxListing = 64 << 20
 // Only after an InTheWayError is it sure that nothing has changed. If Git stops
 // part way, for example on a cancel, new files can be on disk but not in the
 // index. A repeat then refuses them as untracked, also with Discard. The caller
-// must report this, and someone has to move those files away first.
+// must report this, and someone has to move those files away first. The index
+// can also have a part of the move, and then a person has to repair it.
 func Apply(ctx context.Context, git *gitcmd.Runner, m Move) error {
 	run := func(args ...string) (string, error) {
 		out, err := git.Run(ctx, gitcmd.Command{Repo: m.Repo, Args: args, MaxOutput: maxListing})
 		return string(out), err
 	}
-	if err := check(ctx, run, m); err != nil {
+	removed, err := check(ctx, run, m)
+	if err != nil {
 		return err
+	}
+	// Git refuses to write a file whose removal is staged, also with --reset.
+	if removed != "" {
+		if _, err := git.Run(ctx, gitcmd.Command{Repo: m.Repo, Stdin: []byte(removed),
+			Args: []string{"update-index", "-z", "--index-info"}}); err != nil {
+			return err
+		}
 	}
 	// Git takes a file with a new time for an edit until the index knows it.
 	if _, err := run("update-index", "-q", "--unmerged", "--refresh"); err != nil {
@@ -74,7 +83,7 @@ func Apply(ctx context.Context, git *gitcmd.Runner, m Move) error {
 	if len(m.Discard) > 0 {
 		how = "--reset" // It also drops the stages of a conflict.
 	}
-	_, err := run("read-tree", how, "-u", m.From, m.To)
+	_, err = run("read-tree", how, "-u", m.From, m.To)
 	return err
 }
 
@@ -91,7 +100,9 @@ type guard struct {
 	found           map[string]bool     // Path to Obstacle.Tracked.
 }
 
-func check(ctx context.Context, run func(...string) (string, error), m Move) error {
+// check also returns the entries of From, as input for update-index, whose
+// staged removal the move drops.
+func check(ctx context.Context, run func(...string) (string, error), m Move) (string, error) {
 	g := &guard{discard: m.Discard, dirs: map[string][]string{}, found: map[string]bool{}}
 	// records maps each path to the mode and the ID of its line.
 	records := func(id int, args ...string) (map[string]entry, map[string]bool, error) {
@@ -115,20 +126,20 @@ func check(ctx context.Context, run func(...string) (string, error), m Move) err
 	}{{m.From, &g.from}, {m.To, &g.to}} {
 		// A name could move to another tree between the check and the move.
 		if len(tree.id) != 40 || strings.Trim(tree.id, "0123456789abcdef") != "" {
-			return errors.New("a move needs full object IDs")
+			return "", errors.New("a move needs full object IDs")
 		}
 		// mode type id
 		if *tree.files, _, err = records(2, "ls-tree", "-r", "-z", "--full-tree", tree.id); err != nil {
-			return err
+			return "", err
 		}
 	}
 	index, conflicts, err := records(1, "ls-files", "--stage", "-z") // mode id stage
 	if err != nil {
-		return err
+		return "", err
 	}
 	g.index = index
 	if g.root, err = os.OpenRoot(m.Repo.WorkTree); err != nil {
-		return err
+		return "", err
 	}
 	defer g.root.Close()
 
@@ -141,6 +152,7 @@ func check(ctx context.Context, run func(...string) (string, error), m Move) err
 	}
 	// The files that Git writes, and their directories.
 	written, above := map[string]bool{}, map[string]bool{}
+	var removed strings.Builder
 	for _, name := range slices.Sorted(maps.Keys(paths)) {
 		if g.from[name] == g.to[name] && !conflicts[name] {
 			continue
@@ -153,12 +165,15 @@ func check(ctx context.Context, run func(...string) (string, error), m Move) err
 		}
 		if g.index[name] != g.from[name] {
 			g.add(name) // A staged change.
+			if g.index[name] == (entry{}) && g.to[name] != (entry{}) {
+				fmt.Fprintf(&removed, "%s %s 0\t%s\x00", g.from[name].mode, g.from[name].id, name)
+			}
 		}
 		if err := g.look(name); err != nil {
-			return err
+			return "", err
 		}
 		if err := ctx.Err(); err != nil {
-			return err
+			return "", err
 		}
 	}
 	// Staged files that From does not have, where the move needs a directory or a
@@ -179,17 +194,23 @@ func check(ctx context.Context, run func(...string) (string, error), m Move) err
 		}
 	}
 	if len(g.found) == 0 {
-		return nil
+		return removed.String(), nil
 	}
 	blocked := &InTheWayError{}
 	for _, name := range slices.Sorted(maps.Keys(g.found)) {
 		blocked.Files = append(blocked.Files, Obstacle{name, g.found[name]})
 	}
-	return blocked
+	return "", blocked
 }
 
 func (g *guard) add(name string) {
-	tracked := g.from[name] != entry{} || g.index[name] != entry{}
+	tracked := g.index[name] != entry{}
+	if !tracked && g.from[name] != (entry{}) {
+		// A staged removal. A file that is still there is not tracked any more. What
+		// is in a directory is looked at on its own.
+		info, err := g.root.Lstat(name)
+		tracked = err != nil || info.IsDir()
+	}
 	if !tracked || !slices.Contains(g.discard, name) {
 		g.found[name] = tracked
 	}
@@ -218,7 +239,7 @@ func (g *guard) look(name string) error {
 		switch {
 		case i < len(parts)-1 && info.IsDir():
 			if _, err := g.root.Lstat(at + "/.git"); !errors.Is(err, fs.ErrNotExist) {
-				g.add(at) // Another repository.
+				g.found[at] = false // Another repository.
 				return nil
 			}
 			continue
@@ -286,7 +307,7 @@ func (g *guard) empties(dir string) error {
 	}
 	for _, name := range names {
 		if strings.EqualFold(name, ".git") {
-			g.add(dir)
+			g.found[dir] = false // Another repository, also where a tracked file was.
 			continue
 		}
 		name = path.Join(dir, name)
