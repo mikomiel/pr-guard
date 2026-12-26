@@ -28,9 +28,10 @@ func Decide(pull forge.Pull, statuses []forge.Status, reviews []forge.Review, re
 	}
 	// Only required checks and the waiting names count as running: another
 	// entry can stay pending for ever.
-	newest, running := checks.Newest(statuses), false
+	newest, running, passed := checks.Newest(statuses), false, true
 	for _, name := range repository.RequiredChecks {
 		entry, found := newest[name]
+		passed = passed && entry.Conclusion == contract.ConclusionSuccess
 		switch {
 		case !found:
 			late := repository.StartLimit > 0 && !pull.Changed.IsZero() && now.Sub(pull.Changed) >= repository.StartLimit
@@ -38,11 +39,13 @@ func Decide(pull forge.Pull, statuses []forge.Status, reviews []forge.Review, re
 		case entry.Conclusion == contract.ConclusionFailure && !entry.Unknown:
 			return contract.NextFixChecks
 		default:
-			running = running || entry.Conclusion == contract.ConclusionPending
+			running = running || runs(entry)
 		}
 	}
+	// Somebody else is at work on a waiting name, also when a person must act.
 	for _, name := range repository.WaitingChecks {
-		running = running || newest[name].Conclusion == contract.ConclusionPending
+		entry := newest[name]
+		running = running || entry.Running || entry.Conclusion == contract.ConclusionPending
 	}
 	for _, review := range reviews {
 		switch {
@@ -57,11 +60,17 @@ func Decide(pull forge.Pull, statuses []forge.Status, reviews []forge.Review, re
 	switch {
 	case running:
 		return contract.NextWait
-	// Without a required check, pr-guard cannot tell that nothing runs.
-	case len(repository.RequiredChecks) == 0:
+	// Without a required check, pr-guard cannot tell that nothing runs. A draft
+	// that passed them must be marked as ready, for which there is no step.
+	case len(repository.RequiredChecks) == 0, pull.Draft && passed:
 		return ""
 	}
 	return contract.NextAskMaintainer
+}
+
+// runs reports whether a result of the name of entry still runs.
+func runs(entry forge.Status) bool {
+	return entry.Running || entry.Conclusion == contract.ConclusionPending && !entry.Unknown
 }
 
 // answered reports whether the author of review approved or asked for changes

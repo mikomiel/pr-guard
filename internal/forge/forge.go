@@ -57,7 +57,7 @@ type Reader interface {
 	Statuses(ctx context.Context, repo, commit string) ([]Status, error)
 	// Reviews returns every submitted review of a pull request and every request
 	// for one that has no answer. A review that is not submitted never leaves
-	// the driver. GitHub gives no request yet.
+	// the driver.
 	Reviews(ctx context.Context, repo string, number int64) ([]Review, error)
 }
 
@@ -96,7 +96,7 @@ const (
 
 // Review is one review of a pull request. Anyone who can comment writes Body.
 type Review struct {
-	ID     int64  // the newest review has the largest
+	ID     int64  // the newest review has the largest; a request can have 0
 	State  string // a Review constant
 	Commit string // the commit ID that was reviewed, or empty
 	// Author is equal for two reviews of one user. 0: not known, also for a
@@ -115,9 +115,12 @@ type Status struct {
 	// Link names the job that wrote the entry, in a form that only the driver
 	// reads. It is empty if the driver does not know the job.
 	Link string
-	// Unknown: the driver does not know the state that the forge gave, so
-	// Conclusion is only the safe one.
+	// Unknown: the entry does not say that something failed or runs, because
+	// the driver does not know the state or a person must act first. Conclusion
+	// is only the safe one.
 	Unknown bool
+	// Running: a result of this name still runs, and Conclusion is a worse one.
+	Running bool
 }
 
 // JobReader is a Reader that can say which job wrote an entry and read its log.

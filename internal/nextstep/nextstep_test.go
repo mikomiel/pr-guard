@@ -40,6 +40,8 @@ func review(author int64, state, commit string) change {
 func dismissed(f *facts) { f.reviews[len(f.reviews)-1].Dismissed = true }
 func unknown(f *facts)   { f.statuses[len(f.statuses)-1].Unknown = true }
 
+func hidden(f *facts) { f.statuses[len(f.statuses)-1].Running = true }
+
 func both(changes ...change) change {
 	return func(f *facts) {
 		for _, c := range changes {
@@ -62,6 +64,7 @@ func decide(changes ...change) string {
 var (
 	conflict  change = func(f *facts) { f.pull.Conflict = forge.ConflictFound }
 	computing change = func(f *facts) { f.pull.Conflict = forge.ConflictUnknown }
+	draft     change = func(f *facts) { f.pull.Draft = true }
 	closed    change = func(f *facts) { f.pull.State = contract.StateClosed }
 	merged    change = func(f *facts) { f.pull.State = contract.StateMerged }
 	noEntry   change = func(f *facts) { f.statuses = nil }
@@ -106,6 +109,13 @@ func TestRules(t *testing.T) {
 		"skipped":              {entry("test", contract.ConclusionSkipped), ask},
 		"unknown state":        {both(failed, unknown), ask},
 		"new conclusion":       {entry("test", "later"), ask},
+		"a person must act":    {both(running, unknown), ask},
+		"queue needs a person": {both(queued, unknown), wait},
+		"draft, passed":        {draft, ""},
+		"draft, canceled":      {both(draft, entry("test", contract.ConclusionCanceled)), ask},
+		"canceled, one runs":   {both(entry("test", contract.ConclusionCanceled), hidden), wait},
+		"unknown, one runs":    {both(failed, unknown, hidden), wait},
+		"queue failed, runs":   {both(entry("queue", contract.ConclusionFailure), hidden), wait},
 		"missing":              {noEntry, wait},
 		"missing too long":     {late, ask},
 		"missing, no limit":    {both(late, func(f *facts) { f.repo.StartLimit = 0 }), wait},

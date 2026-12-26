@@ -76,7 +76,11 @@ func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pul
 		State  *string `json:"state"`
 		Merged *bool   `json:"merged"`
 		Draft  *bool   `json:"draft"`
-		Head   struct {
+		// Null while GitHub computes it. Absent or null is accepted: only the
+		// next step needs these two.
+		Mergeable *bool     `json:"mergeable"`
+		Updated   time.Time `json:"updated_at"`
+		Head      struct {
 			SHA string `json:"sha"`
 		} `json:"head"`
 		Base struct {
@@ -101,7 +105,16 @@ func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pul
 	case *reply.Merged:
 		state = contract.StateMerged
 	}
-	return forge.Pull{Number: number, Head: reply.Head.SHA, Base: reply.Base.Ref, State: state, Draft: *reply.Draft}, nil
+	// false means a conflict with the base branch.
+	conflict := forge.ConflictUnknown
+	if reply.Mergeable != nil {
+		conflict = forge.ConflictFound
+		if *reply.Mergeable {
+			conflict = forge.ConflictNone
+		}
+	}
+	return forge.Pull{Number: number, Head: reply.Head.SHA, Base: reply.Base.Ref, State: state, Draft: *reply.Draft,
+		Conflict: conflict, Changed: reply.Updated}, nil
 }
 
 func (c *Client) path(repo string, more ...string) *url.URL {
