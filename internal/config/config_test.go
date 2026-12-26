@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -84,6 +85,23 @@ func TestLoad(t *testing.T) {
 		// Windows cannot open a directory in the same way.
 		if _, err := Load(path); err == nil || os.PathSeparator == '/' && err.Error() != want {
 			t.Errorf("%s: %v", want, err)
+		}
+	}
+}
+
+// Git itself says which names are branches.
+func TestBranchNames(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no git")
+	}
+	for _, name := range []string{"main", "a/b", "a-b", "a.b", "a@b", "a{b", "a\u00a0b", "ü", "HEADS", "a/HEAD", "a.lockx",
+		"", "@", "HEAD", "-a", "a.", "a..b", "a@{b", "a b", "a\tb", "a\x7f", "a~b", "a^b", "a:b", "a?b", "a*b", "a[b", "a\\b",
+		"/a", "a/", "a//b", ".a", "a/.b", "a.lock", "a.lock/b"} {
+		cmd := exec.Command(git, "check-ref-format", "--branch", name)
+		cmd.Dir = t.TempDir() // Outside a repository, "@{-1}" means nothing.
+		if want := cmd.Run() == nil; IsBranch(name) != want {
+			t.Errorf("IsBranch(%q) = %t", name, !want)
 		}
 	}
 }
