@@ -67,8 +67,8 @@ see its stderr:
 
 `--config FILE` selects the built-in backend. **It is experimental.** It reads the
 Forgejo server or [github.com](#github), as its
-[configuration file](#configuration-file) says, and it creates
-[workspaces](#workspaces) for Forgejo repositories. It needs Forgejo 17 or later.
+[configuration file](#configuration-file) says, and it creates, lists
+and claims [workspaces](#workspaces) for Forgejo repositories. It needs Forgejo 17 or later.
 GitHub Enterprise Server is not supported. It cannot publish yet: it changes nothing on
 the forge. The plan is in
 [#106](https://github.com/mikomiel/pr-guard/issues/106).
@@ -83,13 +83,13 @@ printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
 
 | Operation | Answer of the built-in backend |
 | --- | --- |
-| `lanes` | The configured aliases, or only the one that the request names, and no workspaces, also after [`prepare`](#workspaces). It contacts no forge. |
+| `lanes` | The configured aliases, or only the one that the request names, and the [workspaces](#workspaces). It contacts no forge. |
 | `workflow_status` | `state` (`open`, `closed` or `merged`), `draft` and [`findings`](#review-findings). No `next_step`. |
 | `publish_requirements` | The [`required_checks`](#configuration-file) of the repository. The list can be empty. |
 | `status` | The result of the [required checks](#required-checks). |
 | `ci_status` | The current result of each check of the head, and `pending` for a required name without one. No `run`, `attempt` or `excerpt`. |
 
-Every other operation, except [`prepare`](#workspaces), is `refused` with
+Every other operation, except [`prepare` and `claim`](#workspaces), is `refused` with
 `backend_unavailable` and has no effect.
 
 ```sh
@@ -131,7 +131,7 @@ to run `backend` yourself. It is listed here because you can see it among the
 processes, and you can try it with one request on stdin.
 
 With `--config`, `mcp` offers only the [workspace tools](contract.md#workspace-operations)
-that the built-in backend implements: `prepare`. `wait_event` is listed with the
+that the built-in backend implements: `prepare` and `claim`. `wait_event` is listed with the
 reads and is always refused. `doctor` reports `backend` as `program`. Its `ok` shows that the backend
 process answers, not that a forge works.
 
@@ -139,23 +139,38 @@ process answers, not that a forge works.
 
 This part is **experimental**. `prepare` makes a Git worktree below `workspace_dir`,
 detached at the tip of `target_branch`, from a private clone below `state_dir`. The
-agent can edit its files. No operation lists, claims, previews, publishes or removes
-a workspace yet, so `lanes` answers with an empty list of workspaces. The empty list
-does not show that a `prepare` with an uncertain result made nothing.
+agent can edit its files. `lanes` lists the workspaces of the `principal`, and `claim`
+makes a connection the holder of one. No operation previews, publishes or removes a
+workspace yet.
 
-`prepare` needs [`[forge]`](#forge) with `kind = "forgejo"`, `state_dir`,
-`workspace_dir` and `principal`. With GitHub it is always refused. It fetches with the
-read token. With `mcp`, `git` must be in `/usr/local/bin`,
-`/usr/bin` or `/bin`.
+- `prepare` needs [`[forge]`](#forge) with `kind = "forgejo"`, `state_dir`,
+  `workspace_dir` and `principal`. With GitHub, `prepare` and `claim` are always refused.
+  It fetches with the read token. With `mcp`, `git` must be in `/usr/local/bin`,
+  `/usr/bin` or `/bin`.
+- `claim` and `lanes` need `state_dir` and `principal`. Without `state_dir`, `lanes`
+  lists no workspace. With `state_dir` and no `principal`, `lanes` and therefore
+  [`doctor`](#doctor) are refused.
+- The [holder and lease](contract.md#holder-and-lease) rules apply, with a lease of 30
+  minutes. When an MCP connection ends, its leases end too.
+- `lanes` leaves `path` out if the directory is no longer the worktree that was made.
+  It lists a workspace also after its repository has left the configuration file.
+- One record that cannot be read, such as a damaged one, makes `lanes` fail as a whole:
+  it is refused and lists nothing, also no other workspace. The `pr-guard: backend:` line
+  names the record.
+
+After a `prepare` with an uncertain result, look at `lanes`. An unfinished preparation
+is listed with `unresolved` `true` and no `path`. No request continues it, so
+[remove it by hand](#remove-a-workspace-by-hand). A `prepare` that still runs is listed
+with `unresolved` `false` and no `path`.
 
 Each workspace counts against `max_workspaces`, also an `unresolved` one, which a
 failed `prepare` can leave. At the limit, remove a workspace or raise the value.
 
-When the cause of a refused `prepare` can be on your side, the backend writes a line
-that starts with `pr-guard: backend:` to its stderr, without paths, addresses or tokens.
-`mcp` and `read` discard it, and `doctor` does not send `prepare`. To see it, send the
-request to
-[`backend`](#built-in-backend) yourself, with a `session` of your choice:
+With `kind = "forgejo"`, when `prepare` or `claim` answers `backend_unavailable` or an
+uncertain result, the backend writes a line that starts with `pr-guard: backend:` to its
+stderr, without paths, addresses or tokens. `mcp` and `read` discard it. `doctor` shows
+it for `lanes`, but does not send `prepare`. To see the line for `prepare`, send the
+request to [`backend`](#built-in-backend) yourself, with a `session` of your choice:
 
 ```sh
 printf '%s\n' '{"version":1,"session":"by-hand","operation":"prepare","arguments":{"repository":"sample"}}' |
@@ -184,8 +199,8 @@ sure that nothing uses the workspace. The commands run no Git, because Git there
 run a program that the agent put in the configuration.
 
 Each workspace has a record `workspaces/<handle>.json` below `state_dir`, with its
-`repository`. List them, also those without a directory, which a killed `prepare` can
-leave:
+`repository`. `lanes` shows the handles of your `principal`. List all records, also
+those of another principal or those that cannot be read:
 
 ```sh
 ls /var/lib/pr-guard/workspaces/*.json
@@ -277,6 +292,7 @@ The file is [TOML](https://toml.io/):
 ```toml
 version = 1
 state_dir = "/var/lib/pr-guard"
+principal = "agent"
 
 [[repositories]]
 alias = "sample"
@@ -285,9 +301,9 @@ alias = "sample"
 | Key | Meaning |
 | --- | --- |
 | `version` | Required. The number 1. |
-| `state_dir` | The [state directory](#state-directory), as an absolute path without `.` or `..` parts and without a trailing `/`. It can be absent. |
+| `state_dir` | The [state directory](#state-directory), as an absolute path without `.` or `..` parts and without a trailing `/`. It can be absent. With it, `lanes`, `claim` and `doctor` need `principal`. |
 | `forge` | The table [`[forge]`](#forge). It can be absent. |
-| `workspace_dir` | Where the [workspaces](#workspaces) are, in the form of `state_dir` and not equal to, inside or around it. pr-guard compares the text of the two paths and does not follow links. Its parent directory must exist. It can be absent. |
+| `workspace_dir` | Where the [workspaces](#workspaces) are, in the form of `state_dir` and not equal to, inside or around it. pr-guard compares the text of the two paths and does not follow links. Its parent directory must exist. If it exists itself, the rules of the [state directory](#state-directory) hold: no link, and only your account or root may write it. It can be absent. |
 | `principal` | Who owns the workspaces, in the form of an [alias](contract.md#repositories). See [Holder and lease](contract.md#holder-and-lease). It can be absent. |
 | `repositories` | A list of tables, one for each repository. It can be absent. |
 | `repositories.alias` | Required. An [alias](contract.md#repositories) that no other entry has. |
@@ -524,10 +540,13 @@ shows the same problem with the file, but does not read the token.
 ### State directory
 
 The built-in backend keeps its records, locks and private clones in `state_dir`, on
-Linux and macOS only. It creates the directory when [`prepare`](#workspaces) needs it.
+Linux and macOS only. It creates the directory when a
+[workspace operation](#workspaces), `lanes` or the end of an MCP connection needs it.
 
 - Use a directory on a local disk. Locks and safe replacement of files are not reliable
   on a network file system, and pr-guard will not detect one.
+- Run `doctor` and `read` with the account of the MCP server. A state directory that
+  another account creates, also root, is one that the server cannot use.
 - Its parent directory must exist. pr-guard creates the directory and everything
   in it readable only by your account. It does not change the mode of an existing one.
 - pr-guard refuses a state directory or record that is a link, or that another account
@@ -564,7 +583,7 @@ code is not 0. A refused backend read also has a
 [`reason`](contract.md#reasons). `backend` is `none` without a backend and
 `unknown` if the read does not identify it.
 
-With `--backend`, `doctor` reads `lanes` instead, which covers all visible
+With `--backend` or `--config`, `doctor` reads `lanes` instead, which covers all visible
 repositories. `backend` is `program` and there is no `note`. `doctor` copies up to
 64 KiB of the program's stderr to its own. The other commands discard it, because
 it can contain private data. `doctor` does not check the other reads. If one of

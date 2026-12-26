@@ -19,7 +19,7 @@ import (
 // Why Create made no workspace. A rewritten target branch is a *RewrittenError.
 // Only after ErrUnresolved can something of the request be left.
 var (
-	ErrUnavailable = errors.New("cannot create a workspace")
+	ErrUnavailable = errors.New("cannot use the workspaces")
 	ErrStaleBase   = errors.New("the base is not the tip of the target branch")
 	ErrLimit       = errors.New("the repository has as many workspaces as it may have")
 	ErrUnresolved  = errors.New("the new workspace is unresolved and needs the operator")

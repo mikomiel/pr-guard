@@ -30,6 +30,6 @@ go back to an earlier step.
 - No included backend changes a pull request. Without a backend, pr-guard answers
   with example data.
 - The built-in Forgejo backend is experimental. It reads pull requests and checks
-  with a read token and creates local workspaces. It cannot
+  with a read token, and creates, lists and claims local workspaces. It cannot
   [publish yet](https://github.com/mikomiel/pr-guard/issues/106). Read
   [what it protects and what it does not](design/built-in-backend-trust.md).
