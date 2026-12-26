@@ -108,6 +108,7 @@ The file is [TOML](https://toml.io/):
 
 ```toml
 version = 1
+state_dir = "/var/lib/pr-guard"
 
 [[repositories]]
 alias = "sample"
@@ -116,6 +117,7 @@ alias = "sample"
 | Key | Meaning |
 | --- | --- |
 | `version` | Required. The number 1. |
+| `state_dir` | The [state directory](#state-directory), as an absolute path without `.` or `..` parts and without a trailing `/`. It can be absent. |
 | `repositories` | A list of tables, one for each repository. It can be absent. |
 | `repositories.alias` | Required. An [alias](contract.md#repositories) that no other entry has. |
 
@@ -140,6 +142,21 @@ and exits with 3. It never prints a value from the file. It shows a key name onl
 has at most 32 lowercase letters, underscores and hyphens, because another name could
 be a misplaced secret. So an unknown key with another name has no name and no line in
 the message. `doctor --config` shows the same problem.
+
+### State directory
+
+The built-in backend is planned to keep its records and locks in `state_dir`, on
+Linux and macOS only. No operation uses it yet, so pr-guard does not create it now.
+
+- Use a directory on a local disk. Locks and safe replacement of files are not reliable
+  on a network file system, and pr-guard will not detect one.
+- Its parent directory must exist. pr-guard will create the directory and everything
+  in it readable only by your account. It will not change the mode of an existing one.
+- pr-guard will refuse a state directory or record that is a link, or that another account
+  than yours or root can write. It will not check the parent directories or access
+  control lists. Make sure that only you can read and change the files.
+- Do not remove or edit files in it. pr-guard cannot tell a lost or unmounted directory
+  from a new one: it creates an empty one and finds no records.
 
 ## Doctor
 
