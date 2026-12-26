@@ -26,6 +26,6 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      - uses: mikomiel/merge-guard@e7967c07fa04edab09f7a5028cefaedccccf91a3
+      - uses: mikomiel/merge-guard@35aa15cb9630eb4698ac233ae2d7bfdfe3d69af6
         with:
           mode: review
