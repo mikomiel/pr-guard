@@ -32,18 +32,17 @@ func TestLoad(t *testing.T) {
 	}
 	// "marker" stands for a value or a key that must not appear in an error.
 	for content, want := range map[string]string{
-		"":                                              "key version is missing",
-		"Version = 1":                                   "key version is missing",
-		"version = 2\nmarker9 = 1":                      "key version must be the number 1",
-		`version = "marker"`:                            "key version must be the number 1",
-		"version = 1.0":                                 "key version must be the number 1",
-		"version=1\nstate_dir=\"marker\"":               "unknown key state_dir",
-		"version=1\nstate-dir=\"marker\"":               "unknown key state-dir",
-		"version=1\nVersion=2":                          "unknown key, not shown because of its form",
-		"version=1\nmarker9=1":                          "unknown key, not shown because of its form",
-		"version=1\n[marker]":                           "unknown key marker", // A plain name is shown.
-		one + "token = \"marker\"":                      "unknown key token in entry 1 of repositories",
-		one + "Alias = \"marker\"":                      "unknown key in entry 1 of repositories, not shown because of its form",
+		"":                                "key version is missing",
+		"Version = 1":                     "key version is missing",
+		"version = 2\nmarker9 = 1":        "key version must be the number 1",
+		`version = "marker"`:              "key version must be the number 1",
+		"version = 1.0":                   "key version must be the number 1",
+		"version=1\nstate-dir=\"marker\"": "unknown key state-dir",
+		"version=1\nVersion=2":            "unknown key, not shown because of its form",
+		"version=1\nmarker9=1":            "unknown key, not shown because of its form",
+		"version=1\n[marker]":             "unknown key marker", // A plain name is shown.
+		one + "token = \"marker\"":        "unknown key token in entry 1 of repositories",
+		one + "Alias = \"marker\"":        "unknown key in entry 1 of repositories, not shown because of its form",
 		`version=1` + "\n" + `repositories="marker"`:    "key repositories must be a list of [[repositories]] tables",
 		`version=1` + "\n" + `repositories=["marker"]`:  "key repositories must be a list of [[repositories]] tables",
 		"version=1\n[repositories]\nalias=\"marker\"":   "key repositories must be a list of [[repositories]] tables",
@@ -65,6 +64,16 @@ func TestLoad(t *testing.T) {
 		cfg, err := Load(write(t, content))
 		if cfg != nil || err == nil || err.Error() != want {
 			t.Errorf("%.80q: %+v, %v", content, cfg, err)
+		}
+	}
+	cfg, err := Load(write(t, "version=1\nstate_dir=\"/synthetic/state\""))
+	if err != nil || cfg.StateDir != "/synthetic/state" {
+		t.Errorf("state_dir: %+v, %v", cfg, err)
+	}
+	for _, value := range []string{`7`, `""`, `"marker"`, `"~/marker"`, `"/marker/"`, `"/a/../marker"`, `"/marker\u0000"`} {
+		cfg, err := Load(write(t, "version=1\nstate_dir="+value))
+		if cfg != nil || err == nil || err.Error() != "key state_dir must be an absolute path without . or .. parts and without a trailing separator" {
+			t.Errorf("%s: %+v, %v", value, cfg, err)
 		}
 	}
 	dir := t.TempDir()
