@@ -18,6 +18,7 @@ import (
 
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/forge"
 )
 
 const (
@@ -456,5 +457,49 @@ func TestNextStep(t *testing.T) {
 		if got := ask(t, cfg, "workflow_status", `{"pull_request":7}`); got != revision+tc.want {
 			t.Errorf("%s: %s", name, got)
 		}
+	}
+}
+
+// Only the newest approval or change request of each reviewer on the head can
+// block.
+func TestFindingsAnswered(t *testing.T) {
+	const approved, changes, comment = forge.ReviewApproved, forge.ReviewChangesRequested, forge.ReviewComment
+	review := func(id, author int64, state string) forge.Review {
+		return forge.Review{ID: id, Author: author, State: state, Commit: head}
+	}
+	first := review(1, 1, changes)
+	dismissed := func(r forge.Review) forge.Review { r.Dismissed = true; return r }
+	old := func(r forge.Review) forge.Review { r.Commit = strings.Repeat("b", 40); return r }
+	for name, tc := range map[string]struct {
+		reviews []forge.Review
+		want    int // blocking findings
+	}{
+		"alone":                 {[]forge.Review{first}, 1},
+		"then approved":         {[]forge.Review{first, review(2, 1, approved)}, 0},
+		"newest first":          {[]forge.Review{review(2, 1, approved), first}, 0},
+		"approved before":       {[]forge.Review{review(1, 1, approved), review(2, 1, changes)}, 1},
+		"asked twice":           {[]forge.Review{first, review(2, 1, changes)}, 1},
+		"then a comment":        {[]forge.Review{first, review(2, 1, comment)}, 1},
+		"another one approved":  {[]forge.Review{first, review(2, 2, approved)}, 1},
+		"dismissed approval":    {[]forge.Review{first, dismissed(review(2, 1, approved))}, 0},
+		"dismissed on GitHub":   {[]forge.Review{first, dismissed(review(2, 1, comment))}, 0},
+		"approved another head": {[]forge.Review{first, old(review(2, 1, approved))}, 1},
+		"unknown author":        {[]forge.Review{review(1, 0, changes), review(2, 0, approved)}, 1},
+	} {
+		got := 0
+		for _, finding := range findings(tc.reviews, head, "") {
+			if finding.Blocking {
+				got++
+			}
+		}
+		if got != tc.want {
+			t.Errorf("%s: %d blocking, want %d", name, got, tc.want)
+		}
+	}
+	// Only a change request is replaced: the text of an approval stays.
+	approval := review(1, 1, approved)
+	approval.Body = "fine"
+	if got := findings([]forge.Review{approval, review(2, 1, approved)}, head, ""); len(got) != 1 {
+		t.Errorf("approval: %+v", got)
 	}
 }
