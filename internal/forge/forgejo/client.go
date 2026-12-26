@@ -33,6 +33,16 @@ var (
 	token    = regexp.MustCompile(`^[!-~]+$`)
 )
 
+// reviewStates has every review state of Forgejo. An empty value is a review
+// that is not submitted.
+var reviewStates = map[string]string{
+	"APPROVED":        forge.ReviewApproved,
+	"COMMENT":         forge.ReviewComment,
+	"REQUEST_CHANGES": forge.ReviewChangesRequested,
+	"PENDING":         "",
+	"REQUEST_REVIEW":  "",
+}
+
 // Client is a forge.Reader for one server.
 type Client struct {
 	base  *url.URL
@@ -136,6 +146,50 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 		}
 		return rows, header.Get("X-Total-Count"), nil
 	})
+}
+
+// Reviews reads the reviews of a pull request with one request. A read in pages
+// can lose a row without a change of the count: a review request goes away when
+// its user answers. Without page, Forgejo sends every row. It counts the drafts
+// of other users but does not send them, so such a draft makes this fail. The
+// rows that are not submitted go only after the list proved to be whole.
+func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forge.Review, error) {
+	const what = "reviews"
+	parts, err := split(repo)
+	if err != nil || number <= 0 {
+		return nil, errors.New("read reviews: bad repository name or number")
+	}
+	path := c.base.JoinPath("api/v1/repos", parts[0], parts[1], "pulls", strconv.FormatInt(number, 10), "reviews")
+	var reply *[]struct {
+		ID        int64   `json:"id"`
+		State     string  `json:"state"`
+		Commit    *string `json:"commit_id"`
+		Dismissed *bool   `json:"dismissed"`
+		Body      *string `json:"body"`
+		Comments  *int64  `json:"comments_count"`
+	}
+	header, err := c.get(ctx, what, path, &reply)
+	if err != nil {
+		return nil, err
+	}
+	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
+	if reply == nil || header.Get("X-Total-Count") != strconv.Itoa(len(*reply)) {
+		return nil, invalid
+	}
+	var rows []forge.Review
+	for _, row := range *reply {
+		state, known := reviewStates[row.State]
+		if row.ID <= 0 || !known || row.Commit == nil || row.Dismissed == nil || row.Body == nil ||
+			row.Comments == nil || *row.Comments < 0 {
+			return nil, invalid
+		}
+		if state == "" {
+			continue
+		}
+		rows = append(rows, forge.Review{ID: row.ID, State: state, Commit: *row.Commit,
+			Dismissed: *row.Dismissed, Body: *row.Body, LineComments: *row.Comments})
+	}
+	return rows, nil
 }
 
 func ascending() func(forge.Status) bool {

@@ -52,6 +52,9 @@ type Reader interface {
 	// itself, so a failed entry is a failure if its name is required, even if the
 	// forge lets it fail.
 	Statuses(ctx context.Context, repo, commit string) ([]Status, error)
+	// Reviews returns every submitted review of a pull request. A review that
+	// is not submitted never leaves the driver.
+	Reviews(ctx context.Context, repo string, number int64) ([]Review, error)
 }
 
 // Pull is a pull request.
@@ -61,6 +64,23 @@ type Pull struct {
 	Base   string // branch name
 	State  string // contract.StateOpen, StateClosed or StateMerged
 	Draft  bool
+}
+
+// The states of a submitted review.
+const (
+	ReviewApproved         = "approved"
+	ReviewComment          = "comment"
+	ReviewChangesRequested = "changes_requested"
+)
+
+// Review is one review of a pull request. Anyone who can comment writes Body.
+type Review struct {
+	ID           int64  // the newest review has the largest
+	State        string // a Review constant
+	Commit       string // the commit ID that was reviewed
+	Dismissed    bool
+	Body         string
+	LineComments int64 // comments on lines, which Body does not have
 }
 
 // Status is one entry of the check results of a commit.

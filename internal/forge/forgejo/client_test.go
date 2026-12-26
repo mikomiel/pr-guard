@@ -291,3 +291,111 @@ func TestCaptured(t *testing.T) {
 		t.Errorf("%s: a skipped job or an entry of a program is missing", file)
 	}
 }
+
+const reviewRow = `{"id":1,"state":"COMMENT","commit_id":"","dismissed":false,"body":"","comments_count":0}`
+
+func TestReviews(t *testing.T) {
+	var body, count string
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		// With a page, a row can move to a page that was read before.
+		if r.URL.Path != "/sub/api/v1/repos/o/r/pulls/7/reviews" || r.URL.RawQuery != "" {
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		w.Header().Set("X-Total-Count", count)
+		io.WriteString(w, body)
+	})
+	// More rows than a page has.
+	var rows []string
+	var want []forge.Review
+	for id := 1; id <= 60; id++ {
+		rows = append(rows, strings.Replace(reviewRow, `"id":1`, `"id":`+strconv.Itoa(id), 1))
+		want = append(want, forge.Review{ID: int64(id), State: forge.ReviewComment})
+	}
+	// Every state, and two reviews that are not submitted. They count for the
+	// whole list and then stay in the driver.
+	for i, state := range []string{"APPROVED", "PENDING", "REQUEST_CHANGES", "REQUEST_REVIEW"} {
+		row := strings.Replace(reviewRow, `"id":1`, `"id":`+strconv.Itoa(61+i), 1)
+		rows = append(rows, strings.Replace(row, "COMMENT", state, 1))
+	}
+	want = append(want, forge.Review{ID: 61, State: forge.ReviewApproved},
+		forge.Review{ID: 63, State: forge.ReviewChangesRequested})
+	body, count = "["+strings.Join(rows, ",")+"]", "64"
+	got, err := c.Reviews(t.Context(), "o/r", 7)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v, %v", got, err)
+	}
+	for name, test := range map[string]struct{ body, count string }{
+		"a missing row":  {"[" + reviewRow + "]", "2"},
+		"a row too many": {"[" + reviewRow + "]", "0"},
+		"null":           {"null", "0"},
+		"no count":       {"[]", ""},
+	} {
+		body, count = test.body, test.count
+		got, err := c.Reviews(t.Context(), "o/r", 7)
+		check(t, err, forge.ErrInvalid)
+		if got != nil {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+	for _, change := range [][2]string{
+		{`"id":1,`, ``}, {`"state":"COMMENT",`, ``}, {`"COMMENT"`, `"OTHER"`}, {`"commit_id":"",`, ``},
+		{`"dismissed":false,`, ``}, {`"body":"",`, ``}, {`,"comments_count":0`, ``}, {`:0}`, `:-1}`},
+	} {
+		body, count = "["+strings.Replace(reviewRow, change[0], change[1], 1)+"]", "1"
+		_, err := c.Reviews(t.Context(), "o/r", 7)
+		check(t, err, forge.ErrInvalid)
+	}
+	if _, err := c.Reviews(t.Context(), "o/r", 0); err == nil {
+		t.Error("number 0 accepted")
+	}
+}
+
+// Every captured list of reviews must decode. The capture left out the members
+// body and comments_count, so this test adds them.
+func TestCapturedReviews(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v15-reviews.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replies []struct {
+		Request string         `json:"request"`
+		Body    jsontext.Value `json:"body"`
+	}
+	if err := json.Unmarshal(raw, &replies); err != nil {
+		t.Fatal(err)
+	}
+	lists := 0
+	for _, reply := range replies {
+		if !strings.Contains(reply.Request, "/reviews") {
+			continue
+		}
+		var sent []map[string]any
+		if err := json.Unmarshal(reply.Body, &sent); err != nil {
+			t.Fatal(err)
+		}
+		submitted := 0
+		for _, row := range sent {
+			row["body"], row["comments_count"] = "", 0
+			if row["state"] != "REQUEST_REVIEW" && row["state"] != "PENDING" {
+				submitted++
+			}
+		}
+		body, err := json.Marshal(sent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Total-Count", strconv.Itoa(len(sent)))
+			w.Write(body)
+		})
+		got, err := c.Reviews(t.Context(), "o/r", 11)
+		if err != nil || len(got) != submitted {
+			t.Fatalf("%s: %d rows, %v", reply.Request, len(got), err)
+		}
+		lists++
+	}
+	if lists == 0 {
+		t.Error("no list")
+	}
+}
