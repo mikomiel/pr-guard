@@ -28,10 +28,7 @@ const (
 	maxReads     = 3
 )
 
-var (
-	commitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	token    = regexp.MustCompile(`^[!-~]+$`)
-)
+var token = regexp.MustCompile(`^[!-~]+$`)
 
 // reviewStates has every review state of Forgejo. An empty value is a review
 // that is not submitted.
@@ -95,7 +92,7 @@ func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pul
 	}
 	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
 	if reply.Number == nil || *reply.Number != number || reply.State == nil || reply.Merged == nil || reply.Draft == nil ||
-		!commitID.MatchString(reply.Head.SHA) || reply.Base.Ref == "" {
+		!contract.IsCommit(reply.Head.SHA) || reply.Base.Ref == "" {
 		return forge.Pull{}, invalid
 	}
 	state := *reply.State
@@ -112,7 +109,7 @@ func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pul
 func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Status, error) {
 	const what = "statuses"
 	parts, err := split(repo)
-	if err != nil || !commitID.MatchString(commit) {
+	if err != nil || !contract.IsCommit(commit) {
 		return nil, errors.New("read statuses: bad repository name or commit ID")
 	}
 	path := c.base.JoinPath("api/v1/repos", parts[0], parts[1], "statuses", commit)

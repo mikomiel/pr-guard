@@ -129,6 +129,10 @@ func TestPull(t *testing.T) {
 	if pull, err := read(merged); err != nil || pull.State != "merged" {
 		t.Errorf("merged: %+v, %v", pull, err)
 	}
+	sha256 := strings.Repeat("a", 64)
+	if pull, err := read(strings.Replace(body, head, sha256, 1)); err != nil || pull.Head != sha256 {
+		t.Errorf("SHA-256: %+v, %v", pull, err)
+	}
 	for name, change := range map[string][2]string{
 		"number":     {`"number": 7`, `"number": 8`},
 		"state":      {`"state": "open"`, `"state": "locked"`},

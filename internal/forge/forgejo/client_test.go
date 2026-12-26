@@ -116,12 +116,17 @@ func TestPull(t *testing.T) {
 			t.Errorf("%s: %+v, %v", body, got, err)
 		}
 	}
+	sha256 := strings.Repeat("a", 64)
+	body = strings.Replace(good, sha, sha256, 1)
+	if got, err := c.Pull(t.Context(), "o/r.x", 7); err != nil || got.Head != sha256 {
+		t.Errorf("SHA-256: %+v, %v", got, err)
+	}
 	for _, repo := range []string{"o", "o/r/x", "o/..", "./r", "o/r?x", "o/%2e", "/r"} {
 		if _, err := c.Pull(t.Context(), repo, 7); err == nil || errors.Is(err, forge.ErrInvalid) {
 			t.Errorf("%s: %v", repo, err)
 		}
 	}
-	for _, commit := range []string{"main", sha[:39], strings.ToUpper(sha)} {
+	for _, commit := range []string{"main", sha[:39], sha + "a", strings.ToUpper(sha)} {
 		if _, err := c.Statuses(t.Context(), "o/r", commit); err == nil || errors.Is(err, forge.ErrInvalid) {
 			t.Errorf("%s: %v", commit, err)
 		}

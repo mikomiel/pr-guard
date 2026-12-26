@@ -26,10 +26,7 @@ const (
 	maxBody      = 16 << 20 // a check run holds up to 64 KiB of text of its app
 )
 
-var (
-	commitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	token    = regexp.MustCompile(`^[!-~]+$`)
-)
+var token = regexp.MustCompile(`^[!-~]+$`)
 
 // Client is a forge.Reader for github.com.
 type Client struct {
@@ -88,7 +85,7 @@ func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pul
 	}
 	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
 	if reply.Number == nil || *reply.Number != number || reply.State == nil || reply.Merged == nil || reply.Draft == nil ||
-		!commitID.MatchString(reply.Head.SHA) || reply.Base.Ref == "" || !strings.EqualFold(reply.Base.Repo.FullName, repo) {
+		!contract.IsCommit(reply.Head.SHA) || reply.Base.Ref == "" || !strings.EqualFold(reply.Base.Repo.FullName, repo) {
 		return forge.Pull{}, invalid
 	}
 	state := *reply.State
