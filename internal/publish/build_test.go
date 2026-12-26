@@ -117,12 +117,27 @@ func at(t *testing.T, name string, act func()) {
 }
 
 // conflict leaves "a" in conflict.
-func conflict(f *fixture) {
+func conflict(f *fixture) { conflictWith(f, func() { f.write("a", "theirs\n") }) }
+
+func conflictWith(f *fixture, theirs func()) {
 	f.write("a", "mine\n")
 	f.run("stash", "--quiet")
-	f.write("a", "theirs\n")
+	theirs()
 	f.run("commit", "--quiet", "--all", "-m", "next")
 	sandbox.Git(f.t.Context(), f.repo.WorkTree, "stash", "pop").Run() // It fails with the conflict.
+}
+
+// inExample writes "a" while it is in conflict. The commit has the example in it.
+func inExample(content string) func(*fixture) {
+	return func(f *fixture) {
+		conflictWith(f, func() { f.write("a", example) })
+		f.write("a", content)
+	}
+}
+
+// left writes what remains of a conflict after a partial edit.
+func left(content string) func(*fixture) {
+	return func(f *fixture) { conflict(f); f.write("a", content) }
 }
 
 // Each change with the paths that name it and with what the commit changes.
@@ -166,6 +181,16 @@ var changes = map[string]struct {
 		f.run("mv", "a", "moved")
 		f.write("copy", example)
 	}, "doc n a moved copy", "D a A copy M doc A moved A n"},
+	"markers that were there, in a file that moved and changed": {func(f *fixture) {
+		f.run("mv", "doc", "doc2")
+		f.write("doc2", "New.\r\n"+strings.ReplaceAll(example, "\n", "\r\n"))
+	}, "doc doc2", "D doc A doc2"},
+	"a conflict that was resolved, with an example": {inExample("mine\n" + example + example), "a", "M a"},
+	"a conflict that was resolved in a new name for a file": {func(f *fixture) {
+		conflictWith(f, func() { f.remove("a"); f.write("doc", example+"=======\n") })
+		f.remove("doc")
+		f.write("a", example+"=======\n")
+	}, "a doc", "A a D doc"},
 }
 
 // draft builds a commit without moving HEAD.
@@ -229,6 +254,14 @@ func TestBuildRefused(t *testing.T) {
 			f.run("update-index", "--assume-unchanged", "a")
 			f.write("a", "hidden\n")
 		}, paths: "a", want: `hides its change: "a"`},
+		"conflict without its start": {change: left("theirs\n=======\nmine\n>>>>>>> x\n"),
+			paths: "a", want: `markers are left in "a"`},
+		"conflict without its middle": {change: left("<<<<<<< x\ntheirs\nmine\n>>>>>>> x\n"),
+			paths: "a", want: `markers are left in "a"`},
+		"conflict without its end": {change: left("<<<<<<< x\ntheirs\n=======\nmine\n"),
+			paths: "a", want: `markers are left in "a"`},
+		"conflict base line": {change: left("theirs\n||||||| base\nmine\n"),
+			paths: "a", want: `markers are left in "a"`},
 		"not named":    {change: func(f *fixture) { edit(f); f.write("n", "n") }, paths: "a", want: `not named: "n"`},
 		"not a change": {change: edit, paths: "a f", want: `not a change: "f"`},
 		"nothing to commit": {change: func(f *fixture) { edit(f); f.run("add", "a"); f.write("a", "one\n") },
@@ -237,6 +270,16 @@ func TestBuildRefused(t *testing.T) {
 			paths: "a", want: `hides its change: "a"`},
 		"below a link": {change: func(f *fixture) { f.remove("d"); f.write("e/b", "two\n"); f.link("e", "d") },
 			paths: "d d/b e/b", want: `symbolic link: "d/b"`},
+		"markers": {change: func(f *fixture) { f.write("a", example) }, paths: "a", want: `markers are left in "a"`},
+		"another conflict in place of the example": {change: func(f *fixture) {
+			f.write("doc", strings.Replace(example, "two", "three", 1))
+		}, paths: "doc", want: `markers are left in "doc"`},
+		"a conflict with the lines of the example": {change: inExample(strings.Replace(example, "two", "theirs", 1)),
+			paths: "a", want: `markers are left in "a"`},
+		"a part of the example": {change: inExample(strings.TrimSuffix(example, ">>>>>>> theirs\n")),
+			paths: "a", want: `markers are left in "a"`},
+		"a conflict around the example": {change: inExample("<<<<<<< x\n" + example),
+			paths: "a", want: `markers are left in "a"`},
 		"name that Git skips": {change: func(f *fixture) { f.write("git~1", "x") }, paths: "git~1", want: "does not accept"},
 		"edit before the hash": {change: edit, paths: "a", want: ErrStale.Error(),
 			act: func(f *fixture) { f.write("a", "later") }},
