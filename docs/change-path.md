@@ -1,0 +1,34 @@
+# From task to deployment
+
+This page shows which steps of a change pr-guard covers. It covers two of seven:
+the workspace and the pull request. pr-guard does not merge or deploy.
+
+![Seven steps from task to deployment. pr-guard covers only workspace and pull request. The list below gives each step and its owner.](change-path.svg)
+
+## The steps and their owners
+
+1. **Task**: you or your task tracker.
+2. **Workspace**: the part of pr-guard. Its tools ask your backend program to do the work.
+3. **Pull request**: the part of pr-guard. Its tools ask your backend program to do the work.
+4. **CI**: your CI. pr-guard can only read its result.
+5. **Review**: a person or a review tool. pr-guard can only read review findings, if
+   the backend returns them.
+6. **Merge decision**: a person, or [merge-guard](https://github.com/mikomiel/merge-guard), a separate project.
+7. **Deployment**: outside pr-guard. Your deployment tool or a person does it.
+
+The picture is simplified. CI and review can run at the same time, and a change can
+go back to an earlier step.
+
+## What is available
+
+- To change a workspace or a pull request, you need a
+  [backend program](contract.md#backend-programs) that you write. The
+  [workspace tools](contract.md#workspace-operations) for this work over MCP only.
+  They have no command line form.
+- To read a pull request and its CI, you can also use the [command line](cli.md). An
+  included [example backend](../examples/gh-backend/README.md) reads GitHub.
+- No included backend changes a workspace or a pull request. Without a backend,
+  pr-guard answers with example data.
+- A [built-in Forgejo backend](https://github.com/mikomiel/pr-guard/issues/106) is
+  planned. It is not available. Read
+  [what it protects and what it does not](design/built-in-backend-trust.md).

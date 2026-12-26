@@ -36,7 +36,7 @@ for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/re
              "internal/adapter/server.go", "internal/adapter/program.go", "internal/adapter/program_unix.go",
              "internal/adapter/program_test.go", "internal/adapter/new.go", "internal/adapter/AGENTS.md",
              "cmd/pr-guard/main.go", "cmd/pr-guard/backend.go", "cmd/pr-guard/main_test.go",
-             "internal/backend/backend.go", "internal/backend/backend_test.go",
+             "internal/backend/backend.go", "internal/backend/backend_test.go", "internal/config/config.go",
              "internal/contract/AGENTS.md", "internal/contract/testdata/fuzz/FuzzRead/1",
              "internal/sandbox/AGENTS.md", "internal/sandbox/other/x.go",
              "docs/usage/AGENTS.md", "docs/usage/SECURITY.md", "docs/usage/CLAUDE.md", "docs/usage/LICENSE.md",
@@ -61,9 +61,10 @@ for package in ("internal/backend", "internal/checks", "internal/config", "inter
 
 # The sandbox can change without a person only while it is test code. Its own
 # import test is in the same directory, so check it here too.
-program = [path for root in ("cmd", "internal/adapter", "internal/backend", "internal/contract") for path in Path(root).rglob("*.go")
+program = [path for root in ("cmd", "internal/adapter", "internal/backend", "internal/config", "internal/contract") for path in Path(root).rglob("*.go")
            if not path.name.endswith("_test.go")]
 assert Path("internal/adapter/server.go") in program and Path("internal/backend/backend.go") in program
+assert Path("internal/config/config.go") in program
 for path in program:
     assert "internal/sandbox" not in path.read_text(), path
 
@@ -88,11 +89,9 @@ assert gate.count("persist-credentials: false") == 1 and "mode: review" in gate
 revision = re.compile(r"(?:mikomiel/merge-guard(?:/actions/[\w-]+)?@|repository: mikomiel/merge-guard\n +ref: |"
                       r"\.policy-engine checkout --detach )(\S+)")
 engine_head = Path(".policy-engine/.git/HEAD").read_text().strip()
-for source in (workflows / "ci.yml", workflows / rules.review_workflow, workflows / rules.merge_workflow,
-               Path("CONTRIBUTING.md")):
-    assert revision.findall(source.read_text()) == [engine_head], source
-# release-verify and release-finalize.
-assert revision.findall((workflows / "release.yml").read_text()) == [engine_head] * 2
+for source in (*(workflows / name for name in ("ci.yml", "release.yml", "release-archives.yml",
+                                               rules.review_workflow, rules.merge_workflow)), Path("CONTRIBUTING.md")):
+    assert set(revision.findall(source.read_text())) == {engine_head}, source
 
 head = "1" * 40
 bot = {"type": "Bot", "id": 351676210, "login": "ecomwizards-gandalf[bot]"}

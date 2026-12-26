@@ -1044,11 +1044,12 @@ A refused request changes nothing. In three cases, a repeat alone does not help:
 #### Files in the way
 
 An ignored file can be the only copy of local data, and Git can overwrite it without a
-message. A backend checks for it before Git touches the workspace. The same holds for an
-untracked file, and for a file where the merge needs a directory, or the opposite. There
-is one exception to `local_changes`: if `refresh` answers `conflicted` for local changes
-in this workspace, it does so for an untracked file too, with the file in `paths`. Move
-or delete the file, then repeat. A held merge stays held after a refusal.
+message. So a merge, fast-forward, checkout or `abort` that would overwrite or remove an
+ignored or untracked file changes nothing: `refused`, `local_changes`, and a problem
+names the file. The same holds for a file where the merge needs a directory, or the
+opposite. There is one exception: if `refresh` answers `conflicted` for local changes in
+this workspace, it does so for such a file too, with the file in `paths`. Move or delete
+the file, then repeat. A held merge stays held after a refusal.
 
 #### Conflicts without markers
 
