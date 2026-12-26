@@ -19,13 +19,21 @@ import (
 // paths. The commit takes each file as it is on disk, also if the index has
 // another content.
 //
+// built stores these three values in the record. It is called before HEAD can
+// name the commit, with the index entries of the paths that had one. After its
+// error, HEAD does not move. It is called again with empty values if HEAD did not
+// move, and without the entries when the index has the commit. keep is the lock
+// file of the record. Git holds it open while it moves HEAD, also if this process
+// is killed.
+//
 // Without a commit ID, an error means that Commit changed neither the index nor
-// HEAD. With one, HEAD has, or may have, moved to that commit and the index was
-// not updated.
+// HEAD. With one, HEAD has, or may have, moved to that commit, and the index or
+// the record can be behind.
 //
 // The index is replaced under index.lock, as Git does it. If the process is
 // killed, that file stays and pr-guard does not remove it.
-func Commit(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, req contract.PublishRequest, author, committer Identity) (string, error) {
+func Commit(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, req contract.PublishRequest, author, committer Identity,
+	keep *os.File, built func(parent, commit string, before map[string]string) error) (string, error) {
 	temp, err := os.MkdirTemp("", "pr-guard-index-")
 	if err != nil {
 		return "", err
@@ -37,11 +45,33 @@ func Commit(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, req contr
 	if err != nil {
 		return "", err
 	}
-	return w.record(ctx, d)
+	before := map[string]string{}
+	for _, name := range req.Paths {
+		if entry := d.before[name]; entry != "" {
+			before[name] = entry
+		}
+	}
+	step("built")
+	if err := built(d.head, d.commit, before); err != nil {
+		return "", err
+	}
+	commit, err := w.record(ctx, d, keep)
+	switch {
+	case commit == "":
+		// The record must not name a commit that HEAD never had.
+		if stored := built("", "", nil); stored != nil {
+			err = errors.Join(err, stored)
+		}
+	case err == nil:
+		step("indexed")
+		// Else Settle would take a later change of the index for the old one.
+		err = built(d.head, commit, nil)
+	}
+	return commit, err
 }
 
 // record moves HEAD to the commit and updates the index of the workspace.
-func (w writer) record(ctx context.Context, d draft) (string, error) {
+func (w writer) record(ctx context.Context, d draft, keep *os.File) (string, error) {
 	step("lock")
 	lock, err := w.lockIndex()
 	if err != nil {
@@ -72,7 +102,8 @@ func (w writer) record(ctx context.Context, d draft) (string, error) {
 	}
 
 	step("ref")
-	if _, err := w.run(ctx, lock.next, nil, "update-ref", "HEAD", d.commit, d.head); err != nil {
+	if _, err := w.git.Run(ctx, gitcmd.Command{Repo: w.repo, Index: lock.next, Keep: keep,
+		Args: []string{"update-ref", "HEAD", d.commit, d.head}}); err != nil {
 		// Git can fail or be stopped after the move, so look.
 		tip, readErr := w.run(context.WithoutCancel(ctx), lock.next, nil, "rev-parse", "--verify", "HEAD")
 		switch {
@@ -84,6 +115,7 @@ func (w writer) record(ctx context.Context, d draft) (string, error) {
 			return "", ErrStale
 		}
 	}
+	step("moved")
 	if err := lock.replace(); err != nil {
 		return d.commit, err
 	}

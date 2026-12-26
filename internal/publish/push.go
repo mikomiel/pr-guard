@@ -182,12 +182,10 @@ func (d Delivery) newCommits(ctx context.Context) ([]string, error) {
 	}
 	args := []string{"rev-list", "--reverse", "--topo-order", d.Commit, "^" + d.Target}
 	if d.Expected != contract.TipAbsent {
-		_, err := d.git(ctx, gitcmd.Command{Args: []string{"merge-base", "--is-ancestor", d.Expected, d.Commit}})
-		// Not errors.As: a refusal of the clone can wrap an exit status 1.
-		if exit, ok := err.(*gitcmd.ExitError); ok && exit.Code == 1 {
-			return nil, ErrNotContained
-		} else if err != nil {
+		if found, err := d.contains(ctx, d.Expected, d.Commit); err != nil {
 			return nil, workspace.Hide(ctx, errCommits, err)
+		} else if !found {
+			return nil, ErrNotContained
 		}
 		args = append(args, "^"+d.Expected)
 	}
@@ -211,13 +209,25 @@ func (d Delivery) confirm(ctx context.Context) (string, error) {
 	case tip == contract.TipAbsent:
 		return tip, ErrUnknown
 	}
-	// The commit can be below a newer one. This gets the objects and writes no ref.
-	if _, err := d.remote(ctx, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
-		d.Remote.URL, d.ref()); err != nil {
-		return tip, ErrUnknown
-	}
-	if _, err := d.git(ctx, gitcmd.Command{Args: []string{"merge-base", "--is-ancestor", d.Commit, tip}}); err != nil {
+	if found, err := d.below(ctx, d.Commit, tip); err != nil || !found {
 		return tip, ErrUnknown
 	}
 	return tip, nil
+}
+
+// below reports whether the history of tip, a commit of the remote branch, has
+// the commit. It can be below newer ones. The fetch gets the objects and writes
+// no ref.
+func (d Delivery) below(ctx context.Context, commit, tip string) (bool, error) {
+	if _, err := d.remote(ctx, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+		d.Remote.URL, d.ref()); err != nil {
+		return false, err
+	}
+	return d.contains(ctx, commit, tip)
+}
+
+// contains reports whether the history of tip has the commit. It reads only the
+// clone.
+func (d Delivery) contains(ctx context.Context, commit, tip string) (bool, error) {
+	return workspace.IsAncestor(ctx, d.Hooks.Git, d.Hooks.Repo, commit, tip)
 }
