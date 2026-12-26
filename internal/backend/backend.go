@@ -1,9 +1,10 @@
 // Package backend is the built-in backend that --config selects. The adapter
-// starts it as a backend program, once for each request. It is only a skeleton:
-// it knows the aliases of the repositories and contacts no forge.
+// starts it as a backend program, once for each request. It answers reads from a
+// Forgejo server and has no workspace operations yet.
 package backend
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
@@ -26,11 +27,18 @@ type request struct {
 	Arguments jsontext.Value     `json:"arguments"`
 }
 
-type handler func(*config.Config, request) (contract.Response, error)
+// A handler returns an error only if it cannot read the request.
+type handler func(context.Context, *config.Config, request) (contract.Response, error)
 
 // The operations that the backend implements. These two maps are the only list.
 var (
-	reads = map[contract.Operation]handler{contract.Lanes: lanes}
+	reads = map[contract.Operation]handler{
+		contract.Lanes:               lanes,
+		contract.Status:              pullRead(status),
+		contract.PublishRequirements: pullRead(requirements),
+		contract.WorkflowStatus:      pullRead(workflowStatus),
+		contract.CIStatus:            pullRead(ciStatus),
+	}
 	// The MCP server offers a workspace tool only for an operation in this map.
 	workspace = map[contract.Operation]handler{}
 )
@@ -52,21 +60,24 @@ func CheckConfig(path string) error {
 
 // Serve answers one request of the protocol for backend programs. Without a
 // configuration, every operation is refused. Its errors hold nothing from the
-// request.
-func Serve(cfg *config.Config, in io.Reader, out io.Writer) error {
+// request. watch gives the context that a stop of the process cancels. Serve
+// calls it after it has read the request.
+func Serve(cfg *config.Config, in io.Reader, out io.Writer, watch func() (context.Context, context.CancelFunc)) error {
 	raw, err := io.ReadAll(io.LimitReader(in, maxRequest+1))
 	var req request
 	// Version 2 of encoding/json rejects repeated names and respects their case.
 	if err != nil || len(raw) > maxRequest || jsonv2.Unmarshal(raw, &req) != nil {
 		return errRequest
 	}
-	res := contract.Response{Outcome: contract.Refused, Reason: contract.BackendUnavailable}
+	ctx, stop := watch()
+	defer stop()
+	res := unavailable
 	answer := reads[req.Operation]
 	if answer == nil {
 		answer = workspace[req.Operation]
 	}
 	if cfg != nil && req.Version == contract.Version && answer != nil {
-		if res, err = answer(cfg, req); err != nil {
+		if res, err = answer(ctx, cfg, req); err != nil {
 			return err
 		}
 	}
@@ -78,7 +89,7 @@ func Serve(cfg *config.Config, in io.Reader, out io.Writer) error {
 }
 
 // lanes covers every configured repository, or only the named one.
-func lanes(cfg *config.Config, req request) (contract.Response, error) {
+func lanes(_ context.Context, cfg *config.Config, req request) (contract.Response, error) {
 	var args struct {
 		Repository string `json:"repository"`
 	}
@@ -91,7 +102,7 @@ func lanes(cfg *config.Config, req request) (contract.Response, error) {
 	}
 	if args.Repository != "" {
 		if !slices.Contains(names, args.Repository) {
-			return contract.Response{Outcome: contract.Refused, Reason: contract.NotFound, Field: "repository"}, nil
+			return unknownRepository, nil
 		}
 		names = []string{args.Repository}
 	}

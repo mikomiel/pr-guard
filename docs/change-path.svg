@@ -46,6 +46,6 @@
 <text x="200" y="555">Outside pr-guard: your tool or a person</text>
 <text x="200" y="601">Thick blue border: the part of pr-guard.</text>
 <text x="200" y="620">Changes need a backend program that you write.</text>
-<text x="200" y="646">A built-in Forgejo backend is planned.</text>
-<text x="200" y="665">It is not available.</text>
+<text x="200" y="646">The built-in Forgejo backend is</text>
+<text x="200" y="665">experimental and only reads.</text>
 </svg>

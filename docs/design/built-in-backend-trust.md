@@ -1,11 +1,13 @@
 # What a built-in Forgejo backend protects
 
-Status: planned in [#106](https://github.com/mikomiel/pr-guard/issues/106), not
-available. No release includes this backend. This page states its limits
+Status: experimental. The backend reads pull requests and checks with a read token.
+Workspaces and writes are planned in
+[#106](https://github.com/mikomiel/pr-guard/issues/106). No release includes this
+backend yet. This page states its limits
 ([#107](https://github.com/mikomiel/pr-guard/issues/107)), so that you can decide
 before you give it a token. The issues of the epic have the details.
 
-With `pr-guard mcp --config FILE`, pr-guard is planned to start its own executable
+With `pr-guard mcp --config FILE`, pr-guard starts its own executable
 for each request. There is no daemon and no network listener. One TOML file holds
 the setup. pr-guard keeps its own clone of each repository, and each workspace is a
 Git worktree of that clone. [`--backend`](../cli.md#backend) stays for your own
@@ -31,9 +33,9 @@ exception: the account of pr-guard writes it, and no other account should.
 The same applies to the directories that contain them. Who can write a directory
 can replace a file in it.
 
-pr-guard is planned to refuse a configuration file that other users can write, a
-token file that other users can read or write, and state that others can write or
-that is a link. These checks are about *other* accounts. They cannot stop a program
+pr-guard refuses a configuration file that other users can write and a token file
+that other users can read or write. It is planned to refuse state that others can
+write or that is a link. These checks are about *other* accounts. They cannot stop a program
 that runs as the same account.
 
 ## The same account
@@ -75,8 +77,9 @@ checks may refuse shared directories. There is no tested setup for separation.
 
 The configuration file never holds a token. It refers to one, with exactly one of a
 `file` or a `command`. A command is a list of arguments, run without a shell, with a
-limited environment. A token is planned not to appear in process arguments, URLs,
-the clone, results, errors or logs.
+limited environment. The read token does not appear in process arguments,
+URLs, results or errors. For the clone, the logs and the write token, this is
+planned.
 
 The read and write tokens are separate, each with its own reference.
 
