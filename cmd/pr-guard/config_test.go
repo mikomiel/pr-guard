@@ -21,7 +21,7 @@ import (
 func configFile(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "synthetic-marker")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("version = 1\n[[repositories]]\nalias = \"sample\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -65,8 +65,8 @@ func TestBuiltInCommands(t *testing.T) {
 		code int
 		out  string
 	}{
-		{[]string{"read", "--config", path, "lanes"}, `{}`, 0, `{"version":1,"outcome":"ok","data":{"synthetic":false,"repositories":[],"lanes":[]}}`},
-		{[]string{"read", "lanes", "--config", path}, `{"repository":"sample"}`, 3, `{"version":1,"outcome":"refused","reason":"not_found","field":"repository"}`},
+		{[]string{"read", "--config", path, "lanes"}, `{}`, 0, `{"version":1,"outcome":"ok","data":{"synthetic":false,"repositories":["sample"],"lanes":[]}}`},
+		{[]string{"read", "lanes", "--config", path}, `{"repository":"other"}`, 3, `{"version":1,"outcome":"refused","reason":"not_found","field":"repository"}`},
 		{[]string{"read", "--config", path, "status"}, `{"pull_request":1}`, 3, `{"version":1,"outcome":"refused","reason":"backend_unavailable"}`},
 		{[]string{"doctor", "--config", path}, "", 0, `"backend":"program"`},
 	} {
@@ -118,6 +118,42 @@ func TestBuiltInMCP(t *testing.T) {
 	}
 	if err := cs.Close(); err != nil || diag.Len() != 0 {
 		t.Errorf("close: %v, stderr %q", err, diag.String())
+	}
+}
+
+// A file that cannot be used refuses every read, and only "config check" and
+// "doctor" say why.
+func TestUnusableConfig(t *testing.T) {
+	path := configFile(t)
+	const content = "version = 1\nstate_dir = \"synthetic-marker\"\n[[repositories]]\nalias = \"sample\"\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const refused = `{"version":1,"outcome":"refused","reason":"backend_unavailable"}` + "\n"
+	const problem = "pr-guard: unknown key state_dir\n"
+	for _, tc := range []struct {
+		args      []string
+		code      int
+		out, diag string
+		in        string
+	}{
+		{[]string{"read", "--config", path, "lanes"}, 3, refused, "pr-guard: refused\n", `{}`},
+		{[]string{"read", "--config", path, "publish_requirements"}, 3, refused, "pr-guard: refused\n", `{"pull_request":1}`},
+		{[]string{"doctor", "--config", path}, 3, `"reason":"backend_unavailable"`, problem, `{}`},
+		{[]string{"config", "check", "--config", path}, 3, `{"outcome":"refused"}`, problem, `{}`},
+		{[]string{"config", "check", "--config", path + "x"}, 3, `{"outcome":"refused"}`, "pr-guard: the configuration file does not exist\n", `{}`},
+		{[]string{"config", "check", "--config", configFile(t)}, 0, `{"outcome":"ok"}`, "", `{}`},
+		{[]string{"config", "check", "--config", "synthetic-marker"}, 2, `{"outcome":"invalid_request"}`, helpHint, `{}`},
+		{[]string{"config", "check", path}, 2, `{"outcome":"invalid_request"}`, helpHint, `{}`},
+		{[]string{"config"}, 2, `{"outcome":"invalid_request"}`, helpHint, `{}`},
+		{[]string{"config", "--help"}, 0, "config check --config FILE", "", `{}`},
+	} {
+		var out, diag bytes.Buffer
+		code := runCLI(t.Context(), tc.args, strings.NewReader(tc.in), &out, &diag, nil)
+		if code != tc.code || !strings.Contains(out.String(), tc.out) || !strings.Contains(diag.String(), tc.diag) ||
+			strings.Contains(out.String()+diag.String(), "synthetic-marker") {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q", tc.args, code, out.String(), diag.String())
+		}
 	}
 }
 

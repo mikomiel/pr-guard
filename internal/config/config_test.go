@@ -1,0 +1,80 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func write(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "synthetic-marker")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestLoad(t *testing.T) {
+	const one = "version = 1\n[[repositories]]\nalias = \"alpha\"\n"
+	for content, want := range map[string][]Repository{
+		"version = 1":                                  nil,
+		"version=1\nrepositories=[]":                   nil,
+		one + "[[repositories]]\nalias = \"beta-2\"\n": {{"alpha"}, {"beta-2"}},
+		one + strings.Repeat("#", maxSize-len(one)):    {{"alpha"}},
+	} {
+		cfg, err := Load(write(t, content))
+		if err != nil || !reflect.DeepEqual(cfg.Repositories, want) {
+			t.Errorf("%.80q: %+v, %v", content, cfg, err)
+		}
+	}
+	// "marker" stands for a value or a key that must not appear in an error.
+	for content, want := range map[string]string{
+		"":                                              "key version is missing",
+		"Version = 1":                                   "key version is missing",
+		"version = 2\nmarker9 = 1":                      "key version must be the number 1",
+		`version = "marker"`:                            "key version must be the number 1",
+		"version = 1.0":                                 "key version must be the number 1",
+		"version=1\nstate_dir=\"marker\"":               "unknown key state_dir",
+		"version=1\nstate-dir=\"marker\"":               "unknown key state-dir",
+		"version=1\nVersion=2":                          "unknown key, not shown because of its form",
+		"version=1\nmarker9=1":                          "unknown key, not shown because of its form",
+		"version=1\n[marker]":                           "unknown key marker", // A plain name is shown.
+		one + "token = \"marker\"":                      "unknown key token in entry 1 of repositories",
+		one + "Alias = \"marker\"":                      "unknown key in entry 1 of repositories, not shown because of its form",
+		`version=1` + "\n" + `repositories="marker"`:    "key repositories must be a list of [[repositories]] tables",
+		`version=1` + "\n" + `repositories=["marker"]`:  "key repositories must be a list of [[repositories]] tables",
+		"version=1\n[repositories]\nalias=\"marker\"":   "key repositories must be a list of [[repositories]] tables",
+		"version=1\n[[repositories]]":                   "key alias is missing in entry 1 of repositories",
+		"version=1\n[[repositories]]\nalias=7":          "key alias in entry 1 of repositories is not a repository alias",
+		"version=1\n[[repositories]]\nalias=\"Marker\"": "key alias in entry 1 of repositories is not a repository alias",
+		one + "[[repositories]]\nalias=\"alpha\"":       "key alias in entry 2 of repositories repeats an earlier alias",
+		"version=1\nversion=1":                          "line 2, key version: defined more than once",
+		one + "alias=\"marker\"":                        "line 4, key alias: defined more than once",
+		"version=1\nrepositories=[]\n[[repositories]]":  "line 3, key repositories: defined more than once",
+		"version=1\nmarker9=1\nmarker9=2":               "line 3: defined more than once",
+		"version=1\n[a.b.c.d]\n[a.b.c.d]":               "line 3, key a.b.c.d: defined more than once",
+		"version=1\n[a.b.c.d.e]\n[a.b.c.d.e]":           "line 3: defined more than once",
+		"version=1\nmarker":                             "line 2: the file is not valid TOML",
+		"version=1\nx=marker":                           "line 2: the file is not valid TOML",
+		"version=1\nx=\"marker":                         "line 2: the file is not valid TOML",
+		one + strings.Repeat("#", maxSize-len(one)+1):   "the configuration file is larger than 64 KiB",
+	} {
+		cfg, err := Load(write(t, content))
+		if cfg != nil || err == nil || err.Error() != want {
+			t.Errorf("%.80q: %+v, %v", content, cfg, err)
+		}
+	}
+	dir := t.TempDir()
+	for path, want := range map[string]string{
+		dir:                                    "the configuration file is not a regular file",
+		filepath.Join(dir, "synthetic-marker"): "the configuration file does not exist",
+	} {
+		// Windows cannot open a directory in the same way.
+		if _, err := Load(path); err == nil || os.PathSeparator == '/' && err.Error() != want {
+			t.Errorf("%s: %v", want, err)
+		}
+	}
+}

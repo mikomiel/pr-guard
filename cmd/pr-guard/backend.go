@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/adapter"
 	"github.com/mikomiel/pr-guard/internal/backend"
+	"github.com/mikomiel/pr-guard/internal/config"
+	"github.com/mikomiel/pr-guard/internal/contract"
 )
 
 // backendOption takes "--backend PATH" or "--config FILE" out of a command that
@@ -50,19 +53,31 @@ func backendOption(ctx context.Context, args []string) ([]string, *adapter.Progr
 // runBackend answers one request as the built-in backend. The adapter starts it
 // for --config.
 func runBackend(args []string, in io.Reader, out, stderr io.Writer) int {
-	err := errors.New("backend needs --config FILE and nothing else")
-	if len(args) == 2 && args[0] == "--config" {
-		err = backend.CheckConfig(args[1])
-	}
-	if err != nil {
-		fmt.Fprintln(stderr, "pr-guard:", err.Error()+helpHint)
+	if len(args) != 2 || args[0] != "--config" || !filepath.IsAbs(args[1]) {
+		fmt.Fprintln(stderr, "pr-guard: backend needs --config FILE with an absolute path and nothing else"+helpHint)
 		return 2
 	}
-	if err := backend.Serve(in, out); err != nil {
+	cfg, err := config.Load(args[1])
+	if err != nil { // The request still gets its answer: refused.
+		fmt.Fprintln(stderr, "pr-guard:", err)
+	}
+	if err := backend.Serve(cfg, in, out); err != nil {
 		fmt.Fprintln(stderr, "pr-guard:", err)
 		return 4
 	}
 	return 0
+}
+
+// checkFile runs "config check". It reports whether the backend can use the
+// file, which it reads in the same way.
+func checkFile(args []string) (contract.Outcome, error) {
+	if len(args) != 4 || args[1] != "check" || args[2] != "--config" || !filepath.IsAbs(args[3]) {
+		return contract.Invalid, errors.New("use config check --config FILE with an absolute path" + helpHint)
+	}
+	if _, err := config.Load(args[3]); err != nil {
+		return contract.Refused, err
+	}
+	return contract.OK, nil
 }
 
 // serveProgram ends when the client disconnects or ctx is canceled, after the
