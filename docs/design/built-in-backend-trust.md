@@ -2,8 +2,9 @@
 
 Status: experimental. The backend reads pull requests and checks with a read token,
 and creates, lists, claims and previews workspaces of a Forgejo repository. A preview
-reads one branch with that token. Publication is planned in
-[#106](https://github.com/mikomiel/pr-guard/issues/106). This page states its limits
+reads one branch with that token. It publishes from a workspace with the write token. The
+rest is planned in [#106](https://github.com/mikomiel/pr-guard/issues/106). This page
+states its limits
 ([#107](https://github.com/mikomiel/pr-guard/issues/107)), so that you can decide
 before you give it a token. The issues of the epic have the details.
 
@@ -96,8 +97,8 @@ refusal to force or merge does not bind another program that holds the token.
 ## Check commands
 
 The operator names the check commands. A client cannot choose one or add arguments.
-pr-guard is planned to run one without a shell, outside the workspace, with a small
-environment and no forge token, and to give it the exact bytes of the Git objects.
+pr-guard runs one without a shell, outside the workspace, with a small
+environment and no forge token, and gives it the exact bytes of the Git objects.
 Before a push, the checks run on every new commit.
 
 **This is not a sandbox.** A check runs operator code on content that an agent

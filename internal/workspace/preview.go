@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,12 +17,14 @@ import (
 // ErrUnprepared says that the preparation of a workspace has no confirmed end.
 var ErrUnprepared = errors.New("the preparation of the workspace is unresolved")
 
+// ErrOtherHead refuses a HEAD that pr-guard did not make. It names no command: the
+// clone cannot tell where a commit comes from.
+var ErrOtherHead = Refusal("HEAD is not the commit that the workspace is based on, ask the operator")
+
 var (
-	errMoved = Refusal("the directory of the workspace is no longer the worktree that was made, ask the operator")
-	// No command is named: the clone cannot tell where a commit comes from.
-	errOtherHead = Refusal("HEAD is not the commit that the workspace is based on, ask the operator")
-	errPreview   = errors.New("cannot read the workspace")
-	errTip       = errors.New("cannot read the remote branch")
+	errMoved   = Refusal("the directory of the workspace is no longer the worktree that was made, ask the operator")
+	errPreview = errors.New("cannot read the workspace")
+	errTip     = errors.New("cannot read the remote branch")
 )
 
 // Branch is the branch of the forge for a workspace. A preview reports its tip.
@@ -112,7 +115,7 @@ func (v *View) Report(ctx context.Context, git *gitcmd.Runner, tip string, check
 		ours = ours || state.Head == p.Commit
 	}
 	if !ours {
-		return contract.Report{}, errOtherHead
+		return contract.Report{}, ErrOtherHead
 	}
 	requirements := []contract.Requirement{}
 	for _, name := range checks {
@@ -154,6 +157,15 @@ func (v *View) State(ctx context.Context, git *gitcmd.Runner, tip string) (State
 		return State{}, Hide(ctx, errPreview, err)
 	}
 	return state, nil
+}
+
+// Undo says how to move HEAD back to commit and keep the files. It is empty
+// during a merge, when Git refuses a soft reset.
+func (v *View) Undo(commit string) string {
+	if _, err := os.Lstat(filepath.Join(v.worktree.GitDir, "MERGE_HEAD")); !errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	return "undo it and keep its files with git reset --soft " + commit
 }
 
 // Renew renews the lease if label is the holder, after a preview was accepted.

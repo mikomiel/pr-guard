@@ -16,8 +16,6 @@ import (
 	"github.com/mikomiel/pr-guard/internal/forge"
 )
 
-const maxTitle = 255 // Forgejo cuts a longer title.
-
 // Writer is a forge.Writer for the server of a Client. It reads with the token
 // of the Client and writes with its own.
 type Writer struct {
@@ -104,7 +102,7 @@ func (w *Writer) EditPull(ctx context.Context, repo string, number int64, title,
 	return nil
 }
 
-func isTitle(title string) bool { return title != "" && len(title) <= maxTitle }
+func isTitle(title string) bool { return title != "" && len(title) <= forge.MaxTitle }
 
 func (p pullReply) shows(title, body string) bool {
 	return p.Title != nil && *p.Title == title && p.Body != nil && *p.Body == body

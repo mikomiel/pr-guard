@@ -18,8 +18,10 @@ var (
 	ErrUnknown   = errors.New("no workspace has this handle")
 	ErrHeld      = errors.New("another connection holds the workspace")
 	ErrUncertain = errors.New("the lease of the workspace is unconfirmed")
-	// ErrNoDirectory is also the answer after a write without a confirmed end.
+	// ErrNoDirectory is also the answer after a prepare without a confirmed end.
 	ErrNoDirectory = errors.New("the workspace has no complete directory")
+	ErrNotHolder   = errors.New("the connection does not hold the workspace")
+	ErrPending     = errors.New("an earlier write to the workspace is unresolved")
 
 	errDamaged = errors.New("a record of a workspace is damaged")
 )
@@ -37,6 +39,9 @@ func load(records *store.Dir, handle string) (record, error) {
 		if p.Request.Snapshot == "" || p.Request.ExpectedTip == "" || (p.Commit != "" || p.Parent != "") && !(contract.IsCommit(p.Commit) && contract.IsCommit(p.Parent)) {
 			return record{}, errDamaged
 		}
+	}
+	if (entry.PullRequest != 0 || entry.Head != "") && (entry.PullRequest < 1 || !contract.IsCommit(entry.Head)) {
+		return record{}, errDamaged
 	}
 	return entry, nil
 }
@@ -238,7 +243,7 @@ func Lanes(stateDir, workspaceDir, principal, label string) ([]contract.Lane, er
 		}
 		lanes = append(lanes, contract.Lane{Handle: handle, Repository: entry.Repository, Base: entry.Base,
 			CreatedAt: entry.Created.UTC().Format(time.RFC3339), Holder: holder, Unresolved: entry.Unresolved,
-			Path: location(workspaceDir, handle, entry)})
+			Path: location(workspaceDir, handle, entry), PullRequest: entry.PullRequest, Head: entry.Head})
 	}
 	return lanes, nil
 }

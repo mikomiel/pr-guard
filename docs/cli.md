@@ -69,11 +69,10 @@ see its stderr:
 `--config FILE` selects the built-in backend. **It is experimental.** It reads the
 Forgejo server or [github.com](#github), as its
 [configuration file](#configuration-file) says, and it creates, lists, claims
-and previews [workspaces](#workspaces) for Forgejo repositories. It needs Forgejo 17 or later.
-GitHub Enterprise Server is not supported. It cannot publish yet: it changes nothing on
-the forge. The plan is in
-[#106](https://github.com/mikomiel/pr-guard/issues/106). To set it up, follow the
-[quick start](quick-start.md).
+and previews [workspaces](#workspaces) for Forgejo repositories, and [publishes](#publish)
+from them. It needs Forgejo 17 or later. GitHub Enterprise Server is not supported. The
+plan is in [#106](https://github.com/mikomiel/pr-guard/issues/106). To set it up, follow
+the [quick start](quick-start.md).
 
 ```sh
 printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
@@ -91,8 +90,8 @@ printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
 | `status` | The result of the [required checks](#required-checks). |
 | `ci_status` | The current result of each check of the head, and `pending` for a required name without one. On Forgejo, also [`run`, `attempt` and `excerpt`](#runs-and-log-excerpts). |
 
-Every other operation, except [`prepare`, `claim` and `preview`](#workspaces), is `refused` with
-`backend_unavailable` and has no effect.
+Every other operation, except [`prepare`, `claim`, `preview`](#workspaces) and
+[`publish`](#publish), is `refused` with `backend_unavailable` and has no effect.
 
 ```sh
 printf '%s\n' '{"pull_request":7}' | ./pr-guard read --config /etc/pr-guard/config.toml workflow_status
@@ -133,8 +132,8 @@ to run `backend` yourself. It is listed here because you can see it among the
 processes, and you can try it with one request on stdin.
 
 With `--config`, `mcp` offers only the [workspace tools](contract.md#workspace-operations)
-that the built-in backend implements: `prepare`, `claim` and `preview`. `wait_event` is listed with the
-reads and is always refused. `doctor` reports `backend` as `program`. Its `ok` shows that the backend
+that the built-in backend implements: `prepare`, `claim`, `preview` and `publish`. `wait_event`
+is listed with the reads and is always refused. `doctor` reports `backend` as `program`. Its `ok` shows that the backend
 process answers, not that a forge works.
 
 ### Workspaces
@@ -142,12 +141,12 @@ process answers, not that a forge works.
 This part is **experimental**. `prepare` makes a Git worktree below `workspace_dir`,
 detached at the tip of `target_branch`, from a private clone below `state_dir`. The
 agent can edit its files. `lanes` lists the workspaces of the `principal`, `claim`
-makes a connection the holder of one, and `preview` [reports its changes](#preview-the-changes).
-No operation publishes or removes a workspace yet.
+makes a connection the holder of one, `preview` [reports its changes](#preview-the-changes)
+and `publish` [commits and pushes them](#publish). No operation removes a workspace yet.
 
 - `prepare` needs [`[forge]`](#forge) with `kind = "forgejo"`, `state_dir`,
-  `workspace_dir` and `principal`. With GitHub, `prepare`, `claim` and `preview` are
-  always refused. It fetches with the read token. With `mcp`, `git` must be in
+  `workspace_dir` and `principal`. With GitHub, `prepare`, `claim`, `preview` and
+  `publish` are always refused. It fetches with the read token. With `mcp`, `git` must be in
   `/usr/local/bin`, `/usr/bin` or `/bin`.
 - `claim` and `lanes` need `state_dir` and `principal`. Without `state_dir`, `lanes`
   lists no workspace. With `state_dir` and no `principal`, `lanes` and therefore
@@ -156,6 +155,8 @@ No operation publishes or removes a workspace yet.
   minutes. When an MCP connection ends, its leases end too.
 - `lanes` leaves `path` out if the directory is no longer the worktree that was made.
   It lists a workspace also after its repository has left the configuration file.
+- `lanes` shows `pull_request` and `head` as the last `publish` with the outcome `ok`
+  proved them. It does not ask the forge, so both can be old.
 - One record that cannot be read, such as a damaged one, makes `lanes` fail as a whole:
   it is refused and lists nothing, also no other workspace. The `pr-guard: backend:` line
   names the record.
@@ -196,11 +197,42 @@ uses the workspace. No other connection can claim it then.
   `inputs`. A repository that is no longer configured gives `backend_unavailable`.
 - Commit nothing by hand in a workspace: `preview` then answers `requirements_not_met`,
   also after a checkout or a merge by hand. The problem names no command that undoes it,
-  because the clone cannot tell where a commit comes from. Ask the operator.
+  because the clone cannot tell where a commit comes from. Ask the operator. A commit that
+  `publish` made is not a commit by hand: `changes` then compares with it.
 - A change that cannot be reported, for example a submodule or Git LFS content, refuses
   the whole preview with `requirements_not_met` and a problem. So do a report over the
   1 MiB limit of a reply and a directory that is no longer the worktree. An existing
   `index.lock` gives `busy`, and an unfinished `prepare` gives `unresolved`.
+
+#### Publish
+
+[`publish`](contract.md#publication) commits the named paths of a workspace, pushes the
+commit to the branch that has the name of the handle, never forced, and opens a pull
+request if there is none. It needs what `preview` needs, a
+[`forge.write_token`](#forge) and a [choice about the secret scan](#checks). It reads
+the write token only when it writes.
+
+- Author and committer are the `principal`, with the address
+  `<principal>@pr-guard.invalid`. The commit message is the title, with the body below it.
+- The title has at most 255 bytes. There are no `inputs`.
+- Every [check](#checks) runs before the commit becomes the `HEAD` of the workspace, and
+  again before the push. `secret_scan` also judges the title and the body.
+- A request that did not end can be repeated with the same values, while nothing in the
+  workspace changes. Empty `paths` push the recorded commit and open the missing pull
+  request. Neither makes a second commit.
+- A check can refuse the recorded commit when it runs again before the push. Then empty
+  `paths` get the same refusal. A problem names the `git reset --soft` that undoes the
+  commit and keeps the files. Change them, preview and publish again.
+- If the remote branch has commits that the workspace does not have, `publish` cannot
+  merge them. Prepare a new workspace and copy the changes into it.
+
+Not yet:
+
+- `claim` and `preview` do not settle an unfinished publication before they report, so
+  `lanes` can show it as `unresolved` although the branch has the commit. The next
+  `publish`, for example with empty `paths`, settles it.
+- A later `publish` does not fill in a description that the forge lost during an
+  interrupted create.
 
 #### Run a program in a workspace
 
@@ -468,8 +500,8 @@ and the permissions are not checked at all.
 
 The built-in backend reads the forge of this table. The token must be able to
 read the configured repositories and their pull requests. On Forgejo, the tested scope
-is `read:repository`. For GitHub, see [below](#github). No operation writes yet: only
-`config check` reads the write token.
+is `read:repository`. For GitHub, see [below](#github). Only [`publish`](#publish)
+writes, with `write_token`.
 pr-guard uses no proxy from the environment.
 
 ```toml
@@ -558,9 +590,8 @@ error for an empty list.
 ### Checks
 
 A check is your own command that judges new commits before they leave the machine.
-**No operation runs checks yet:** the built-in backend cannot publish. pr-guard
-only reads these keys and [checks them](#check-the-file). [`preview`](#preview-the-changes)
-lists the names as `missing` and runs none.
+Only [`publish`](#publish) runs checks. [`config check`](#check-the-file) reads these
+keys and runs none, and [`preview`](#preview-the-changes) lists the names as `missing`.
 
 ```toml
 version = 1
@@ -590,14 +621,16 @@ secret_scan = "secrets"
 
 The time limits of the checks of one repository must add up to at most 120 seconds.
 Then they fit into the 10 minutes of a write together with the push. The limit of
-`secret_scan` counts twice, because the scan will run twice in a publication. So a scan
-with the default of 30 seconds leaves 60 seconds for the other checks.
+`secret_scan` counts twice in this sum. So a scan with the default of 30 seconds leaves
+60 seconds for the other checks. A publication can run each check twice and the scan
+three times. Checks that use their whole time can then leave too little for the push:
+the publication ends as `uncertain`, and empty `paths` finish it.
 
 No name can be both in `checks` and in `required_checks` of one repository.
 
 For each repository that you want to publish, name one of its checks as `secret_scan`,
 or write `"off"`. `"off"` can stand next to other checks. Without the key you have made
-no choice. That is fine for reads, but such a repository will not be published.
+no choice. That is fine for reads, but such a repository is not published.
 
 A check starts in a new private directory with these files:
 
@@ -618,12 +651,16 @@ Mode `000000` means removed. A merge lists only what differs from every parent.
 `repository` is the path of a Git repository with the commits, for a check that needs
 more than the changes.
 
+`secret_scan` also runs on the title and the body before a commit has them. They are
+`files/title` and `files/body`, `commits` is empty and `texts` lists them:
+`"texts":[{"field":"title","file":"files/title"}]`.
+
 The answer is one JSON object on stdout, with exit status 0:
 `{"version":1,"result":"passed"}` or `{"version":1,"result":"refused","text":"why"}`.
 Everything else means that the check could not run, which is never a pass. Examples are
 another exit status, a time limit or more than 64 KiB of output.
 
-`text` is for the agent. A refusal of a publication will hold it, as one line of at most
+`text` is for the agent. A refusal of a publication holds it, as one line of at most
 384 characters. Name a path or a rule in it, never the matched value. Do not copy the
 output of a scanner into it.
 
@@ -666,9 +703,8 @@ and repositories, it also prints the choice about the secret scan of each one:
 {"outcome":"ok","repositories":[{"alias":"sample","secret_scan":"secrets"},{"alias":"other","secret_scan":"off"},{"alias":"third","secret_scan":null}]}
 ```
 
-`null` means that the choice is missing, so this repository will not be published. A
-name or `"off"` does not mean that publishing works: the
-[built-in backend](#built-in-backend) cannot publish yet.
+`null` means that the choice is missing, so this repository is not published. A name or
+`"off"` does not mean that publishing works: `config check` contacts no forge.
 
 If it cannot use the file or read the token, it prints
 `{"outcome":"refused"}`, names the problem on stderr, with the key or line if it can,

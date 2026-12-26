@@ -155,9 +155,9 @@ func TestSettleAfterKill(t *testing.T) {
 		{"built", NoCommit, false},
 		{"lock", NoCommit, false},
 		{"ref", NoCommit, true},
-		{"moved", Local, true},
-		{"indexed", Local, false},
-		{"committed", Local, false},
+		{"moved", Unpushed, true},
+		{"indexed", Unpushed, false},
+		{"committed", Unpushed, false},
 		{"pushed", Pushed, false},
 	} {
 		t.Run(test.step, func(t *testing.T) {
@@ -192,7 +192,7 @@ func TestSettleAfterKill(t *testing.T) {
 				f.lock, err = openRecord(f.root)
 				f.do(err)
 				f.do(f.publish(t.Context(), nil))
-			case Local:
+			case Unpushed:
 				d := f.d
 				d.Commit = p.Commit
 				_, err := Push(t.Context(), d)
@@ -262,7 +262,7 @@ func TestSettleLostReply(t *testing.T) {
 	f.down.Store(false)
 	// Another commit that does not contain it.
 	f.publishRef(f.git(f.seed, "commit-tree", "-m", "other", "-p", f.base, f.base+"^{tree}"))
-	if got, _, err := f.settle(); got != Local || err != nil {
+	if got, _, err := f.settle(); got != Unpushed || err != nil {
 		t.Errorf("other: %v %v", got, err)
 	}
 	if f.commits() != "1" || f.pushes.Load() != 1 {
@@ -273,11 +273,11 @@ func TestSettleLostReply(t *testing.T) {
 func (f *journal) publishRef(id string) { f.t.Helper(); f.pushFixture.publish(id, "topic") }
 
 func TestSettleWorkspace(t *testing.T) {
-	// A newer commit of the user on top is Local, one that drops it is Unproven.
+	// A newer commit of the user on top is Unpushed, one that drops it is Unproven.
 	f := committedOnly(t)
 	work := f.repo.WorkTree
 	f.git(work, "commit", "--quiet", "--allow-empty", "-m", "more")
-	if got, _, err := f.settle(); got != Local || err != nil {
+	if got, _, err := f.settle(); got != Unpushed || err != nil {
 		t.Errorf("on top: %v %v", got, err)
 	}
 	f.git(work, "reset", "--quiet", "--soft", f.git(work, "commit-tree", "-m", "other", "-p", f.base, f.base+"^{tree}"))
@@ -306,7 +306,7 @@ func TestSettleWorkspace(t *testing.T) {
 		t.Error("the record grows, or loses the commit below:", p.Previous)
 	}
 	f.do(f.lock.Write(1, stored{Start(f.req, below)}))
-	if got, p, err := f.settle(); got != Local || !reflect.DeepEqual(p, below) || err != nil {
+	if got, p, err := f.settle(); got != Unpushed || !reflect.DeepEqual(p, below) || err != nil {
 		t.Errorf("below: %v %v %v", got, p, err)
 	}
 }
@@ -343,7 +343,7 @@ func TestSettleIndex(t *testing.T) {
 	}
 	f.do(os.Remove(merge))
 	got, p, err := f.settle()
-	if got != Local || p.Before != nil || err != nil {
+	if got != Unpushed || p.Before != nil || err != nil {
 		t.Fatalf("%v %v %v", got, p, err)
 	}
 	if status := f.git(f.repo.WorkTree, "status", "--porcelain"); status != "M a\nM  n" {
@@ -384,7 +384,7 @@ func TestSettleNotMoved(t *testing.T) {
 			f.write("a", "newer\n")
 			state, err := workspace.Take(t.Context(), f.d.Hooks.Git, f.repo, contract.TipAbsent)
 			f.do(err)
-			f.req.Snapshot, f.req.Paths, want = state.Snapshot, []string{"a"}, Local
+			f.req.Snapshot, f.req.Paths, want = state.Snapshot, []string{"a"}, Unpushed
 		} else {
 			var err error
 			f = newJournal(t)
@@ -444,7 +444,7 @@ func TestSettleInTheWay(t *testing.T) {
 	f.do(os.Mkdir(d, 0o700))
 	f.write("d/y", "y\n")
 	f.git(work, "add", "d/y")
-	if got, _, err := f.settle(); got != Local || err != nil {
+	if got, _, err := f.settle(); got != Unpushed || err != nil {
 		t.Fatal(got, err)
 	}
 	if files := f.git(work, "ls-files", "d"); files != "d/y" {

@@ -41,6 +41,9 @@ type Writer interface {
 	RemoveLabel(ctx context.Context, repo string, number int64, name string) error
 }
 
+// MaxTitle is in bytes. Forgejo cuts a longer title.
+const MaxTitle = 255
+
 // NewPull is a pull request between two branches of one repository.
 type NewPull struct{ Head, Base, Title, Body string }
 

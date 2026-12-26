@@ -1,0 +1,86 @@
+package workspace
+
+import (
+	"errors"
+	"os"
+
+	"github.com/mikomiel/pr-guard/internal/store"
+)
+
+// Publication is one publish on a workspace. It holds the lock of the record
+// until Close, so no other write runs.
+type Publication struct {
+	View    *View
+	records *store.Dir
+	turn    *turn
+}
+
+// BeginPublication checks what every write checks, in the order of the contract.
+// An unfinished publication does not stop it, any other unfinished write does.
+func BeginPublication(stateDir, workspaceDir, principal, label, handle string) (_ *Publication, err error) {
+	restrictUmask()
+	records, err := store.Open(stateDir, recordKind)
+	if err != nil {
+		return nil, unavailable(err)
+	}
+	p := &Publication{records: records}
+	defer func() {
+		if err != nil {
+			p.Close()
+		}
+	}()
+	if p.turn, err = begin(records, principal, label, handle); err != nil {
+		if errors.Is(err, ErrHeld) {
+			err = ErrNotHolder
+		}
+		return nil, err
+	}
+	entry := p.turn.entry
+	switch {
+	case entry.Holder != label:
+		return nil, ErrNotHolder
+	case entry.Inode == 0 || entry.Unresolved && entry.Publication == nil:
+		return nil, ErrPending
+	}
+	if p.View, err = Look(stateDir, workspaceDir, principal, handle); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// Record returns the record of the last publication, or nil, and whether its end
+// is unconfirmed.
+func (p *Publication) Record() (*Pending, bool) {
+	return p.turn.entry.Publication, p.turn.entry.Unresolved
+}
+
+// Store writes the record. It does not renew the lease: the request can still be
+// refused. After an error it is unknown which record is on disk.
+func (p *Publication) Store(record *Pending, unresolved bool) error {
+	p.turn.entry.Publication, p.turn.entry.Unresolved = record, unresolved
+	if p.turn.lock.Write(recordVersion, p.turn.entry) != nil {
+		return ErrUncertain
+	}
+	return nil
+}
+
+// Pull keeps the pull request of a publication and its head, which lanes then
+// reports. The next Store or Accept writes them.
+func (p *Publication) Pull(number int64, head string) {
+	p.turn.entry.PullRequest, p.turn.entry.Head = number, head
+}
+
+// Accept renews the lease, after a request that passed all checks.
+func (p *Publication) Accept() error { return p.turn.accept() }
+
+// Lock is the lock file of the record. A program that must not outlive the lock
+// holds it open.
+func (p *Publication) Lock() *os.File { return p.turn.lock.File() }
+
+// Close releases the lock.
+func (p *Publication) Close() {
+	if p.turn != nil {
+		p.turn.lock.Close()
+	}
+	p.records.Close()
+}

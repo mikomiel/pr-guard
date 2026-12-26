@@ -35,9 +35,9 @@ With --backend, mcp also offers workspace tools. Most of them change things.
 
 The same commands accept --config FILE instead of --backend. It selects the
 built-in backend. It is experimental: it reads pull requests and checks from
-Forgejo or GitHub, creates, lists and claims workspaces for Forgejo, and cannot
-publish yet. FILE is the absolute path of a TOML file that other users cannot
-write. pr-guard starts "backend" itself.
+Forgejo or GitHub. For Forgejo it also creates, lists, claims and previews
+workspaces and publishes from them. FILE is the absolute path of a TOML file that
+other users cannot write. pr-guard starts "backend" itself.
 
 Example:
   printf '%s\n' '{"pull_request":1}' | pr-guard read status

@@ -633,6 +633,10 @@ func TestJudge(t *testing.T) {
 	if after := f.git(f.server, "for-each-ref"); after != before {
 		t.Error("a ref moved:", after)
 	}
+	f.d.Commit = tip
+	if err := Judge(t.Context(), f.d); err != nil {
+		t.Errorf("nothing new: %v", err)
+	}
 }
 
 func TestPushNamesTheStepThatUsedTheTime(t *testing.T) {

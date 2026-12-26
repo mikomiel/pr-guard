@@ -218,7 +218,7 @@ func Judge(ctx context.Context, d Delivery) error {
 		}
 	}
 	commits, err := d.newCommits(ctx)
-	if err != nil {
+	if err != nil || len(commits) == 0 {
 		return err
 	}
 	reserve := pushLimit + 2*readLimit

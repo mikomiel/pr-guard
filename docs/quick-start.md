@@ -123,11 +123,11 @@ checks of your pull request with the pr-guard `ci_status` tool.
 
 ## What does not work yet
 
-This backend cannot publish or change anything on the forge. `wait_event` is always
-refused.
+`wait_event` is always refused.
 
-With this configuration it only reads. For a Forgejo repository it can also make
-separate working directories for agents, see [workspaces](cli.md#workspaces).
+With this configuration the backend only reads. For a Forgejo repository it can also make
+separate working directories for agents, see [workspaces](cli.md#workspaces), and
+[publish](cli.md#publish) from them.
 
 More: [all operations of the built-in backend](cli.md#built-in-backend) and
 [every key of the configuration file](cli.md#configuration-file).

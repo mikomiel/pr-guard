@@ -64,6 +64,10 @@ type record struct {
 	Link        string   `json:"link"`
 	Inode       uint64   `json:"inode"`
 	Publication *Pending `json:"publication,omitzero"` // The last one.
+	// The pull request and its head that the last publish with the outcome ok
+	// proved. Both are set or both are not.
+	PullRequest int64  `json:"pull_request,omitzero"`
+	Head        string `json:"head,omitzero"`
 }
 
 // Pending is the record of a publication. It is stored before the first effect,

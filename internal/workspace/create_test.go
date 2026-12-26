@@ -491,6 +491,8 @@ func TestDamagedPublication(t *testing.T) {
 		"names, not commits":    {`"publication":{`, `"publication":{"commit":"HEAD","parent":"HEAD",`},
 		"damaged below":         {`"publication":{`, `"publication":{"previous":{"request":{}},`},
 		"unknown field":         {`"publication":{`, `"publication":{"x":1,`},
+		"pull request, no head": {`"publication":{`, `"pull_request":1,"publication":{`},
+		"head, no pull request": {`"publication":{`, `"head":"` + strings.Repeat("a", 40) + `","publication":{`},
 	} {
 		damaged := strings.Replace(string(good), change[0], change[1], 1)
 		f.do(os.WriteFile(file, []byte(damaged), 0o600))
