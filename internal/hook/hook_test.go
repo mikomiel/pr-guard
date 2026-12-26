@@ -21,8 +21,11 @@ import (
 
 const passed = `echo '{"version":1,"result":"passed"}'`
 
+// script writes the directory of the fixture into the script, because a check
+// gets no variable of the test.
 func script(text string) Check {
-	return Check{Name: "scan", Stage: "check", Args: []string{"/bin/sh", "-c", text}, Env: []string{"OUT"}, Limit: time.Minute}
+	text = "OUT='" + os.Getenv("OUT") + "'; " + text
+	return Check{Name: "scan", Stage: "check", Args: []string{"/bin/sh", "-c", text}, Limit: time.Minute}
 }
 
 func (f *fixture) read(name string) string {
@@ -99,15 +102,14 @@ func TestEnvironmentAndErrors(t *testing.T) {
 	t.Setenv("FORGE_TOKEN", "synthetic-token")
 	stderr := &bytes.Buffer{}
 	f.Stderr = stderr
-	c := script(`env >"$OUT/env"; pwd >"$OUT/pwd"; echo "$LISTED" >&2; echo "$LISTED"; exit 1`)
-	c.Env = append(c.Env, "LISTED", "NOT_SET")
+	c := script(`env >"$OUT/env"; pwd >"$OUT/pwd"; echo synthetic-diagnostic >&2; echo synthetic-output; exit 1`)
 	_, err := f.Run(t.Context(), c, f.ids("base"))
-	if err == nil || strings.Contains(err.Error(), "synthetic") || stderr.String() != "synthetic-listed\n" {
+	if err == nil || strings.Contains(err.Error(), "synthetic") || stderr.String() != "synthetic-diagnostic\n" {
 		t.Errorf("err = %v, stderr = %q", err, stderr)
 	}
 	env := f.read("env")
-	if !strings.Contains(env, "LISTED=synthetic-listed\n") || !strings.Contains(env, "GIT_NO_REPLACE_OBJECTS=1\n") ||
-		strings.Contains(env, "synthetic-token") || strings.Contains(env, "HOME=") || strings.Contains(env, "NOT_SET") {
+	if !strings.Contains(env, "GIT_NO_REPLACE_OBJECTS=1\n") ||
+		strings.Contains(env, "synthetic") || strings.Contains(env, "HOME=") {
 		t.Errorf("env = %q", env)
 	}
 	if dir := f.read("pwd"); !strings.HasPrefix(dir, f.Dir+"/run-") {
