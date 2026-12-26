@@ -19,6 +19,10 @@ import (
 const maxInput = 64 << 10
 
 func main() {
+	// Before the signal handling below, so that SIGTERM ends a backend process.
+	if len(os.Args) > 1 && os.Args[1] == "backend" && !wantsHelp(os.Args[1:]) {
+		os.Exit(runBackend(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	if len(os.Args) == 2 && os.Args[1] == "mcp" {
 		if err := adapter.NewServer().Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 			fmt.Fprintln(os.Stderr, "MCP session failed")
@@ -98,9 +102,15 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 		}
 		res = readCLI(ctx, in, backend, version, op)
 		result = res
+	case len(args) > 0 && args[0] == "config":
+		outcome, err := checkFile(args)
+		if err != nil {
+			problem = err.Error()
+		}
+		res.Outcome, result = outcome, map[string]contract.Outcome{"outcome": outcome}
 	case len(args) == 0:
 		problem = "missing command" + helpHint
-	case !slices.Contains([]string{"help", "--help", "-h", "version", "doctor", "tools", "read", "mcp"}, args[0]):
+	case !slices.Contains([]string{"help", "--help", "-h", "version", "doctor", "tools", "read", "mcp", "config"}, args[0]):
 		// Do not echo the argument. It can hold a mistyped secret.
 		problem = "unknown command" + helpHint
 	}

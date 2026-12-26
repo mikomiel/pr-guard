@@ -1,0 +1,83 @@
+[
+ {
+  "forgejo": "17.0.5",
+  "request": "GET /api/v1/repos/example/widget/actions/runs/14/jobs",
+  "status": 200,
+  "body": [
+   {
+    "id": 15,
+    "run_id": 14,
+    "attempt": 2,
+    "name": "pass",
+    "needs": null,
+    "task_id": 23,
+    "status": "success"
+   },
+   {
+    "id": 16,
+    "run_id": 14,
+    "attempt": 2,
+    "name": "fail",
+    "needs": null,
+    "task_id": 24,
+    "status": "failure"
+   },
+   {
+    "id": 17,
+    "run_id": 14,
+    "attempt": 2,
+    "name": "skip",
+    "needs": null,
+    "task_id": 25,
+    "status": "skipped"
+   },
+   {
+    "id": 18,
+    "run_id": 14,
+    "attempt": 2,
+    "name": "after-fail",
+    "needs": [
+     "fail"
+    ],
+    "task_id": 0,
+    "status": "skipped"
+   },
+   {
+    "id": 19,
+    "run_id": 14,
+    "attempt": 2,
+    "name": "slow",
+    "needs": null,
+    "task_id": 26,
+    "status": "success"
+   }
+  ]
+ },
+ {
+  "forgejo": "17.0.5",
+  "request": "GET /api/v1/repos/example/widget/actions/jobs/16/logs (job fail)",
+  "status": 200,
+  "headers": {
+   "Content-Type": "text/plain; charset=utf-8"
+  },
+  "body": "2026-12-26T02:32:31.5362409Z Runner 00000000-0000-0000-0000-000000000000 (version:v13.3.0) received task 24 of job fail, triggered by event: pull_request\n2026-12-26T02:32:31.5372570Z workflow prepared\n2026-12-26T02:32:31.5394335Z \u2b50 Run Main exit 1\n2026-12-26T02:32:31.5410828Z   \u274c  Failure - Main exit 1\n2026-12-26T02:32:31.5416526Z \u2699\ufe0f [runner]: RUN exit status 1\n2026-12-26T02:32:31.5417336Z \ud83c\udfc1  Job failed\n2026-12-26T02:32:31.5421402Z Job 'fail' failed\n"
+ },
+ {
+  "forgejo": "17.0.5",
+  "request": "GET /api/v1/repos/example/widget/actions/jobs/18/logs (job after-fail, never ran)",
+  "status": 404,
+  "body": {
+   "message": "job has not been executed yet",
+   "url": "https://forge.example.com/api/swagger"
+  }
+ },
+ {
+  "forgejo": "17.0.5",
+  "request": "GET /api/v1/repos/example/widget/actions/jobs/15/logs?attempt=9",
+  "status": 404,
+  "body": {
+   "message": "task with job_id 15 and attempt 9: resource does not exist",
+   "url": "https://forge.example.com/api/swagger"
+  }
+ }
+]

@@ -36,28 +36,46 @@ for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/re
              "internal/adapter/server.go", "internal/adapter/program.go", "internal/adapter/program_unix.go",
              "internal/adapter/program_test.go", "internal/adapter/new.go", "internal/adapter/AGENTS.md",
              "cmd/pr-guard/main.go", "cmd/pr-guard/backend.go", "cmd/pr-guard/main_test.go",
+             "internal/backend/backend.go", "internal/backend/backend_test.go", "internal/config/config.go",
              "internal/contract/AGENTS.md", "internal/contract/testdata/fuzz/FuzzRead/1",
              "internal/sandbox/AGENTS.md", "internal/sandbox/other/x.go",
              "docs/usage/AGENTS.md", "docs/usage/SECURITY.md", "docs/usage/CLAUDE.md", "docs/usage/LICENSE.md",
              "cmd/pr-guard-bench/security_bench.go", "cmd/pr-guard-bench/permissions_bench.go",
              "cmd/pr-guard-bench/latency_status_test.go",
              "internal/adapter/server_test.go", "cmd/pr-guard-bench/main_test.go",
-             "cmd/pr-guard-bench/security.go", "cmd/pr-guard-bench/helper/latency_x_bench.go", "unknown"):
+             "cmd/pr-guard-bench/security.go", "cmd/pr-guard-bench/helper/latency_x_bench.go",
+             "docs/design/built-in-backend-trust.md", "unknown"):
     assert not policy.ordinary(path, rules), path
+
+# The built-in backend handles configuration, tokens, Git, commands, forge writes,
+# the check result and secret removal. A person merges all of it, and the command line.
+# Only these code directories may appear in the list, also for a single file.
+assert {p.rsplit("/", 1)[0] for p in rules.ordinary_paths if p.startswith(("cmd", "internal", "*"))} == {
+    "cmd/pr-guard-bench", "internal/adapter", "internal/contract", "internal/sandbox", "internal/sandbox/forge"}
+for package in ("internal/backend", "internal/checks", "internal/config", "internal/forge",
+                "internal/forge/forgejo", "internal/gitcmd", "internal/hook", "internal/publish",
+                "internal/redact", "internal/secret", "internal/store", "internal/workspace",
+                "cmd/pr-guard"):
+    for name in ("x.go", "x_test.go", "testdata/x.json"):
+        assert not policy.ordinary(f"{package}/{name}", rules), f"{package}/{name}"
 
 # The sandbox can change without a person only while it is test code. Its own
 # import test is in the same directory, so check it here too.
-program = [path for root in ("cmd", "internal/adapter", "internal/contract") for path in Path(root).rglob("*.go")
+program = [path for root in ("cmd", "internal/adapter", "internal/backend", "internal/config", "internal/contract") for path in Path(root).rglob("*.go")
            if not path.name.endswith("_test.go")]
-assert Path("internal/adapter/server.go") in program
+assert Path("internal/adapter/server.go") in program and Path("internal/backend/backend.go") in program
+assert Path("internal/config/config.go") in program
 for path in program:
     assert "internal/sandbox" not in path.read_text(), path
 
 workflows = Path(".github/workflows")
 relay = (workflows / "review-relay.yml").read_text()
 gate = (workflows / rules.review_workflow).read_text()
-assert "  pull_request:\n    branches: [main]\n    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, closed]" in relay
+assert "  pull_request:\n    branches: [main]\n    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, closed, edited]" in relay
 assert "  pull_request_review:\n    types: [submitted, edited, dismissed]" in relay
+# Without this event an old approval could look current until the next scheduled run.
+assert ("    if: github.event_name != 'pull_request' || github.event.action != 'edited'"
+        " || github.event.changes.base\n") in relay
 assert "permissions: {}" in relay and relay.count("permissions:") == 1
 assert "uses:" not in relay and "$" not in relay and relay.count("run:") == 1
 assert relay.rstrip().endswith('- run: echo "Pull request or review event received"')
@@ -71,11 +89,9 @@ assert gate.count("persist-credentials: false") == 1 and "mode: review" in gate
 revision = re.compile(r"(?:mikomiel/merge-guard(?:/actions/[\w-]+)?@|repository: mikomiel/merge-guard\n +ref: |"
                       r"\.policy-engine checkout --detach )(\S+)")
 engine_head = Path(".policy-engine/.git/HEAD").read_text().strip()
-for source in (workflows / "ci.yml", workflows / rules.review_workflow, workflows / rules.merge_workflow,
-               Path("CONTRIBUTING.md")):
-    assert revision.findall(source.read_text()) == [engine_head], source
-# release-verify and release-finalize.
-assert revision.findall((workflows / "release.yml").read_text()) == [engine_head] * 2
+for source in (*(workflows / name for name in ("ci.yml", "release.yml", "release-archives.yml",
+                                               rules.review_workflow, rules.merge_workflow)), Path("CONTRIBUTING.md")):
+    assert set(revision.findall(source.read_text())) == {engine_head}, source
 
 head = "1" * 40
 bot = {"type": "Bot", "id": 351676210, "login": "ecomwizards-gandalf[bot]"}
@@ -103,10 +119,12 @@ assert approved(human, rules=replace(rules, require_app_approval=False))
 # retain a previously green status to demonstrate that it cannot override them.
 base = "2" * 40
 stamp = "2025-01-01T00:00:00Z"
-pr = {"number": 1, "state": "open", "draft": False, "user": {"login": "author"},
+pr = {"number": 1, "title": "docs: say more", "body": "Why.",
+      "state": "open", "draft": False, "user": {"login": "author"},
       "base": {"ref": "main", "repo": {"full_name": rules.repository}, "sha": base},
-      "head": {"sha": head}, "mergeable": True, "mergeable_state": "clean", "changed_files": 1,
-      "reviews": reviews(bot), "head_committed_at": stamp}
+      "head": {"sha": head, "repo": {"full_name": rules.repository}},
+      "mergeable": True, "mergeable_state": "clean", "changed_files": 1,
+      "reviews": reviews(bot), "head_committed_at": stamp, "base_changed_at": None}
 runs = [{"id": n, "name": name, "app": {"id": policy.ACTIONS_APP_ID}, "head_sha": head,
          "status": "completed", "conclusion": "success"}
         for n, name in enumerate(rules.required_checks, 1)]
@@ -130,6 +148,9 @@ for updated in (dict(pr, draft=True), dict(pr, reviews=[]), dict(pr, reviews=[*p
                 dict(pr, reviews=[dict(pr["reviews"][0], state="DISMISSED")])):
     assert policy.review_plan([updated], rules)[head][0] != "success"
     assert not decision(updated)[0]
+# A person merges a pull request from a fork, also when its paths are on the list.
+fork = dict(pr, head=dict(pr["head"], repo={"full_name": "someone/pr-guard"}))
+assert decision(fork) == (False, "pull_request_from_fork")
 closed = dict(pr, state="closed")
 assert not decision(closed)[0] and not policy.same_refs(pr, closed, rules)
 assert not decision(dict(closed, state="open", reviews=[]))[0]

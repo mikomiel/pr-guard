@@ -1,0 +1,122 @@
+[
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/actions/tasks (rows of run 1 of ci.yml: the first start, two reruns of the whole run, one rerun of job pass alone; all by web page)",
+  "status": 200,
+  "body": {
+   "total_count": 38,
+   "workflow_runs": [
+    {
+     "id": 38,
+     "name": "pass",
+     "run_number": 14,
+     "workflow_id": "ci.yml",
+     "head_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "status": "success"
+    },
+    {
+     "id": 37,
+     "name": "slow",
+     "run_number": 14,
+     "workflow_id": "ci.yml",
+     "head_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "status": "success"
+    },
+    {
+     "id": 36,
+     "name": "skip",
+     "run_number": 14,
+     "workflow_id": "ci.yml",
+     "head_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "status": "skipped"
+    },
+    {
+     "id": 35,
+     "name": "fail",
+     "run_number": 14,
+     "workflow_id": "ci.yml",
+     "head_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "status": "failure"
+    },
+    {
+     "id": 34,
+     "name": "pass",
+     "run_number": 14,
+     "workflow_id": "ci.yml",
+     "head_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "status": "success"
+    },
+    {
+     "id": 33,
+     "name": "slow",
+     "run_number": 14,
+     "workflow_id": "ci.yml",
+     "head_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "status": "success"
+    },
+    {
+     "id": 32,
+     "name": "skip",
+     "run_number": 14,
+     "workflow_id": "ci.yml",
+     "head_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "status": "skipped"
+    },
+    {
+     "id": 31,
+     "name": "fail",
+     "run_number": 14,
+     "workflow_id": "ci.yml",
+     "head_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "status": "failure"
+    },
+    {
+     "id": 30,
+     "name": "pass",
+     "run_number": 14,
+     "workflow_id": "ci.yml",
+     "head_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "status": "success"
+    },
+    {
+     "id": 18,
+     "name": "slow",
+     "run_number": 14,
+     "workflow_id": "ci.yml",
+     "head_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "status": "success"
+    },
+    {
+     "id": 17,
+     "name": "skip",
+     "run_number": 14,
+     "workflow_id": "ci.yml",
+     "head_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "status": "skipped"
+    },
+    {
+     "id": 16,
+     "name": "fail",
+     "run_number": 14,
+     "workflow_id": "ci.yml",
+     "head_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "status": "failure"
+    },
+    {
+     "id": 15,
+     "name": "pass",
+     "run_number": 14,
+     "workflow_id": "ci.yml",
+     "head_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "status": "success"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/actions/runs/14/jobs",
+  "status": 404,
+  "body": "404 page not found\n"
+ }
+]
