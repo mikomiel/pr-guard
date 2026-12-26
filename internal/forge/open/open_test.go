@@ -21,7 +21,15 @@ func TestOpen(t *testing.T) {
 	if writer, err := Writer(forge.Forgejo, address, "read", "write"); err != nil || writer == nil {
 		t.Errorf("%v, %v", writer, err)
 	}
+	if reader, err := Reader(forge.GitHub, "https://github.com", "read"); err != nil || reader == nil {
+		t.Errorf("%v, %v", reader, err)
+	}
+	if writer, err := Writer(forge.GitHub, "https://github.com", "read", "write"); writer != nil ||
+		err == nil || err.Error() != "pr-guard cannot write to GitHub yet" {
+		t.Errorf("GitHub writes: %v, %v", writer, err)
+	}
 	for _, args := range [][3]string{
+		{forge.GitHub, address, "read"},
 		{"other", address, "read"},
 		{forge.Forgejo, "http://forge.example", "read"},
 		{forge.Forgejo, address, ""},

@@ -43,6 +43,9 @@ var (
 // IsAlias reports whether s has the form of a repository alias.
 func IsAlias(s string) bool { return alias.MatchString(s) }
 
+// IsCommit reports whether s is a full commit ID, SHA-1 or SHA-256.
+func IsCommit(s string) bool { return fullID.MatchString(s) }
+
 // Prepare is separate from Read because it changes state.
 func Prepare(ctx context.Context, backend func(context.Context, PrepareRequest) Response, version int, args json.RawMessage) Response {
 	req := PrepareRequest{Version: version}

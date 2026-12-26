@@ -1,0 +1,199 @@
+package github
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/mikomiel/pr-guard/internal/forge"
+)
+
+const (
+	head   = "0123456789abcdef0123456789abcdef01234567"
+	repo   = "owner/name"
+	secret = "synthetic-token"
+	root   = "/repos/" + repo
+	suites = root + "/commits/" + head + "/check-suites"
+	jobs   = root + "/commits/" + head + "/check-runs"
+	status = root + "/commits/" + head + "/status"
+	runs   = root + "/actions/runs"
+)
+
+// answer is one reply of the fake server.
+type answer struct {
+	code   int
+	body   string
+	header map[string]string
+	page   string // the page that the client must ask for, if set
+}
+
+// serve returns a client of a fake server. The answers of a path are used in
+// turn, and the last one stays.
+func serve(t *testing.T, answers map[string][]answer) *Client {
+	t.Helper()
+	used := map[string]int{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+secret ||
+			r.Header.Get("X-GitHub-Api-Version") != apiVersion || r.Header.Get("User-Agent") != "pr-guard" {
+			t.Errorf("request %s %s %v", r.Method, r.URL.Path, r.Header)
+		}
+		list := answers[r.URL.Path]
+		if len(list) == 0 {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		a := list[min(used[r.URL.Path], len(list)-1)]
+		used[r.URL.Path]++
+		// The parameters decide which rows arrive.
+		query := r.URL.Query()
+		if a.page != "" && query.Get("page") != a.page {
+			t.Errorf("%s: page %s, want %s", r.URL.Path, query.Get("page"), a.page)
+		}
+		query.Del("page")
+		want := map[string]string{suites: "per_page=1", jobs: "filter=latest&per_page=100",
+			status: "per_page=100", runs: "head_sha=" + head + "&per_page=100"}[r.URL.Path]
+		if query.Encode() != want {
+			t.Errorf("%s: query %s, want %s", r.URL.Path, query.Encode(), want)
+		}
+		for key, value := range a.header {
+			w.Header().Set(key, value)
+		}
+		if a.code != 0 {
+			w.WriteHeader(a.code)
+		}
+		fmt.Fprint(w, a.body)
+	}))
+	t.Cleanup(server.Close)
+	client, err := New("https://github.com", secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.base, err = url.Parse(server.URL); err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func file(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile("testdata/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func one(body string) []answer { return []answer{{body: body}} }
+
+func TestNew(t *testing.T) {
+	client, err := New("https://GitHub.com/", secret)
+	if err != nil || client.base.String() != "https://api.github.com" {
+		t.Fatalf("%v, %v", client, err)
+	}
+	if err := client.http.CheckRedirect(nil, nil); err != http.ErrUseLastResponse {
+		t.Errorf("redirect: %v", err)
+	}
+	if client.http.Transport.(*http.Transport).Proxy != nil {
+		t.Error("the client uses a proxy")
+	}
+	for _, address := range []string{"https://forge.example", "http://github.com", "http://localhost:1", "https://github.com:8443",
+		"https://github.com/owner", "https://api.github.com", "https://user@github.com"} {
+		if client, err := New(address, secret); err == nil || client != nil || strings.Contains(err.Error(), "example") {
+			t.Errorf("%s: %v", address, err)
+		}
+	}
+	for _, token := range []string{"", "a b", "a\n"} {
+		if _, err := New("https://github.com", token); err == nil {
+			t.Errorf("token %q", token)
+		}
+	}
+}
+
+func TestPull(t *testing.T) {
+	// The head repository of the fixture is null: a deleted fork.
+	body := strings.Replace(file(t, "pull.json"), `"number": 192`, `"number": 7`, 1)
+	read := func(body string) (forge.Pull, error) {
+		return serve(t, map[string][]answer{root + "/pulls/7": one(body)}).Pull(t.Context(), repo, 7)
+	}
+	want := forge.Pull{Number: 7, Head: head, Base: "main", State: "open"}
+	if pull, err := read(body); err != nil || pull != want {
+		t.Fatalf("%+v, %v", pull, err)
+	}
+	merged := strings.NewReplacer(`"state": "open"`, `"state": "closed"`, `"merged": false`, `"merged": true`).Replace(body)
+	if pull, err := read(merged); err != nil || pull.State != "merged" {
+		t.Errorf("merged: %+v, %v", pull, err)
+	}
+	sha256 := strings.Repeat("a", 64)
+	if pull, err := read(strings.Replace(body, head, sha256, 1)); err != nil || pull.Head != sha256 {
+		t.Errorf("SHA-256: %+v, %v", pull, err)
+	}
+	for name, change := range map[string][2]string{
+		"number":     {`"number": 7`, `"number": 8`},
+		"state":      {`"state": "open"`, `"state": "locked"`},
+		"open merge": {`"merged": false`, `"merged": true`},
+		"no merged":  {`"merged": false`, `"other": false`},
+		"no draft":   {`"draft": false`, `"other": false`},
+		"head":       {head, "abc"},
+		"base":       {`"ref": "main"`, `"ref": ""`},
+		"renamed":    {`"owner/name"`, `"owner/other"`},
+	} {
+		changed := strings.Replace(body, change[0], change[1], 1)
+		if _, err := read(changed); changed == body || !errors.Is(err, forge.ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := read(body + strings.Repeat(" ", maxBody)); !errors.Is(err, forge.ErrInvalid) || !strings.Contains(err.Error(), "too large") {
+		t.Errorf("too large: %v", err)
+	}
+	client := serve(t, nil)
+	for _, bad := range []string{"owner", "owner/..", "-o/name", "o.o/name", "a/b/c"} {
+		if _, err := client.Pull(t.Context(), bad, 7); err == nil || errors.Is(err, forge.ErrNotFound) {
+			t.Errorf("%s was sent: %v", bad, err)
+		}
+	}
+}
+
+func TestReplies(t *testing.T) {
+	const text = "text-of-the-server"
+	for name, test := range map[string]struct {
+		answer answer
+		want   error
+	}{
+		"not found":      {answer{code: 404}, forge.ErrNotFound},
+		"bad token":      {answer{code: 401}, forge.ErrNotPermitted},
+		"forbidden":      {answer{code: 403, header: map[string]string{"X-RateLimit-Remaining": "4999"}}, forge.ErrNotPermitted},
+		"too many":       {answer{code: 429}, forge.ErrUnavailable},
+		"server":         {answer{code: 502}, forge.ErrUnavailable},
+		"renamed":        {answer{code: 301, header: map[string]string{"Location": "/elsewhere"}}, forge.ErrUnavailable},
+		"old version":    {answer{code: 410}, forge.ErrInvalid},
+		"not JSON":       {answer{body: "<" + text}, forge.ErrInvalid},
+		"accepted":       {answer{code: 202, body: "{}"}, forge.ErrInvalid},
+		"duplicate name": {answer{body: `{"number":7,"number":7}`}, forge.ErrInvalid},
+	} {
+		if test.answer.code != 0 {
+			test.answer.body = text
+		}
+		client := serve(t, map[string][]answer{root + "/pulls/7": {test.answer}})
+		_, err := client.Pull(t.Context(), repo, 7)
+		if !errors.Is(err, test.want) {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		for _, hidden := range []string{text, secret, "owner", "127.0.0.1", "elsewhere"} {
+			if strings.Contains(err.Error(), hidden) {
+				t.Errorf("%s: the error holds %q: %v", name, hidden, err)
+			}
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := serve(t, nil).Pull(ctx, repo, 7); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled: %v", err)
+	}
+}

@@ -17,6 +17,7 @@ import (
 
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/forge"
 )
 
 const maxRequest = 1 << 20 // The limit of the adapter.
@@ -73,7 +74,7 @@ func Serve(cfg *config.Config, in io.Reader, out io.Writer, watch func() (contex
 	defer stop()
 	res := unavailable
 	answer := reads[req.Operation]
-	if answer == nil {
+	if answer == nil && (cfg == nil || cfg.Forge == nil || forge.CanWrite(cfg.Forge.Kind)) {
 		answer = workspace[req.Operation]
 	}
 	if cfg != nil && req.Version == contract.Version && answer != nil {

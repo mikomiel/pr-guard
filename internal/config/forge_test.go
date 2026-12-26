@@ -52,6 +52,23 @@ func TestForge(t *testing.T) {
 	}
 }
 
+func TestForgeGitHub(t *testing.T) {
+	const gitHub = head + "kind = \"github\"\n"
+	cfg, err := Load(write(t, gitHub+"url = \"https://github.com\"\n"+token+entry+repo))
+	if err != nil || cfg.Forge.Kind != "github" || cfg.Repositories[0].Repository != "owner/name" {
+		t.Fatalf("%+v, %v", cfg, err)
+	}
+	const refused = "key forge.url must be https://github.com; GitHub Enterprise Server is not supported"
+	for _, content := range []string{gitHub + at + token, gitHub + "url = 1\n" + token} {
+		if _, err := Load(write(t, content)); err == nil || err.Error() != refused {
+			t.Errorf("%q: %v", content, err)
+		}
+	}
+	if _, err := Load(write(t, gitHub+"url = \"https://github.com\"\n"+token+entry+"repository = \"o.o/name\"\n")); err == nil {
+		t.Error("an owner with a dot")
+	}
+}
+
 // checks returns a TOML list of n different names.
 func checks(n int) string {
 	var names []string
@@ -77,7 +94,7 @@ func TestForgeErrors(t *testing.T) {
 		head + at + token:                       "key forge.kind is missing",
 		head + kind + token:                     "key forge.url is missing",
 		head + kind + at:                        "key forge.token is missing",
-		head + "kind=\"marker\"\n" + at + token: `key forge.kind must be "forgejo"`,
+		head + "kind=\"marker\"\n" + at + token: `key forge.kind must be "forgejo" or "github"`,
 		head + kind + at + token + "marker = 1": "unknown key marker in forge",
 
 		"version=1\n" + entry + repo:                                                                           "key repository in entry 1 of repositories needs a [forge] table",
