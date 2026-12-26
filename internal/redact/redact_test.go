@@ -129,3 +129,23 @@ func FuzzText(f *testing.F) {
 		}
 	})
 }
+
+func TestLog(t *testing.T) {
+	const secret = "synthetic-marker"
+	long := strings.Repeat("x\n", 40000) + secret
+	if got := Log(long, secret); !strings.HasSuffix(got, "x\n[removed]") {
+		t.Errorf("%.40q", got)
+	}
+	if got := Log(strings.Repeat("x", MaxLog+1)); got != tooLong {
+		t.Errorf("%.40q", got)
+	}
+}
+
+func TestTail(t *testing.T) {
+	// Characters count, not bytes, and the mark counts too.
+	for in, want := range map[string]string{"ąęśćżź123456": "ąęśćżź123456", "ąęśćżź1234567": "[cut] 234567"} {
+		if got := Tail(in, 12); got != want {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+}

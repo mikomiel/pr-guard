@@ -162,21 +162,20 @@ func requirements(_ context.Context, _ forge.Reader, repository config.Repositor
 }
 
 func status(ctx context.Context, reader forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision, _ secret.Token) (contract.Payload, error) {
-	_, conclusion, err := decide(ctx, reader, repository, rev.Head)
-	return contract.CheckSummary{Revision: rev, Conclusion: conclusion}, err
-}
-
-func ciStatus(ctx context.Context, reader forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision, _ secret.Token) (contract.Payload, error) {
-	list, _, err := decide(ctx, reader, repository, rev.Head)
-	return contract.CheckList{Revision: rev, Checks: list}, err
-}
-
-// decide reads every entry of the commit and no entry of another one.
-func decide(ctx context.Context, reader forge.Reader, repository config.Repository, commit string) ([]contract.Check, string, error) {
-	entries, err := reader.Statuses(ctx, repository.Repository, commit)
+	entries, err := reader.Statuses(ctx, repository.Repository, rev.Head)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	list, conclusion := checks.Decide(entries, repository.RequiredChecks)
-	return list, conclusion, nil
+	_, conclusion := checks.Decide(entries, repository.RequiredChecks)
+	return contract.CheckSummary{Revision: rev, Conclusion: conclusion}, nil
+}
+
+func ciStatus(ctx context.Context, reader forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision, token secret.Token) (contract.Payload, error) {
+	entries, err := reader.Statuses(ctx, repository.Repository, rev.Head)
+	if err != nil {
+		return nil, err
+	}
+	list, _ := checks.Decide(entries, repository.RequiredChecks)
+	addRuns(ctx, reader, repository, rev, entries, list, token.Reveal())
+	return contract.CheckList{Revision: rev, Checks: list}, nil
 }
