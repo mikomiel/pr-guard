@@ -40,6 +40,9 @@ var (
 	fullID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 )
 
+// IsAlias reports whether s has the form of a repository alias.
+func IsAlias(s string) bool { return alias.MatchString(s) }
+
 // Prepare is separate from Read because it changes state.
 func Prepare(ctx context.Context, backend func(context.Context, PrepareRequest) Response, version int, args json.RawMessage) Response {
 	req := PrepareRequest{Version: version}

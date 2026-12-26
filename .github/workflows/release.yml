@@ -22,7 +22,7 @@ jobs:
       version: ${{ steps.verify.outputs.version }}
     steps:
       - id: verify
-        uses: mikomiel/merge-guard/actions/release-verify@e7967c07fa04edab09f7a5028cefaedccccf91a3 # v0.6.0
+        uses: mikomiel/merge-guard/actions/release-verify@35aa15cb9630eb4698ac233ae2d7bfdfe3d69af6 # v0.19.0
 
   binaries:
     needs: verify
@@ -42,15 +42,22 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Build the archives
-        env:
-          VERSION: ${{ needs.verify.outputs.version }}
-        run: bash scripts/build_release.sh "$VERSION" "$RUNNER_TEMP/archives"
+        uses: mikomiel/merge-guard/actions/release-go@35aa15cb9630eb4698ac233ae2d7bfdfe3d69af6 # v0.19.0
+        with:
+          version: ${{ needs.verify.outputs.version }}
+          packages: ./cmd/pr-guard
+          targets: |
+            linux/amd64
+            linux/arm64
+            darwin/amd64
+            darwin/arm64
+          output: ${{ runner.temp }}/archives
       # Upload before the program runs, so its code cannot change the archives.
       # `finalize` needs this job, so a failed run of the program publishes nothing.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-binaries
-          path: ${{ runner.temp }}/archives/
+          path: ${{ runner.temp }}/archives/*.tar.gz
           if-no-files-found: error
           overwrite: true
       - name: Run the program from its archive
@@ -71,4 +78,4 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: mikomiel/merge-guard/actions/release-finalize@e7967c07fa04edab09f7a5028cefaedccccf91a3 # v0.6.0
+      - uses: mikomiel/merge-guard/actions/release-finalize@35aa15cb9630eb4698ac233ae2d7bfdfe3d69af6 # v0.19.0
