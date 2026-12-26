@@ -4,6 +4,10 @@ package adapter
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -103,7 +107,11 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 			"Remove a workspace that is no longer needed. Without discard, no work is lost. With discard, unfinished work can be deleted for good. A commit of an unfinished publication that you could not see is kept, and named in kept, only if the backend knows it and it still exists. Never closes a pull request. Never deletes a remote branch that has commits which are not in the target branch.",
 			&mcp.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true}, contract.Retire, p.retire)
 	}
-	s.AddReceivingMiddleware(inputErrors(tools))
+	report := func(tool string) { writeStack(os.Stderr, tool) }
+	if p != nil {
+		report = p.panicked
+	}
+	toolBoundary(s, tools, report)
 	if p != nil {
 		s.AddReceivingMiddleware(p.countReplies) // Added last, so it sees the final result.
 	}
@@ -120,6 +128,48 @@ func labeled[T any](label func(*mcp.ServerSession) Identity, ss *mcp.ServerSessi
 		return nil
 	}
 	return func(ctx context.Context, req T) contract.Response { return backend(ctx, label(ss), req) }
+}
+
+// toolBoundary adds what every call of a tool goes through.
+func toolBoundary(s *mcp.Server, tools map[string]operation, report func(tool string)) {
+	s.AddReceivingMiddleware(inputErrors(tools))
+	s.AddReceivingMiddleware(recoverPanics(tools, report)) // Added later, so it is around inputErrors.
+}
+
+// recoverPanics ends a panic in a tool call, also in the validation of its
+// arguments, because the SDK does not. The call may have sent a write, so its
+// outcome is always uncertain. The panic value can hold a secret and is dropped.
+func recoverPanics(tools map[string]operation, report func(tool string)) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (result mcp.Result, err error) {
+			call, _ := req.(*mcp.CallToolRequest)
+			if call == nil || tools[call.Params.Name] == nil {
+				return next(ctx, method, req)
+			}
+			defer func() {
+				if recover() != nil {
+					result, err = toolResult(call.Params.Name, contract.Response{Outcome: contract.Uncertain}), nil
+					report(call.Params.Name)
+				}
+			}()
+			return next(ctx, method, req)
+		}
+	}
+}
+
+// writeStack writes where a panic happened. Unlike debug.Stack, it has no values
+// of arguments.
+func writeStack(w io.Writer, tool string) {
+	var b strings.Builder
+	fmt.Fprintf(&b, "pr-guard: panic: tool=%s\n", tool)
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for more := true; more; {
+		var f runtime.Frame
+		f, more = frames.Next()
+		fmt.Fprintf(&b, "\t%s %s:%d\n", f.Function, f.File, f.Line)
+	}
+	io.WriteString(w, b.String())
 }
 
 // inputErrors asks the contract about the arguments before the SDK does. The SDK
