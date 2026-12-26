@@ -55,7 +55,8 @@ func captured(t *testing.T, file string) map[string][]forge.Status {
 		}
 		_, note, _ := strings.Cut(reply.Request, " (")
 		for _, row := range rows {
-			lists[note] = append(lists[note], forge.Status{ID: row.ID, Name: row.Context, Conclusion: conclude(row.Status, row.Description)})
+			conclusion, _ := conclude(row.Status, row.Description)
+			lists[note] = append(lists[note], forge.Status{ID: row.ID, Name: row.Context, Conclusion: conclusion})
 		}
 	}
 	return lists
@@ -182,7 +183,8 @@ func TestConclusion(t *testing.T) {
 		body = "[" + strings.NewReplacer(`"status":"success"`, fmt.Sprintf(`"status":%q`, test.state),
 			`"description":""`, fmt.Sprintf(`"description":%q`, test.description)).Replace(row) + "]"
 		got, err := c.Statuses(t.Context(), "o/r", sha)
-		if err != nil || len(got) != 1 || got[0].Conclusion != test.want {
+		unknown := slices.Contains([]string{"blocked", "neutral", "", "SUCCESS", "other"}, test.state)
+		if err != nil || len(got) != 1 || got[0].Conclusion != test.want || got[0].Unknown != unknown {
 			t.Errorf("%q %q: %+v, %v", test.state, test.description, got, err)
 		}
 	}

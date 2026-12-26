@@ -35,6 +35,9 @@ type Runner struct {
 	// removes those that a killed pr-guard left.
 	Dir    string
 	Stderr io.Writer // For the operator only. Nil discards.
+	// Keep is a lock file. A command and its children hold it, also after
+	// pr-guard is killed. Nil holds none.
+	Keep *os.File
 }
 
 type request struct {
