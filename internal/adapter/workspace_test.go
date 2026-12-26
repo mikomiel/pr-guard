@@ -38,6 +38,18 @@ func callTool(t *testing.T, ctx context.Context, cs *mcp.ClientSession, name, ar
 	return r.Content[0].(*mcp.TextContent).Text, string(raw)
 }
 
+func TestWorkspaceInputSchemas(t *testing.T) {
+	p, _ := testProgram(t, "exit 1")
+	want := readInputConstraints()
+	want["release_hold"] = map[string]inputConstraints{
+		"hold": {Minimum: new(1.0), Maximum: new(9007199254740991.0)},
+	}
+	want["resolve"] = map[string]inputConstraints{
+		"step": {Enum: []string{"complete", "abort"}},
+	}
+	checkInputConstraints(t, NewProgramServer(p), want)
+}
+
 func TestWorkspaceTools(t *testing.T) {
 	report := strings.Replace(workspaceData, `{`, `{"snapshot":"`+otherHead+`","changes":[{"status":"R ","path":"b","from":"a"}],"requirements":[{"name":"CI / test","evidence":"missing"}],`, 1)
 	claimed := strings.Replace(workspaceData, `{`, `{"lease_seconds":1800,"unresolved":true,"taken_over":true,`, 1)
@@ -100,6 +112,9 @@ func TestWorkspaceTools(t *testing.T) {
 		{"prepare", `{"repository":"alpha","base":"main"}`, "invalid_request: invalid_value (base)"},
 		{"claim", `{"handle":"work-1","session":"synthetic-marker"}`, "invalid_request: unknown_field"},
 		{"preview", `{"handle":"../work-1"}`, "invalid_request: invalid_value (handle)"},
+		{"release_hold", `{"handle":"work-1","head":"` + exampleHead + `","hold":0}`, "invalid_request: invalid_value (hold)"},
+		{"release_hold", `{"handle":"work-1","head":"` + exampleHead + `","hold":9007199254740992}`, "invalid_request: invalid_value (hold)"},
+		{"resolve", `{"handle":"work-1","step":"other"}`, "invalid_request: invalid_value (step)"},
 	} {
 		if text, _ := callTool(t, ctx, cs, tc.name, tc.args); text != tc.want {
 			t.Errorf("%s %s: got %q, want %q", tc.name, tc.args, text, tc.want)
