@@ -338,15 +338,16 @@ func TestArgumentsThatEnterASubmodule(t *testing.T) {
 	f.git(filepath.Join(work, "sub"), "commit", "--quiet", "--all", "-m", "new")
 	f.git(filepath.Join(work, "sub"), "config", "diff.external", f.script)
 	f.write(filepath.Join(work, "sub", "note"), "six\n") // Same size, so Git reads it.
-	for _, option := range []string{"--submodule=diff", "--ignore-submodules=none"} {
-		c := Command{Repo: f.work, Args: []string{"diff", option}}
+	for _, args := range [][]string{{"diff", "--submodule=diff"}, {"diff", "--ignore-submodules=none"},
+		{"status", "--no-ignore-submodules"}} {
+		c := Command{Repo: f.work, Args: args}
 		os.Remove(f.marker)
 		if _, err := f.runner.exec(t.Context(), c); err != nil || !f.ran() {
-			t.Errorf("%s without the refusal: %v, ran = %v", option, err, f.ran())
+			t.Errorf("%v without the refusal: %v, ran = %v", args, err, f.ran())
 		}
 		os.Remove(f.marker)
 		if _, err := f.runner.Run(t.Context(), c); !errors.Is(err, errArgument) || f.ran() {
-			t.Errorf("%s: %v, ran = %v", option, err, f.ran())
+			t.Errorf("%v: %v, ran = %v", args, err, f.ran())
 		}
 	}
 }
@@ -559,12 +560,13 @@ func TestRefusedArguments(t *testing.T) {
 			}
 		}
 	}
-	for _, args := range []string{"status --ignore-submodules=none", "status --ignore-s=none", "status --ignore-=none"} {
+	for _, args := range []string{"status --ignore-submodules=none", "status --ignore-s=none", "status --ignore-=none",
+		"status --no-ignore-submodules", "status --no-ignore-s"} {
 		if _, err := f.run(f.work, strings.Fields(args)...); !errors.Is(err, errArgument) {
 			t.Errorf("%s: %v", args, err)
 		}
 	}
-	for _, args := range []string{"status --untracked-files=no", "diff --exit-code --unified=1 --"} {
+	for _, args := range []string{"status --untracked-files=no", "diff --exit-code --unified=1 --", "status --no-renames"} {
 		if _, err := f.run(f.work, strings.Fields(args)...); err != nil {
 			t.Errorf("%s: %v", args, err)
 		}
