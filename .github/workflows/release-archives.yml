@@ -16,6 +16,11 @@ on:
 permissions:
   contents: read
 
+# A new commit in the pull request stops the runs of the old one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   archives:
     runs-on: ubuntu-24.04
