@@ -18,6 +18,12 @@ const (
 	maxTimeoutMS = 2 * 60 * 60 * 1000
 )
 
+// Input schema limits mirror the bounds enforced by the contract.
+const (
+	MaxInteger   = maxInteger
+	MaxTimeoutMS = maxTimeoutMS
+)
+
 type Operation string
 
 const (
