@@ -150,9 +150,10 @@ replaces a review text of more than 64 KiB, and one with terminal codes other th
 colors.
 
 On GitHub, pr-guard also reads the comments on lines, to say which review has some.
-GitHub does not say what a dismissed review was. A later approval does not dismiss an
-earlier review that requests changes: it stays blocking until GitHub dismisses it or the
-head changes.
+GitHub can name the current head for an approval of an earlier one, if only the base
+branch was merged since. It does not say what a dismissed review was. A later approval
+does not dismiss an earlier review that requests changes: it stays blocking until GitHub
+dismisses it or the head changes.
 
 `findings` is absent if pr-guard cannot read all reviews. On Forgejo, this is also so
 while another user has a review that is not submitted: Forgejo counts it but does not
