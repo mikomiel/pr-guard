@@ -20,6 +20,9 @@ require_reviewed_head = true
 # and runs a backend, its MCP server and tool inputs, and the tests of these parts.
 # The owner accepts automatic merge of internal/contract, which is program code.
 # internal/sandbox is test code: scripts/check_policy.py keeps it out of the program.
+# The packages of the planned built-in backend are not listed, so a person merges
+# them: internal/backend, checks, config, forge, gitcmd, hook, publish, redact,
+# secret, store and workspace. So is cmd/pr-guard. Do not add them.
 ordinary = [
     "README.md",
     "CHANGELOG.md",
