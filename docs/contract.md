@@ -139,7 +139,7 @@ from its author. If several steps apply, the value is the first one in this tabl
 | `address_review` | A review asks for changes. Read `findings`, if present. |
 | `release_hold` | Your own hold stops the merge. |
 | `wait` | Something still runs without you, such as checks, a review or a merge, even if another person must act after it. Read the state again later. |
-| `ask_maintainer` | Nothing runs, and only another person can continue. For example, only the hold of another owner is left. |
+| `ask_maintainer` | Nothing that the backend waits for runs, and only another person can continue. For example, only the hold of another owner is left. |
 
 Treat an unknown value as `ask_maintainer`. Without `next_step`, the backend does
 not say what to do, which is not the same as `wait`. The step describes the moment

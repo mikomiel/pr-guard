@@ -37,7 +37,7 @@ var reviewStates = map[string]string{
 	"COMMENT":         forge.ReviewComment,
 	"REQUEST_CHANGES": forge.ReviewChangesRequested,
 	"PENDING":         "",
-	"REQUEST_REVIEW":  "",
+	"REQUEST_REVIEW":  forge.ReviewRequested,
 }
 
 // Client is a forge.Reader for one server.
@@ -79,13 +79,22 @@ func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pul
 		State  *string `json:"state"`
 		Merged *bool   `json:"merged"`
 		Draft  *bool   `json:"draft"`
-		Head   struct {
+		// Absent or null is accepted: only the next step needs them. Another
+		// malformed value rejects the reply.
+		Mergeable *bool     `json:"mergeable"`
+		Updated   time.Time `json:"updated_at"`
+		Head      struct {
 			SHA string `json:"sha"`
 		} `json:"head"`
 		Base struct {
 			Ref string `json:"ref"`
 		} `json:"base"`
 	}
+	// The head of a reply is the branch, but mergeable and updated_at are older
+	// until Forgejo has handled the push. It moves the ref of the pull request
+	// first, so the ref is read before the pull request. That makes the gap
+	// small and does not close it: a read can come between those two steps.
+	ref := c.headRef(ctx, parts, number)
 	path := c.base.JoinPath("api/v1/repos", parts[0], parts[1], "pulls", strconv.FormatInt(number, 10))
 	if _, err := c.get(ctx, what, path, &reply); err != nil {
 		return forge.Pull{}, err
@@ -102,7 +111,36 @@ func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pul
 	case *reply.Merged:
 		state = contract.StateMerged
 	}
-	return forge.Pull{Number: number, Head: reply.Head.SHA, Base: reply.Base.Ref, State: state, Draft: *reply.Draft}, nil
+	// false can mean a conflict, a draft or a check that still runs.
+	pull := forge.Pull{Number: number, Head: reply.Head.SHA, Base: reply.Base.Ref, State: state, Draft: *reply.Draft}
+	if ref == pull.Head {
+		pull.Changed = reply.Updated
+		if reply.Mergeable != nil && *reply.Mergeable {
+			pull.Conflict = forge.ConflictNone
+		}
+	}
+	return pull, nil
+}
+
+// headRef returns the commit of refs/pull/<number>/head, or "" if it cannot.
+func (c *Client) headRef(ctx context.Context, parts []string, number int64) string {
+	name := "pull/" + strconv.FormatInt(number, 10) + "/head"
+	// Forgejo answers a list of the refs that start with the name.
+	var reply []struct {
+		Ref    string `json:"ref"`
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
+	}
+	if _, err := c.get(ctx, "pull request ref", c.base.JoinPath("api/v1/repos", parts[0], parts[1], "git/refs", name), &reply); err != nil {
+		return ""
+	}
+	for _, row := range reply {
+		if row.Ref == "refs/"+name {
+			return row.Object.SHA
+		}
+	}
+	return ""
 }
 
 // Statuses reads all pages of the entries of a commit.
@@ -138,7 +176,8 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 				row.Description == nil || row.TargetURL == nil || row.Creator == nil {
 				return nil, "", invalid
 			}
-			entry := forge.Status{ID: row.ID, Name: *row.Context, Conclusion: conclude(*row.Status, *row.Description)}
+			conclusion, known := conclude(*row.Status, *row.Description)
+			entry := forge.Status{ID: row.ID, Name: *row.Context, Conclusion: conclusion, Unknown: !known}
 			// The link of another program proves nothing.
 			if string(row.Creator) == "null" {
 				entry.Link = *row.TargetURL
@@ -153,7 +192,7 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 // can lose a row without a change of the count: a review request goes away when
 // its user answers. Without page, Forgejo sends every row. It counts the drafts
 // of other users but does not send them, so such a draft makes this fail. The
-// rows that are not submitted go only after the list proved to be whole.
+// draft of the token goes only after the list proved to be whole.
 func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forge.Review, error) {
 	const what = "reviews"
 	parts, err := split(repo)
@@ -168,6 +207,9 @@ func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forg
 		Dismissed *bool   `json:"dismissed"`
 		Body      *string `json:"body"`
 		Comments  *int64  `json:"comments_count"`
+		User      *struct {
+			ID int64 `json:"id"`
+		} `json:"user"` // null for a team
 	}
 	header, err := c.get(ctx, what, path, &reply)
 	if err != nil {
@@ -187,7 +229,11 @@ func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forg
 		if state == "" {
 			continue
 		}
-		rows = append(rows, forge.Review{ID: row.ID, State: state, Commit: *row.Commit,
+		var author int64
+		if row.User != nil && row.User.ID > 0 { // A deleted user has -1.
+			author = row.User.ID
+		}
+		rows = append(rows, forge.Review{ID: row.ID, State: state, Commit: *row.Commit, Author: author,
 			Dismissed: *row.Dismissed, Body: *row.Body, LineComments: *row.Comments})
 	}
 	return rows, nil
