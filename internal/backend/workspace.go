@@ -13,6 +13,7 @@ import (
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/gitcmd"
 	"github.com/mikomiel/pr-guard/internal/secret"
+	"github.com/mikomiel/pr-guard/internal/store"
 	"github.com/mikomiel/pr-guard/internal/workspace"
 )
 
@@ -38,7 +39,7 @@ func answer(data contract.Payload, err error) contract.Response {
 	switch {
 	case err == nil:
 		return contract.Response{Outcome: contract.OK, Data: data}
-	case errors.Is(err, workspace.ErrUnresolved):
+	case errors.Is(err, workspace.ErrUnresolved), errors.Is(err, workspace.ErrUncertain):
 		refuse(err.Error())
 		return contract.Response{Outcome: contract.Uncertain}
 	case errors.As(err, &rewritten):
@@ -48,6 +49,12 @@ func answer(data contract.Payload, err error) contract.Response {
 	case errors.Is(err, workspace.ErrLimit):
 		return refused(contract.RequirementsNotMet, "", contract.ProblemEntry{Field: "repository",
 			Message: "The repository has as many workspaces as max_workspaces allows. Ask the operator."})
+	case errors.Is(err, workspace.ErrUnknown):
+		return refused(contract.UnknownWorkspace, "")
+	case errors.Is(err, workspace.ErrHeld):
+		return refused(contract.Held, "")
+	case err == store.ErrBusy: // Not the wait for a lock that ran out of time.
+		return refused(contract.Busy, "")
 	}
 	return refuse(err.Error()) // The errors of workspace hold nothing private.
 }
@@ -92,4 +99,25 @@ func prepare(ctx context.Context, cfg *config.Config, req request) (contract.Res
 			Branch: repository.TargetBranch, Token: token},
 	}
 	return answer(workspace.Create(ctx, git, setup, req.Session, args.Base)), nil
+}
+
+func claim(_ context.Context, cfg *config.Config, req request) (contract.Response, error) {
+	var args struct {
+		Handle string `json:"handle"`
+	}
+	if jsonv2.Unmarshal(req.Arguments, &args) != nil {
+		return contract.Response{}, errRequest
+	}
+	if cfg.StateDir == "" || cfg.Principal == "" {
+		return refuse("claim needs state_dir and principal"), nil
+	}
+	return answer(workspace.Claim(cfg.StateDir, cfg.Principal, req.Session, args.Handle)), nil
+}
+
+// release has no data and is not a tool: the adapter sends it.
+func release(_ context.Context, cfg *config.Config, req request) (contract.Response, error) {
+	if cfg.StateDir == "" || cfg.Principal == "" {
+		return unavailable, nil // Nothing can be held.
+	}
+	return answer(nil, workspace.Release(cfg.StateDir, cfg.Principal, req.Session)), nil
 }

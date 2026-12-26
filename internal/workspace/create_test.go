@@ -424,6 +424,18 @@ func TestCreateKilled(t *testing.T) {
 	records, err := store.Open(f.state, recordKind)
 	f.do(err)
 	defer records.Close()
+	// The running write is not reported as unresolved.
+	listed := func(unresolved bool) {
+		t.Helper()
+		lanes, err := Lanes(f.state, f.setup.WorkspaceDir, f.setup.Principal, testLabel)
+		if err != nil || len(lanes) != 1 || lanes[0].Handle != handle || lanes[0].Unresolved != unresolved || lanes[0].Path != "" {
+			t.Errorf("lanes: %+v, %v", lanes, err)
+		}
+	}
+	listed(false)
+	if _, err := Claim(f.state, f.setup.Principal, testLabel, handle); err != store.ErrBusy {
+		t.Errorf("claim: %v", err)
+	}
 	// Git still holds the lock of the workspace.
 	if _, err := records.Lock(handle); !errors.Is(err, store.ErrBusy) {
 		t.Errorf("lock: %v", err)
@@ -434,6 +446,11 @@ func TestCreateKilled(t *testing.T) {
 	lock, err := waitLock(ctx, records, handle)
 	f.do(err)
 	f.do(lock.Close())
+	// The preparation that was cut off is listed and can be claimed.
+	listed(true)
+	if got, err := Claim(f.state, f.setup.Principal, testLabel, handle); err != nil || !got.Unresolved {
+		t.Errorf("claim: %+v, %v", got, err)
+	}
 	// The unresolved record counts against the limit.
 	f.setup.MaxWorkspaces = 1
 	f.refused(t.Context(), "", ErrLimit)
