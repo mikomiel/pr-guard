@@ -77,9 +77,8 @@ checks may refuse shared directories. There is no tested setup for separation.
 
 The configuration file never holds a token. It refers to one, with exactly one of a
 `file` or a `command`. A command is a list of arguments, run without a shell, with a
-limited environment. The read token does not appear in process arguments,
-URLs, results or errors. For the clone, the logs and the write token, this is
-planned.
+limited environment. The tokens do not appear in process arguments, URLs, results or
+errors. For logs, this is planned.
 
 The read and write tokens are separate, each with its own reference.
 
