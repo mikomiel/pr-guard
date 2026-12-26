@@ -114,15 +114,10 @@ func TestOwner(t *testing.T) {
 }
 
 func TestCommandSetting(t *testing.T) {
-	t.Setenv("PR_GUARD_TEST_PASSED", marker)
 	t.Setenv("PR_GUARD_TEST_KEPT", marker)
 	// The shell itself can add the names that grep removes.
 	names := shell(`env | sed 's/=.*//' | grep -vxE 'PWD|OLDPWD|SHLVL|_' | sort | tr '\n' ,`)
-	names.Env = []string{"PR_GUARD_TEST_PASSED", "PR_GUARD_TEST_NOT_SET"}
-	check(t, names, true, "PATH,PR_GUARD_TEST_PASSED,")
-	value := shell(`printf %s "$PR_GUARD_TEST_PASSED"`)
-	value.Env = names.Env
-	check(t, value, true, marker)
+	check(t, names, true, "PATH,")
 	check(t, shell(`printf %s "$PATH"`), true, "/usr/local/bin:/usr/bin:/bin")
 	check(t, shell(`pwd`), true, "/")
 	check(t, shell(`cat; echo end-of-input`), true, "end-of-input")

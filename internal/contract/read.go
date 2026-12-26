@@ -162,9 +162,9 @@ func isRun(id, attempt int64) bool {
 	return id >= 1 && id <= maxInteger && attempt >= 1 && attempt <= maxInteger
 }
 
-// isName reports whether a client can show and compare the name of a check.
+// IsName reports whether a client can show and compare the name of a check.
 // Invalid UTF-8 also counts as the replacement rune.
-func isName(name string) bool {
+func IsName(name string) bool {
 	return name != "" && !strings.ContainsRune(name, utf8.RuneError)
 }
 
@@ -204,7 +204,7 @@ func (r Request) matches(data Payload) bool {
 	case CheckSummary:
 		rev, valid = d.Revision, slices.Contains(conclusions, d.Conclusion)
 	case RequiredChecks:
-		rev, valid = d.Revision, d.Checks != nil && !slices.ContainsFunc(d.Checks, func(c RequiredCheck) bool { return !isName(c.Name) })
+		rev, valid = d.Revision, d.Checks != nil && !slices.ContainsFunc(d.Checks, func(c RequiredCheck) bool { return !IsName(c.Name) })
 	case PullState:
 		rev, valid = d.Revision, slices.Contains(states, d.State) &&
 			(d.NextStep == "" || d.State == StateOpen && slices.Contains(nextSteps, d.NextStep)) &&
@@ -234,7 +234,7 @@ func (l Lane) valid(repositories []string) bool {
 
 func (c Check) valid() bool {
 	none := c.RunID == 0 && c.Attempt == 0
-	return isName(c.Name) && slices.Contains(conclusions, c.Conclusion) && (none || isRun(c.RunID, c.Attempt)) &&
+	return IsName(c.Name) && slices.Contains(conclusions, c.Conclusion) && (none || isRun(c.RunID, c.Attempt)) &&
 		(c.Excerpt == "" || (c.Conclusion == ConclusionFailure || c.Conclusion == ConclusionCanceled) && isText(c.Excerpt, maxExcerpt))
 }
 
