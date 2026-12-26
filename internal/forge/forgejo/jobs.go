@@ -70,7 +70,8 @@ func (c *Client) Jobs(ctx context.Context, repo string, number int64, commit str
 			continue
 		}
 		j := r.jobs[position]
-		if !strings.HasSuffix(entry.Name, " / "+j.Name+" ("+r.event+")") {
+		// The space: the name of a workflow without a name begins with "/ ".
+		if !strings.HasSuffix(" "+entry.Name, " / "+j.Name+" ("+r.event+")") {
 			continue
 		}
 		found[entry.ID] = forge.Job{ID: j.ID, Run: r.id, Attempt: j.Attempt, Conclusion: jobStates[j.Status], Ran: j.Task > 0}

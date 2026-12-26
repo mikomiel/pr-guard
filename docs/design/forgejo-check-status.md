@@ -202,7 +202,8 @@ Seen on one more Forgejo 17.0.5 in use, with `GET` requests only, and in the
   without `page`.
 - The name ends with `/ <job name> (<event>)`, where `<event>` is `pull_request_target`
   or `pull_request`. It is not the field `event` of the run, which says `pull_request`
-  for both.
+  for both. The name of the workflow is before that. Without one, the source gives a name
+  that starts with `/ `.
 - `commit_sha` of a pull request run is the head. For a `pull_request_target` run that
   a closing started, it is another commit. `prettyref` is `#<number>`.
 - `attempt` belongs to a job. A rerun keeps the run, the job `id` and the

@@ -51,6 +51,11 @@ func TestJobs(t *testing.T) {
 	if got := jobsOf(t, target, jobList, named); !reflect.DeepEqual(got, want) {
 		t.Errorf("%+v", got)
 	}
+	// Forgejo cuts the space before the slash if the workflow has no name.
+	named.Name = "/ test (pull_request)"
+	if got := jobsOf(t, runList, jobList, named); !reflect.DeepEqual(got, want) {
+		t.Errorf("workflow without a name: %+v", got)
+	}
 	// A run is read once for all its entries.
 	requests := 0
 	first := forge.Status{ID: 1, Name: "CI / lint (pull_request)", Link: "/o/r/actions/runs/3/jobs/0"}
