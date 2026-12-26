@@ -1,0 +1,118 @@
+package config
+
+import (
+	"errors"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/forge"
+	"github.com/mikomiel/pr-guard/internal/secret"
+)
+
+const (
+	defaultSeconds = 10
+	maxSeconds     = 30
+	maxChecks      = 50
+)
+
+// Forge is the table [forge]. Its kind is "forgejo", the only one so far.
+type Forge struct {
+	URL   string
+	Token secret.Source // where the token is, never the token
+}
+
+func parseForge(value any) (*Forge, error) {
+	table, ok := value.(map[string]any)
+	if !ok {
+		return nil, errors.New("key forge must be a [forge] table")
+	}
+	if err := knownKeys(table, " in forge", "kind", "url", "token"); err != nil {
+		return nil, err
+	}
+	for _, key := range []string{"kind", "url", "token"} {
+		if table[key] == nil {
+			return nil, errors.New("key forge." + key + " is missing")
+		}
+	}
+	if table["kind"] != "forgejo" {
+		return nil, errors.New(`key forge.kind must be "forgejo"`)
+	}
+	address, ok := table["url"].(string)
+	if _, err := forge.ParseAddress(address); !ok || err != nil {
+		return nil, errors.New("key forge.url must be an https URL without user, query or fragment; http is only for this computer")
+	}
+	token, err := parseToken(table["token"])
+	if err != nil {
+		return nil, err
+	}
+	return &Forge{URL: address, Token: token}, nil
+}
+
+func parseToken(value any) (secret.Source, error) {
+	var none secret.Source
+	table, ok := value.(map[string]any)
+	if !ok {
+		return none, errors.New("key forge.token must be a table with file or command")
+	}
+	if err := knownKeys(table, " in forge.token", "file", "command", "timeout_seconds"); err != nil {
+		return none, err
+	}
+	file, hasFile := table["file"]
+	command, hasCommand := table["command"]
+	if hasFile == hasCommand {
+		return none, errors.New("key forge.token needs exactly one of file and command")
+	}
+	if hasFile {
+		if _, found := table["timeout_seconds"]; found {
+			return none, errors.New("key forge.token.timeout_seconds needs command")
+		}
+		path, ok := file.(string)
+		if !ok || !filepath.IsAbs(path) || strings.ContainsRune(path, 0) {
+			return none, errors.New("key forge.token.file must be an absolute path")
+		}
+		return secret.Source{File: path}, nil
+	}
+	args, ok := texts(command)
+	if !ok || len(args) == 0 || !filepath.IsAbs(args[0]) ||
+		slices.ContainsFunc(args, func(s string) bool { return strings.ContainsRune(s, 0) }) {
+		return none, errors.New("key forge.token.command must be a list of arguments that starts with the absolute path of a program")
+	}
+	source := secret.Source{Command: args, Limit: defaultSeconds * time.Second}
+	if value, found := table["timeout_seconds"]; found {
+		seconds, ok := value.(int64)
+		if !ok || seconds < 1 || seconds > maxSeconds {
+			return none, errors.New("key forge.token.timeout_seconds must be a number from 1 to 30")
+		}
+		source.Limit = time.Duration(seconds) * time.Second
+	}
+	return source, nil
+}
+
+func isCheckList(names []string) bool {
+	seen := map[string]bool{}
+	for _, name := range names {
+		if !contract.IsName(name) || strings.TrimSpace(name) != name || seen[name] {
+			return false
+		}
+		seen[name] = true
+	}
+	return len(names) >= 1 && len(names) <= maxChecks
+}
+
+// texts returns value if it is a list of strings.
+func texts(value any) ([]string, bool) {
+	list, ok := value.([]any)
+	if !ok {
+		return nil, false
+	}
+	out := make([]string, len(list))
+	for i, item := range list {
+		if out[i], ok = item.(string); !ok {
+			return nil, false
+		}
+	}
+	return out, true
+}

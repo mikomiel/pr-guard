@@ -15,6 +15,7 @@ import (
 	"github.com/mikomiel/pr-guard/internal/backend"
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/secret"
 )
 
 // backendOption takes "--backend PATH" or "--config FILE" out of a command that
@@ -69,13 +70,24 @@ func runBackend(args []string, in io.Reader, out, stderr io.Writer) int {
 }
 
 // checkFile runs "config check". It reports whether the backend can use the
-// file, which it reads in the same way.
-func checkFile(args []string) (contract.Outcome, error) {
+// file, which it reads in the same way, and whether a token that the file names
+// can be read. It drops the token.
+func checkFile(ctx context.Context, args []string) (contract.Outcome, error) {
 	if len(args) != 4 || args[1] != "check" || args[2] != "--config" || !filepath.IsAbs(args[3]) {
 		return contract.Invalid, errors.New("use config check --config FILE with an absolute path" + helpHint)
 	}
-	if _, err := config.Load(args[3]); err != nil {
+	cfg, err := config.Load(args[3])
+	if err != nil {
 		return contract.Refused, err
+	}
+	if cfg.Forge == nil {
+		return contract.OK, nil
+	}
+	if _, err := secret.Read(ctx, cfg.Forge.Token); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return contract.Canceled, errors.New(string(contract.Canceled))
+		}
+		return contract.Refused, fmt.Errorf("key forge.token: %w", err)
 	}
 	return contract.OK, nil
 }

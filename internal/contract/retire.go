@@ -46,7 +46,7 @@ var (
 func (k Kept) valid() bool {
 	switch k.Kind {
 	case KeptBranch:
-		return validPath(k.Name) && isName(k.Name) && !notRef.MatchString(k.Name)
+		return validPath(k.Name) && IsName(k.Name) && !notRef.MatchString(k.Name)
 	case KeptCommit:
 		return fullID.MatchString(k.Name)
 	case KeptArchive:
