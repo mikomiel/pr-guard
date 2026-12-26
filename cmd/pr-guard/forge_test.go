@@ -1,0 +1,59 @@
+//go:build unix
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// "config check" reads the token and says only whether that worked.
+func TestConfigCheckToken(t *testing.T) {
+	const value = "synthetic-marker-value"
+	dir := t.TempDir()
+	token := filepath.Join(dir, "synthetic-marker")
+	if err := os.WriteFile(token, []byte(value+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ran := filepath.Join(dir, "ran")
+	check := func(ctx context.Context, source string) (int, string, string) {
+		path := configFile(t)
+		content := "version = 1\n[forge]\nkind = \"forgejo\"\nurl = \"https://forge.example\"\ntoken = " + source + "\n"
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out, diag bytes.Buffer
+		code := runCLI(ctx, []string{"config", "check", "--config", path}, nil, &out, &diag, nil)
+		if all := out.String() + diag.String(); strings.Contains(all, "synthetic-marker") {
+			t.Errorf("%s shows a value: %q", source, all)
+		}
+		return code, out.String(), diag.String()
+	}
+	command := func(script string) string { return `{ command = ["/bin/sh", "-c", "` + script + `"] }` }
+	for _, source := range []string{`{ file = "` + token + `" }`, command("echo x >>" + ran + "; echo " + value)} {
+		if code, out, diag := check(t.Context(), source); code != 0 || out != "{\"outcome\":\"ok\"}\n" || diag != "" {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", source, code, out, diag)
+		}
+	}
+	if runs, err := os.ReadFile(ran); err != nil || string(runs) != "x\n" {
+		t.Errorf("the command did not run once: %q, %v", runs, err)
+	}
+	for source, want := range map[string]string{
+		`{ file = "` + token + `x" }`:            "the token file does not exist",
+		command("echo " + value + "; exit 7"):    "the token command failed: exit status 7",
+		command("echo " + value + "; echo more"): "the token is not one line of printable ASCII without spaces",
+	} {
+		if code, out, diag := check(t.Context(), source); code != 3 || out != "{\"outcome\":\"refused\"}\n" || diag != "pr-guard: key forge.token: "+want+"\n" {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", want, code, out, diag)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if code, out, diag := check(ctx, command("echo "+value)); code != 130 || out != "{\"outcome\":\"canceled\"}\n" || diag != "pr-guard: canceled\n" {
+		t.Errorf("canceled: exit %d, stdout %q, stderr %q", code, out, diag)
+	}
+}

@@ -28,7 +28,6 @@ const (
 type Source struct {
 	File    string        // absolute path
 	Command []string      // absolute program first, run without a shell
-	Env     []string      // names of variables of pr-guard that the command also gets
 	Limit   time.Duration // of the command
 }
 
@@ -111,11 +110,6 @@ func runCommand(ctx context.Context, s Source) ([]byte, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.Command[0], s.Command[1:]...)
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin"}
-	for _, name := range s.Env {
-		if value, ok := os.LookupEnv(name); ok {
-			cmd.Env = append(cmd.Env, name+"="+value)
-		}
-	}
 	// Without Stdin and Stderr, the command gets the null device.
 	out := &capped{}
 	cmd.Dir, cmd.Stdout = "/", out

@@ -584,7 +584,7 @@ request=$(cat)
 handle=${request#*'"handle":"'} handle=${handle%%'"'*}
 f="$d/$handle/pr-guard-conformance"
 size=0; [ ! -e "$f" ] || size=$(($(wc -c <"$f") + 1))
-snapshot=$(printf %064d $size)
+snapshot=1$(printf %063d $size) # Never 64 zeros, which stand for a stale one.
 lane() { [ -e "$d/$1/gone" ] || [ ! -d "$d/$1" ] || echo '{"handle":"'$1'","repository":"sample","base":"'$tip'","created_at":"2026-01-01T00:00:00Z","holder":"self","unresolved":false,"path":"'$d/$1'"},'; }
 case $request in
 *'"retire"'*does-not-exist*)

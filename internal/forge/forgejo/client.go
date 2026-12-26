@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -30,7 +29,6 @@ const (
 )
 
 var (
-	segment  = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	commitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	token    = regexp.MustCompile(`^[!-~]+$`)
 )
@@ -46,15 +44,9 @@ var _ forge.Reader = (*Client)(nil)
 
 // New checks the address and the token. It sends no request.
 func New(base, secret string) (*Client, error) {
-	u, err := url.Parse(base)
-	// The text of err has the address.
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(base, "#") {
-		return nil, errors.New("the forge address must be a URL without user, query or fragment")
-	}
-	ip := net.ParseIP(u.Hostname())
-	loopback := u.Hostname() == "localhost" || ip != nil && ip.IsLoopback()
-	if u.Scheme != "https" && (u.Scheme != "http" || !loopback) {
-		return nil, errors.New("the forge address must use https; http is only for this computer")
+	u, err := forge.ParseAddress(base)
+	if err != nil {
+		return nil, err
 	}
 	if !token.MatchString(secret) {
 		return nil, errors.New("the forge token is empty or has a character that is not permitted")
@@ -186,16 +178,10 @@ next:
 }
 
 func split(repo string) ([]string, error) {
-	parts := strings.Split(repo, "/")
-	if len(parts) != 2 {
+	if !forge.IsRepository(repo) {
 		return nil, errors.New("not owner/name")
 	}
-	for _, part := range parts {
-		if !segment.MatchString(part) || part == "." || part == ".." {
-			return nil, errors.New("not owner/name")
-		}
-	}
-	return parts, nil
+	return strings.Split(repo, "/"), nil
 }
 
 // get decodes the body of a 200 answer into out. It reads no other body.

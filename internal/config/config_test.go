@@ -22,8 +22,8 @@ func TestLoad(t *testing.T) {
 	for content, want := range map[string][]Repository{
 		"version = 1":                                  nil,
 		"version=1\nrepositories=[]":                   nil,
-		one + "[[repositories]]\nalias = \"beta-2\"\n": {{"alpha"}, {"beta-2"}},
-		one + strings.Repeat("#", maxSize-len(one)):    {{"alpha"}},
+		one + "[[repositories]]\nalias = \"beta-2\"\n": {{Alias: "alpha"}, {Alias: "beta-2"}},
+		one + strings.Repeat("#", maxSize-len(one)):    {{Alias: "alpha"}},
 	} {
 		cfg, err := Load(write(t, content))
 		if err != nil || !reflect.DeepEqual(cfg.Repositories, want) {
