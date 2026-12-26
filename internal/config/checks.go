@@ -112,7 +112,7 @@ func parseChecks(value any) ([]Check, error) {
 	return checks, nil
 }
 
-// parseScan reads the keys checks and secret_scan of one repository, after its
+// parseScan reads the keys checks, secret_scan and text of one repository, after its
 // required_checks: a client sees the names of both as requirements.
 func parseScan(entry map[string]any, where string, checks []Check, r *Repository) error {
 	if value, found := entry["checks"]; found {
@@ -140,7 +140,10 @@ func parseScan(entry map[string]any, where string, checks []Check, r *Repository
 		r.SecretScan = name
 	}
 	// The scan also judges the text of a publication, before all of that.
-	var total time.Duration
+	total, err := parseText(entry, where, checks, r)
+	if err != nil {
+		return err
+	}
 	for _, c := range checks {
 		if slices.Contains(r.Checks, c.Name) {
 			total += checkRuns * c.Limit
@@ -148,6 +151,10 @@ func parseScan(entry map[string]any, where string, checks []Check, r *Repository
 				total += c.Limit
 			}
 		}
+	}
+	if total > checksLimit && r.Text != "" {
+		return fmt.Errorf("key text%s: one publication can run text and each check twice and secret_scan four times; "+
+			"counted so, the time limits add up to more than %d seconds", where, int(checksLimit/time.Second))
 	}
 	if total > checksLimit {
 		return fmt.Errorf("key checks%s: one publication can run each check twice and secret_scan three times; "+
