@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="400" height="682" viewBox="0 0 400 682" role="img" aria-labelledby="title desc">
 <title id="title">The way of a change from task to deployment</title>
-<desc id="desc">Task, workspace, pull request, CI, review, merge decision, deployment. Only workspace and pull request are the part of pr-guard. Changes there need a backend program that you write. The built-in Forgejo backend is experimental and only reads.</desc>
+<desc id="desc">Task, workspace, pull request, CI, review, merge decision, deployment. Only workspace and pull request are the part of pr-guard. Publishing a change needs a backend program that you write. The built-in Forgejo backend is experimental and cannot publish yet.</desc>
 <style>
   text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; font-size: 14px; text-anchor: middle; }
   .name { font-size: 17px; font-weight: 600; }
@@ -45,7 +45,7 @@
 <text class="name" x="200" y="533">Deployment</text>
 <text x="200" y="555">Outside pr-guard: your tool or a person</text>
 <text x="200" y="601">Thick blue border: the part of pr-guard.</text>
-<text x="200" y="620">Changes need a backend program that you write.</text>
+<text x="200" y="620">Publishing needs a backend program that you write.</text>
 <text x="200" y="646">The built-in Forgejo backend is</text>
-<text x="200" y="665">experimental and only reads.</text>
+<text x="200" y="665">experimental and cannot publish yet.</text>
 </svg>

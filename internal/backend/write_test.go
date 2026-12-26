@@ -13,15 +13,10 @@ import (
 // The Git code writes only to some forges. For another one, no workspace
 // operation runs.
 func TestNoWorkspaceWithoutWrites(t *testing.T) {
-	old, found := workspace[contract.OpPrepare]
-	t.Cleanup(func() {
-		delete(workspace, contract.OpPrepare)
-		if found {
-			workspace[contract.OpPrepare] = old
-		}
-	})
+	old := workspaces[contract.OpPrepare]
+	t.Cleanup(func() { workspaces[contract.OpPrepare] = old })
 	ran := false
-	workspace[contract.OpPrepare] = func(context.Context, *config.Config, request) (contract.Response, error) {
+	workspaces[contract.OpPrepare] = func(context.Context, *config.Config, request) (contract.Response, error) {
 		ran = true
 		return unavailable, nil
 	}

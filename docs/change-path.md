@@ -21,15 +21,15 @@ go back to an earlier step.
 
 ## What is available
 
-- To change a workspace or a pull request, you need a
+- To publish a change or to change a pull request, you need a
   [backend program](contract.md#backend-programs) that you write. The
   [workspace tools](contract.md#workspace-operations) for this work over MCP only.
   They have no command line form.
 - To read a pull request and its CI, you can also use the [command line](cli.md). An
   included [example backend](../examples/gh-backend/README.md) reads GitHub.
-- No included backend changes a workspace or a pull request. Without a backend,
-  pr-guard answers with example data.
+- No included backend changes a pull request. Without a backend, pr-guard answers
+  with example data.
 - The built-in Forgejo backend is experimental. It reads pull requests and checks
-  with a read token. Its [workspaces and writes](https://github.com/mikomiel/pr-guard/issues/106)
-  are planned. Read
+  with a read token and creates local workspaces. It cannot
+  [publish yet](https://github.com/mikomiel/pr-guard/issues/106). Read
   [what it protects and what it does not](design/built-in-backend-trust.md).
