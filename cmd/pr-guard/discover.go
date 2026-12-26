@@ -20,6 +20,8 @@ Usage:
   pr-guard read [--version N] NAME     Run one read with JSON arguments from stdin
   pr-guard mcp                         Serve MCP over stdio
   pr-guard config check --config FILE  Check the configuration file
+  pr-guard run --config FILE HANDLE PROGRAM [ARG...]
+                                       Run a program while it locks a workspace
   pr-guard backend --config FILE       Answer one request as the built-in backend
 
 NAME is lanes, status, publish_requirements, workflow_status, ci_status or
@@ -40,7 +42,10 @@ write. pr-guard starts "backend" itself.
 Example:
   printf '%s\n' '{"pull_request":1}' | pr-guard read status
 
-All commands except help and mcp write JSON to stdout. Diagnostics go to stderr.
+run is for the operator and is no MCP tool. PROGRAM is an absolute path. run
+starts it in the workspace and ends with its exit code.
+
+All commands except help, mcp and run write JSON to stdout. Diagnostics go to stderr.
 Exit codes: 0 success, 1 MCP session failed (mcp only), 2 invalid request,
 3 refused, 4 uncertain or I/O failure, 130 canceled.
 `
@@ -48,7 +53,7 @@ Exit codes: 0 success, 1 MCP session failed (mcp only), 2 invalid request,
 const helpHint = `. Run "pr-guard help" for usage.`
 
 func wantsHelp(args []string) bool {
-	if len(args) == 2 && slices.Contains([]string{"version", "doctor", "tools", "read", "mcp", "backend", "config"}, args[0]) {
+	if len(args) == 2 && slices.Contains([]string{"version", "doctor", "tools", "read", "mcp", "backend", "config", "run"}, args[0]) {
 		return args[1] == "--help" || args[1] == "-h"
 	}
 	return len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h")

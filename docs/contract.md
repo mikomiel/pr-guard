@@ -625,6 +625,9 @@ that the write started have also ended. `prepare` and `publish` record the
 intended write before its first effect, and its end only when the evidence shows
 it. Without that end, and with no write running, the workspace is `unresolved`.
 
+The operator of the built-in backend can hold this lock for another program with
+[`run`](cli.md#run-a-program-in-a-workspace). `claim` and writes then get `busy`.
+
 Run `go test -race ./internal/sandbox -run TestOwnership` to exercise two
 principals, several connections, a changed clock, a restarted backend and
 requests during a push. The [test backend](../internal/sandbox/ownership.go)

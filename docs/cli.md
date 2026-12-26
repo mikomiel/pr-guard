@@ -12,6 +12,7 @@
 | `pr-guard read [--version N] NAME` | Runs one [read operation](contract.md#read-operations). |
 | `pr-guard mcp` | Serves one [MCP client](../README.md#connect-an-mcp-client) over stdio. |
 | `pr-guard config check --config FILE` | [Checks the configuration file](#configuration-file). |
+| `pr-guard run --config FILE HANDLE PROGRAM [ARG...]` | [Runs a program while it holds the lock of a workspace](#run-a-program-in-a-workspace). |
 | `pr-guard backend --config FILE` | Answers one request as the [built-in backend](#built-in-backend). pr-guard starts it itself. |
 
 `mcp`, `read`, `doctor` and `tools` also accept [`--backend PATH`](#backend) or
@@ -179,6 +180,49 @@ printf '%s\n' '{"version":1,"session":"by-hand","operation":"prepare","arguments
 ```
 
 If this succeeds, it makes a workspace.
+
+#### Run a program in a workspace
+
+An agent can start another program, for example a second coding agent, that still edits a
+workspace after the agent's connection has ended. Start such a program with `run`, so
+no other connection can claim or write to the workspace while it works:
+
+```sh
+pr-guard run --config /etc/pr-guard/config.toml work-example /usr/local/bin/second-agent --its-option
+```
+
+The command is for the operator. It is no MCP tool, and no client can start it through
+pr-guard. It needs `state_dir`, `workspace_dir` and `principal`, Linux or macOS, and the
+account of the MCP server.
+
+`PROGRAM` is an absolute path. No shell runs it, and it gets everything after its path
+unchanged. It starts in the workspace directory with your environment, terminal and
+rights. pr-guard reads no token and sets no token for it, but the program can read what
+your account can, also the token files. The agent can write every file of the workspace
+and the Git configuration of its clone, so Git in this directory can run a program that
+the agent has set. `run` is not a sandbox.
+
+While it runs, `claim` and every write to this workspace get `busy`, also after the
+lease has ended. `run` changes no holder, lease or record. If the connection of the
+holder ends during this time, its lease is not released and ends by itself.
+
+The program gets the lock as an open file, descriptor 3, and its child processes
+inherit it. The lock is held until `run`, the program and every child that keeps this
+file have ended, also if `run` or its parent is killed. **A child that closes the files
+it inherited loses the lock**, and many tools close them in the programs that they start.
+After `run` has ended, nothing protects the work of such a child. A child in the
+background that keeps the file holds the lock after `run` has ended: the workspace stays
+`busy` until it ends.
+
+`run` ends with the exit code of the program, or with 128 plus the number of the signal
+that ended it. It passes `SIGTERM` and `SIGHUP` on to the program. `Ctrl+C` and `Ctrl+\`
+of a terminal reach the program directly, and `run` waits for it. A `SIGINT` or `SIGHUP`
+that was ignored when `run` started stays ignored in the program, as for a background job of
+a script or under `nohup`. An ignored `SIGQUIT` or `SIGTERM` does not: the program gets the
+default action. If it does not start
+the program, it writes one `pr-guard:` line to stderr. It exits with 2 for a wrong
+command and otherwise with 3, for example if a write is running, another program holds
+the lock, the handle is unknown or the workspace has no complete directory.
 
 #### Keep the Git configuration
 
