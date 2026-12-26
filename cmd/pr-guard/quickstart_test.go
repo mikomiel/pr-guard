@@ -84,7 +84,7 @@ func TestQuickStart(t *testing.T) {
 			}
 		case language != "sh":
 			t.Fatalf("a block that the test does not know: %s", language)
-		case text != "go install github.com/mikomiel/pr-guard/cmd/pr-guard@main\n":
+		case text != "go install github.com/mikomiel/pr-guard/cmd/pr-guard@latest\n":
 			last = shell(strings.ReplaceAll(text, "https://forge.example", server.URL))
 			if strings.Contains(text, "touch ") { // The reader now saves the token.
 				if err := os.WriteFile(tokenFile, []byte(token+"\n"), 0o600); err != nil {

@@ -6,7 +6,6 @@
 | --- | --- | --- |
 | Go, to build | 1.27.5 or later | 1.27.5 |
 | Read contract version | 1 | 1 |
-| [Built-in backend](cli.md#built-in-backend), experimental | Forgejo 17 or later: reads and workspaces; github.com: reads | Fake servers, partly with recorded replies of Forgejo 17.0.5 and github.com; no automated run against a real forge |
 | MCP revisions | `2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25`, `2026-07-28` | Connections with `2025-06-18` and `2026-07-28` only |
 | Linux, amd64 | Release archive, backend program | Tests with the race detector; the program from the archive starts |
 | Linux, arm64 | Release archive, backend program | Build only |
@@ -14,6 +13,7 @@
 | macOS, arm64 | Release archive, backend program | The program from the archive starts (release pull requests and build changes) |
 | Windows, amd64 | `go install` or your own build; no backend program | `go vet` and build only |
 | MCP client applications | Examples for Claude Code and Codex | None. Tests use the Go SDK client or send protocol messages |
+| [Built-in backend](cli.md#built-in-backend), experimental | Forgejo 17 or later: reads and workspaces; github.com: reads | Fake servers, partly with recorded replies of Forgejo 17.0.5 and github.com; no automated run against a real forge |
 
 ## Race-test results
 

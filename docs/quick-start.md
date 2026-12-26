@@ -10,11 +10,10 @@ file and go around pr-guard. Read
 
 ## 1. Install
 
-You need pr-guard 0.7.0 or later. Until it is released, install `main`, with Go 1.27.5
-or later:
+You need pr-guard 0.7.0 or later. With Go 1.27.5 or later:
 
 ```sh
-go install github.com/mikomiel/pr-guard/cmd/pr-guard@main
+go install github.com/mikomiel/pr-guard/cmd/pr-guard@latest
 ```
 
 The commands below need `pr-guard` on your `PATH`. The
