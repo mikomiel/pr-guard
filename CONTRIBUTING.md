@@ -16,7 +16,7 @@ fetch the public policy engine once, then run its consumer checks offline:
 
 ```sh
 git clone https://github.com/mikomiel/merge-guard.git .policy-engine
-git -C .policy-engine checkout --detach e7967c07fa04edab09f7a5028cefaedccccf91a3
+git -C .policy-engine checkout --detach 35aa15cb9630eb4698ac233ae2d7bfdfe3d69af6
 python3 -I scripts/check_policy.py
 ```
 
@@ -88,7 +88,7 @@ runs. Until then the checks do not start. A pending `review` status with
 Neither of them means that your change is wrong.
 
 An automatic merge needs a branch that contains the current `main`. If `main` has moved,
-update your branch. The new commit needs a new approval.
+update your branch. The new commit needs a new approval, and so does a new base branch.
 
 The required checks are `checks`,
 `public-content`, `dependency-review` and `review`. Each revision needs a new
@@ -115,7 +115,8 @@ paths. The ownership rules in `internal/sandbox` are on the list because they ar
 test code: `scripts/check_policy.py` fails if the program imports that package.
 The owner can merge manually after the same checks. Changes to dependencies,
 workflows, scripts, instructions, permissions, security, licensing or any
-unlisted file require a human merge. So does a release pull request.
+unlisted file require a human merge. So do a release pull request and every pull
+request from a fork.
 
 ## Releases
 
@@ -126,7 +127,7 @@ merging that pull request. No other merge publishes anything.
 
 The merge creates the tag and a draft release. The tag starts
 [release.yml](.github/workflows/release.yml), which checks the tag, builds the
-archives with `scripts/build_release.sh`, attests them and publishes the draft
+archives with the `release-go` action of merge-guard, attests them and publishes the draft
 with `SHA256SUMS`. A published release cannot change.
 
 To continue a failed release, run the failed jobs again or run

@@ -3,26 +3,81 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/adapter"
+	"github.com/mikomiel/pr-guard/internal/backend"
+	"github.com/mikomiel/pr-guard/internal/config"
+	"github.com/mikomiel/pr-guard/internal/contract"
 )
 
-// backendOption takes "--backend PATH" out of a command that supports it. This
-// is the only way to select a program.
+// backendOption takes "--backend PATH" or "--config FILE" out of a command that
+// supports it. This is the only way to select a backend.
 func backendOption(ctx context.Context, args []string) ([]string, *adapter.Program, error) {
-	i := slices.Index(args, "--backend")
-	if i < 1 || !slices.Contains([]string{"mcp", "read", "doctor", "tools"}, args[0]) {
+	if len(args) == 0 || !slices.Contains([]string{"mcp", "read", "doctor", "tools"}, args[0]) {
 		return args, nil, nil
 	}
-	if i+1 == len(args) {
-		return args, nil, errors.New("--backend needs a path")
+	rest, option, path := []string{args[0]}, "", ""
+	for i := 1; i < len(args); i++ {
+		switch args[i] {
+		case "--backend", "--config":
+			if option != "" {
+				return args, nil, errors.New("use only one --backend or --config")
+			}
+			if i+1 == len(args) {
+				return args, nil, errors.New(args[i] + " needs a path")
+			}
+			option, path = args[i], args[i+1]
+			i++
+		default:
+			rest = append(rest, args[i])
+		}
 	}
-	program, err := adapter.NewProgram(ctx, args[i+1])
-	return slices.Concat(args[:i], args[i+2:]), program, err
+	switch option {
+	case "--backend":
+		program, err := adapter.NewProgram(ctx, path)
+		return rest, program, err
+	case "--config":
+		program, err := adapter.NewBuiltIn(ctx, path)
+		return rest, program, err
+	}
+	return args, nil, nil
+}
+
+// runBackend answers one request as the built-in backend. The adapter starts it
+// for --config.
+func runBackend(args []string, in io.Reader, out, stderr io.Writer) int {
+	if len(args) != 2 || args[0] != "--config" || !filepath.IsAbs(args[1]) {
+		fmt.Fprintln(stderr, "pr-guard: backend needs --config FILE with an absolute path and nothing else"+helpHint)
+		return 2
+	}
+	cfg, err := config.Load(args[1])
+	if err != nil { // The request still gets its answer: refused.
+		fmt.Fprintln(stderr, "pr-guard:", err)
+	}
+	if err := backend.Serve(cfg, in, out); err != nil {
+		fmt.Fprintln(stderr, "pr-guard:", err)
+		return 4
+	}
+	return 0
+}
+
+// checkFile runs "config check". It reports whether the backend can use the
+// file, which it reads in the same way.
+func checkFile(args []string) (contract.Outcome, error) {
+	if len(args) != 4 || args[1] != "check" || args[2] != "--config" || !filepath.IsAbs(args[3]) {
+		return contract.Invalid, errors.New("use config check --config FILE with an absolute path" + helpHint)
+	}
+	if _, err := config.Load(args[3]); err != nil {
+		return contract.Refused, err
+	}
+	return contract.OK, nil
 }
 
 // serveProgram ends when the client disconnects or ctx is canceled, after the
