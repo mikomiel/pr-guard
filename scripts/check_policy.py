@@ -43,8 +43,21 @@ for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/re
              "cmd/pr-guard-bench/security_bench.go", "cmd/pr-guard-bench/permissions_bench.go",
              "cmd/pr-guard-bench/latency_status_test.go",
              "internal/adapter/server_test.go", "cmd/pr-guard-bench/main_test.go",
-             "cmd/pr-guard-bench/security.go", "cmd/pr-guard-bench/helper/latency_x_bench.go", "unknown"):
+             "cmd/pr-guard-bench/security.go", "cmd/pr-guard-bench/helper/latency_x_bench.go",
+             "docs/design/built-in-backend-trust.md", "unknown"):
     assert not policy.ordinary(path, rules), path
+
+# The built-in backend handles configuration, tokens, Git, commands, forge writes,
+# the check result and secret removal. A person merges all of it, and the command line.
+# Only these code directories may appear in the list, also for a single file.
+assert {p.rsplit("/", 1)[0] for p in rules.ordinary_paths if p.startswith(("cmd", "internal", "*"))} == {
+    "cmd/pr-guard-bench", "internal/adapter", "internal/contract", "internal/sandbox", "internal/sandbox/forge"}
+for package in ("internal/backend", "internal/checks", "internal/config", "internal/forge",
+                "internal/forge/forgejo", "internal/gitcmd", "internal/hook", "internal/publish",
+                "internal/redact", "internal/secret", "internal/store", "internal/workspace",
+                "cmd/pr-guard"):
+    for name in ("x.go", "x_test.go", "testdata/x.json"):
+        assert not policy.ordinary(f"{package}/{name}", rules), f"{package}/{name}"
 
 # The sandbox can change without a person only while it is test code. Its own
 # import test is in the same directory, so check it here too.
