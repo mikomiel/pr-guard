@@ -151,13 +151,16 @@ type row struct {
 	ID                                       int64
 	Attempt                                  int64              `json:"run_attempt"`
 	SuiteID                                  int64              `json:"check_suite_id"`
+	WorkflowID                               int64              `json:"workflow_id"`
 	Suite                                    struct{ ID int64 } `json:"check_suite"`
 	Name, Context, Status, State, Conclusion string
+	Event                                    string
 }
 
 // readChecks reads the workflow runs last: a run that has started or failed since
 // then is seen. A run whose result no job shows, for example because its next job
-// does not exist yet, is an entry of its own.
+// does not exist yet, is an entry of its own. A later run of the same workflow for
+// the same event replaces a run and its jobs, but a skipped run replaces nothing.
 func readChecks(ctx context.Context, repo, head string) ([]check, string) {
 	var lists [3][]row
 	for i, l := range [][2]string{
@@ -172,15 +175,27 @@ func readChecks(ctx context.Context, repo, head string) ([]check, string) {
 	}
 	jobs, statuses, runs := lists[0], lists[1], lists[2]
 	checks, bySuite, shown := []check{}, map[int64]row{}, map[int64][]string{}
+	replaced := func(suite int64) bool {
+		r, found := bySuite[suite]
+		return found && slices.ContainsFunc(runs, func(n row) bool {
+			return n.ID > r.ID && n.WorkflowID == r.WorkflowID && n.Event == r.Event && n.Conclusion != "skipped"
+		})
+	}
 	for _, r := range runs {
 		bySuite[r.SuiteID] = r
 	}
 	for _, j := range jobs {
+		if replaced(j.Suite.ID) {
+			continue
+		}
 		r, result := bySuite[j.Suite.ID], conclusion(j.Status, j.Conclusion)
 		checks = append(checks, check{j.Name, r.ID, r.Attempt, result})
 		shown[j.Suite.ID] = append(shown[j.Suite.ID], result)
 	}
 	for _, r := range runs {
+		if replaced(r.SuiteID) {
+			continue
+		}
 		result, seen := conclusion(r.Status, r.Conclusion), shown[r.SuiteID]
 		if len(seen) == 0 || result != "success" && !slices.Contains(seen, result) {
 			checks = append(checks, check{r.Name, r.ID, r.Attempt, result})

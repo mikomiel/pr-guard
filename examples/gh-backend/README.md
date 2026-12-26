@@ -47,9 +47,9 @@ For an [MCP client](../../README.md#connect-an-mcp-client), use the absolute pat
 - `status` combines all checks that GitHub shows for the head commit. The first of
   `failure`, `canceled`, `pending`, `success` and `skipped` that occurs is the result. It
   does not know which checks are required, or an app that has not reported yet.
-- If a workflow ran more than once for a commit, the checks of every run count. An old
-  failure or cancellation can therefore remain, although the contract asks a backend to
-  leave it out. A neutral check counts as skipped.
+- If a workflow ran more than once for a commit and the same event, only the checks of
+  the last run count. A run that GitHub skipped as a whole does not replace an earlier
+  one. A neutral check counts as skipped.
 - `workflow_status` has no `next_step` and no `findings`.
 - Everything else is refused with `backend_unavailable`, also `lanes`, all
   workspace operations and therefore `pr-guard doctor`.

@@ -128,6 +128,31 @@ func TestAnswers(t *testing.T) {
 	}
 }
 
+// A later run of a workflow replaces the result of an earlier one for the same event.
+func TestRepeatedRuns(t *testing.T) {
+	run := func(id int, event, conclusion string) string {
+		return fmt.Sprintf(`{"id":%d,"run_attempt":1,"check_suite_id":%d,"workflow_id":3,"event":%q,"name":"CI","status":"completed","conclusion":%q}`, id, id, event, conclusion)
+	}
+	for name, tc := range map[string]struct {
+		runs []string
+		want string
+	}{
+		"passed after a failure":   {[]string{run(12, "push", "success"), run(11, "push", "failure")}, `"conclusion":"success"`},
+		"failed after a success":   {[]string{run(11, "push", "success"), run(12, "push", "failure")}, `"conclusion":"failure"`},
+		"failed for another event": {[]string{run(12, "push", "success"), run(11, "pull_request", "failure")}, `"conclusion":"failure"`},
+		"skipped after a failure":  {[]string{run(12, "push", "skipped"), run(11, "push", "failure")}, `"conclusion":"failure"`},
+	} {
+		if got, _ := ask(t, "Octo/Hello.World", "status", pr7, "actions", rows("workflow_runs", 2, tc.runs...)); !strings.Contains(got, tc.want) {
+			t.Errorf("%s: got %s, want %s", name, got, tc.want)
+		}
+	}
+	// The job of the replaced run goes with it.
+	first := strings.Replace(ciRun, `"id":9`, `"id":8,"workflow_id":3`, 1)
+	if got, _ := ask(t, "Octo/Hello.World", "ci_status", pr7, "actions", rows("workflow_runs", 2, first, run(12, "", "success"))); strings.Contains(got, `"test"`) || !strings.Contains(got, `"run":12`) {
+		t.Errorf("the replaced job is still there: %s", got)
+	}
+}
+
 // None of these requests may start gh.
 func TestRefusals(t *testing.T) {
 	const good, other = "Octo/Hello.World", `"refused","reason":"not_found","field":"repository"}`
