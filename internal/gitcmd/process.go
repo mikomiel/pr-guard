@@ -23,6 +23,7 @@ package gitcmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,6 +32,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/mikomiel/pr-guard/internal/procgroup"
 )
 
 const (
@@ -71,10 +74,12 @@ type Command struct {
 	Repo      Repo
 	Args      []string // The subcommand first, such as "status". Name a remote by its URL.
 	Stdin     []byte
-	Index     string   // An index file instead of the one of the work tree.
-	Config    []string // More "key=value" settings. They win over the fixed ones.
-	Env       []string // More variables, such as an identity. They win too.
-	MaxOutput int      // In bytes. Zero means 16 MiB.
+	Index     string        // An index file instead of the one of the work tree.
+	Config    []string      // More "key=value" settings. They win over the fixed ones.
+	Env       []string      // More variables, such as an identity. They win too.
+	MaxOutput int           // In bytes. Zero means 16 MiB.
+	Limit     time.Duration // Of the run time. Zero means 4 minutes.
+	Keep      *os.File      // Git and its children hold it open, such as a lock file.
 }
 
 // Runner runs one Git executable.
@@ -85,7 +90,7 @@ type Runner struct {
 
 // New takes the absolute path of Git.
 func New(path string) (*Runner, error) {
-	if !supported {
+	if !procgroup.Supported {
 		return nil, ErrNotSupported
 	}
 	if !filepath.IsAbs(path) {
@@ -94,9 +99,9 @@ func New(path string) (*Runner, error) {
 	return &Runner{path, timeLimit}, nil
 }
 
-// bounded adds the time limit of one call to ctx.
-func (r *Runner) bounded(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, r.limit)
+// bounded adds the time limit of one call to ctx. Zero means the limit of r.
+func (r *Runner) bounded(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, cmp.Or(limit, r.limit))
 }
 
 // Settings that Git would otherwise take from a default, from an allowed key or
@@ -191,14 +196,16 @@ func (r *Runner) exec(ctx context.Context, c Command) ([]byte, error) {
 	}
 	cmd := exec.CommandContext(ctx, r.path, arguments(c)...)
 	cmd.Env, cmd.Dir = environment(c), "/"
+	if c.Keep != nil {
+		cmd.ExtraFiles = []*os.File{c.Keep}
+	}
 	if c.Repo.Dir != "" {
 		cmd.Dir = c.Repo.Dir
 	}
 	if c.Repo.WorkTree != "" {
 		cmd.Dir = c.Repo.WorkTree
 	}
-	cmd.Stdin, cmd.Stdout = bytes.NewReader(c.Stdin), out // Stderr is discarded.
-	err := runGroup(cmd)
+	err := run(ctx, cmd, c.Stdin, out) // Stderr is discarded.
 	var exit *exec.ExitError
 	switch {
 	case out.cut:

@@ -9,5 +9,7 @@ import (
 	"time"
 )
 
+const Supported = false
+
 // Run needs process groups, so it runs nothing here.
-func Run(*exec.Cmd, time.Duration) error { return errors.ErrUnsupported }
+func Run(*exec.Cmd, time.Duration) (bool, error) { return false, errors.ErrUnsupported }
