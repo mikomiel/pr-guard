@@ -135,7 +135,7 @@ merge.
 
 No new package of this backend merges automatically in this repository:
 `internal/config`, `secret`, `forge`, `gitcmd`, `store`, `workspace`, `publish`,
-`hook`, `backend`, `checks` and `redact`. `checks` decides whether a result is
+`hook`, `procgroup`, `backend`, `checks` and `redact`. `checks` decides whether a result is
 green, and `redact` removes secrets from text that reaches a model. A person also
 merges `cmd/pr-guard`.
 
