@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.7.0](https://github.com/mikomiel/pr-guard/compare/v0.6.0...v0.7.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* require Forgejo 17 and keep its rules in the driver ([#192](https://github.com/mikomiel/pr-guard/issues/192))
+
+### Features
+
+* change the labels of a pull request on Forgejo ([#186](https://github.com/mikomiel/pr-guard/issues/186)) ([8ef4188](https://github.com/mikomiel/pr-guard/commit/8ef4188da8576deecdb2f82ae6c679f1f2651d69))
+* create a workspace with the built-in backend ([#203](https://github.com/mikomiel/pr-guard/issues/203)) ([a2550d2](https://github.com/mikomiel/pr-guard/commit/a2550d239b1ad05b722581a8a0377d442120c1e7))
+* list and claim workspaces with the built-in backend ([#206](https://github.com/mikomiel/pr-guard/issues/206)) ([37511be](https://github.com/mikomiel/pr-guard/commit/37511be52bd08aa090f9d8b2621f69e6857ee185))
+* name the checks of a repository in the configuration ([#190](https://github.com/mikomiel/pr-guard/issues/190)) ([c227a31](https://github.com/mikomiel/pr-guard/commit/c227a317018236cdb435c49b550344a0b339be3f))
+* push a commit without force and confirm it by a read ([#191](https://github.com/mikomiel/pr-guard/issues/191)) ([87d7c44](https://github.com/mikomiel/pr-guard/commit/87d7c4424e61c68a22c2e62c66ef1cbdb06a1521)), refs [#133](https://github.com/mikomiel/pr-guard/issues/133)
+* read pull requests and checks from GitHub ([#202](https://github.com/mikomiel/pr-guard/issues/202)) ([e3b65dc](https://github.com/mikomiel/pr-guard/commit/e3b65dc371e223376f6714e5f0efca9435e0a517))
+* require Forgejo 17 and keep its rules in the driver ([#192](https://github.com/mikomiel/pr-guard/issues/192)) ([f778f90](https://github.com/mikomiel/pr-guard/commit/f778f90215bf924aadb3d8c0ee39fe6d4080e1e4))
+* show review findings from GitHub ([#204](https://github.com/mikomiel/pr-guard/issues/204)) ([01869f0](https://github.com/mikomiel/pr-guard/commit/01869f08712659d9beba8434c01c76130fd3fa42))
+* show the findings of reviews without secrets ([#197](https://github.com/mikomiel/pr-guard/issues/197)) ([e52b60c](https://github.com/mikomiel/pr-guard/commit/e52b60c9786e28ff3d25efc46d76ecaa39916b03)), refs [#115](https://github.com/mikomiel/pr-guard/issues/115)
+
 ## [0.6.0](https://github.com/mikomiel/pr-guard/compare/v0.5.0...v0.6.0) (2026-12-26)
 
 
