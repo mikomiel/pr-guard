@@ -28,11 +28,16 @@ var (
 // ErrBusy means that another process, or another call, holds the lock.
 var ErrBusy = errors.New("the lock is held")
 
+// ErrTaken means that a record or a lock file already has the name.
+var ErrTaken = errors.New("the name was used before")
+
 var (
+	errPath   = errors.New("the state directory needs a clean absolute path")
 	errName   = errors.New("the name of a record is not allowed")
 	errUnsafe = errors.New("a state file or directory is a link, has another type, or another user can change it")
 	errRecord = errors.New("cannot use a record: damaged, too large or of an unknown version")
 	errIO     = errors.New("cannot use the state directory")
+	errLock   = errors.New("the lock is closed or its file was replaced")
 )
 
 // Dir is one directory of records and their locks, below the state directory.
@@ -46,19 +51,11 @@ type envelope struct {
 // Open opens the directory kind below the state directory path and creates both
 // if they are missing. The parent of path must exist. kind is a fixed name.
 func Open(path, kind string) (*Dir, error) {
-	if err := checkSystem(); err != nil {
-		return nil, err
+	if !contract.IsAlias(kind) {
+		return nil, errPath
 	}
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || !contract.IsAlias(kind) {
-		return nil, errors.New("the state directory needs a clean absolute path")
-	}
-	parent, err := os.OpenRoot(filepath.Dir(path))
-	if err != nil {
-		return nil, errIO
-	}
-	defer parent.Close()
 	// The checks of path and kind are the same, each below its parent.
-	state, err := openDir(parent, filepath.Base(path))
+	state, err := OpenRoot(path)
 	if err != nil {
 		return nil, err
 	}
@@ -68,6 +65,23 @@ func Open(path, kind string) (*Dir, error) {
 		return nil, err
 	}
 	return &Dir{root}, nil
+}
+
+// OpenRoot opens the directory path with the checks of the state directory and
+// creates it if it is missing. The parent of path must exist.
+func OpenRoot(path string) (*os.Root, error) {
+	if err := checkSystem(); err != nil {
+		return nil, err
+	}
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, errPath
+	}
+	parent, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, errIO
+	}
+	defer parent.Close()
+	return openDir(parent, filepath.Base(path))
 }
 
 func openDir(parent *os.Root, name string) (*os.Root, error) {
@@ -120,7 +134,10 @@ func (d *Dir) open(name string, flag int) (*os.File, error) {
 		return nil, errIO
 	}
 	f, err := d.root.OpenFile(name, flag, 0o600)
-	if err != nil {
+	switch {
+	case errors.Is(err, fs.ErrNotExist) && flag&os.O_CREATE == 0: // Removed since Lstat.
+		return nil, fs.ErrNotExist
+	case err != nil:
 		return nil, errIO
 	}
 	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() || !trusted(info) || links(info) > 1 {
@@ -206,6 +223,40 @@ func (d *Dir) Lock(name string) (*Lock, error) {
 	return l, nil
 }
 
+// Reserve is Lock for a name that was never used. It returns ErrTaken if a
+// record or a lock file has the name.
+func (d *Dir) Reserve(name string) (*Lock, error) {
+	if !contract.IsAlias(name) {
+		return nil, errName
+	}
+	switch _, err := d.root.Lstat(name + ".json"); {
+	case err == nil:
+		return nil, ErrTaken
+	case !errors.Is(err, fs.ErrNotExist):
+		return nil, errIO
+	}
+	f, err := d.root.OpenFile(name+".lock", os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	switch {
+	case errors.Is(err, fs.ErrExist):
+		return nil, ErrTaken
+	case err != nil || f.Close() != nil:
+		return nil, errIO
+	}
+	return d.Lock(name)
+}
+
+// Remove deletes the record, if there is one. The lock file stays, so Reserve
+// never gives the name again.
+func (l *Lock) Remove() error {
+	if !l.current() {
+		return errLock
+	}
+	if err := l.dir.root.Remove(l.name + ".json"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return errIO
+	}
+	return syncDir(l.dir.root)
+}
+
 func (l *Lock) current() bool {
 	held, err1 := l.file.Stat()
 	named, err2 := l.dir.root.Lstat(l.name + ".lock")
@@ -237,7 +288,7 @@ func (l *Lock) Write(version int, v any) error {
 		return errRecord
 	}
 	if !l.current() {
-		return errors.New("the lock is closed or its file was replaced")
+		return errLock
 	}
 	d, target, temp := l.dir, l.name+".json", l.name+".tmp"
 	// A record that Read refuses for its file is not replaced.
