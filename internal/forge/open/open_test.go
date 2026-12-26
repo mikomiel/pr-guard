@@ -46,8 +46,8 @@ func TestOpen(t *testing.T) {
 	}
 }
 
-// A driver is a package below internal/forge, other than this one. Only this
-// package and the driver itself import it. The test reads the files of every
+// A driver is a package below internal/forge, other than this one and the tests
+// of the drivers. Only this package and the driver itself import it. The test reads the files of every
 // system, also test files.
 func TestDriverImports(t *testing.T) {
 	const root, drivers = "../../..", "github.com/mikomiel/pr-guard/internal/forge/"
@@ -77,7 +77,10 @@ func TestDriverImports(t *testing.T) {
 				return err
 			}
 			driver, found := strings.CutPrefix(imported, drivers)
-			if !found || driver == "open" {
+			if driver == "forgetest" && !strings.HasSuffix(name, "_test.go") {
+				t.Errorf("%s imports the tests of the drivers", name)
+			}
+			if !found || driver == "open" || driver == "forgetest" {
 				continue
 			}
 			switch {

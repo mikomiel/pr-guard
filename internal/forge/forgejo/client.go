@@ -208,7 +208,7 @@ func ascending() func(forge.Status) bool {
 func readAll[T any](what string, order func() func(T) bool, page func(int) (rows []T, count string, err error)) ([]T, error) {
 next:
 	for range maxReads {
-		var all []T
+		all := []T{} // Never nil without an error.
 		var total int64
 		fits := order()
 		for n := 1; ; n++ {
