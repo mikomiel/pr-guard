@@ -44,8 +44,8 @@ func accept(c Command) error {
 	}
 	options := refusedOptions
 	if c.Repo.WorkTree != "" {
-		// It would win over the option that arguments adds.
-		options = append(slices.Clip(options), "ignore-submodules")
+		// These would win over the option that arguments adds, or cancel it.
+		options = append(slices.Clip(options), "ignore-submodules", "no-ignore-submodules")
 	}
 	for _, arg := range c.Args[1:] {
 		long, ok := strings.CutPrefix(arg, "--")
