@@ -65,9 +65,9 @@ see its stderr:
 
 ## Built-in backend
 
-`--config FILE` selects the built-in backend. **It is only a skeleton.** It does not
-work with Forgejo or any other forge: it only lists the repository aliases of its
-[configuration file](#configuration-file) and makes no network request. A Forgejo backend is planned in
+`--config FILE` selects the built-in backend. **It is experimental.** It reads a
+Forgejo server that its [configuration file](#configuration-file) names, with `GET`
+requests only. It has no other forge and no write operation yet. The plan is in
 [#106](https://github.com/mikomiel/pr-guard/issues/106).
 
 ```sh
@@ -78,9 +78,37 @@ printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
 {"version":1,"outcome":"ok","data":{"synthetic":false,"repositories":["sample"],"lanes":[]}}
 ```
 
-`lanes` lists the configured aliases, or only the one that the request names. An
-unknown alias is `refused` with `not_found`. Every other operation is `refused` with
-`backend_unavailable` and has no effect.
+| Operation | Answer of the built-in backend |
+| --- | --- |
+| `lanes` | The configured aliases, or only the one that the request names, and no workspaces. It contacts no forge. |
+| `workflow_status` | `state` (`open`, `closed` or `merged`) and `draft`. No `next_step` and no `findings`. |
+| `publish_requirements` | The [`required_checks`](#configuration-file) of the repository. The list can be empty. |
+| `status` | The result of the [required checks](#required-checks). |
+| `ci_status` | The current result of each check of the head, and `pending` for a required name without one. No `run`, `attempt` or `excerpt`. |
+
+Every other operation is `refused` with `backend_unavailable` and has no effect.
+
+```sh
+printf '%s\n' '{"pull_request":7}' | ./pr-guard read --config /etc/pr-guard/config.toml workflow_status
+```
+
+```json
+{"version":1,"outcome":"ok","data":{"synthetic":false,"repository":"sample","pull_request":7,"head":"0123456789abcdef0123456789abcdef01234567","state":"open","draft":false}}
+```
+
+Each request reads the pull request once and answers about that `head`, which can change
+right after. A `ci_status` reply over 1 MiB, which takes thousands of checks, ends as
+`uncertain`. A pull request that the forge closed after its content landed in another
+way is `closed`, not `merged`.
+
+All operations but `lanes` need [`[forge]`](#forge), and each request reads the token:
+
+| Refusal | When |
+| --- | --- |
+| `not_found`, field `repository` | No entry has the alias. |
+| `invalid_request` with `missing_field`, field `repository` | The request names no repository, and the file does not have exactly one. |
+| `not_found`, field `pull_request` | The forge finds no pull request with this number, or the number is an issue. A forge also answers so for a repository that the token cannot see. |
+| `backend_unavailable` | No `[forge]`, no token, a rejected token, a forge that cannot be reached, an answer that is not valid, or more than 4 minutes for the request. |
 
 This option is supported on Linux and macOS. `FILE` must be the absolute path of a
 regular file, otherwise the command fails before it reads any input. Each backend
@@ -99,12 +127,12 @@ processes, and you can try it with one request on stdin.
 
 With `--config`, `mcp` offers only the [workspace tools](contract.md#workspace-operations)
 that the built-in backend implements. It implements none yet, so only the read tools
-are listed. `doctor` reports `backend` as `program`. Its `ok` shows that the backend
+are listed. `wait_event` is one of them and is always refused. `doctor` reports `backend` as `program`. Its `ok` shows that the backend
 process answers, not that a forge works.
 
 ### Required checks
 
-The built-in backend does not read checks yet. The rules that it will use are these:
+`status` and `ci_status` read every commit status of the head and use these rules:
 
 - Only the required checks decide `status`. Each one matches by its exact name, and
   its newest entry counts. A required name without an entry is `pending`. Without any
@@ -152,8 +180,9 @@ and the permissions are not checked at all.
 
 ### Forge
 
-The built-in backend is planned to read a Forgejo server. No operation uses these keys
-yet: only `config check` reads the token.
+The built-in backend reads the Forgejo server of this table. The token must be able to
+read the configured repositories and their pull requests. The tested scope is
+`read:repository`. pr-guard uses no proxy from the environment.
 
 ```toml
 version = 1

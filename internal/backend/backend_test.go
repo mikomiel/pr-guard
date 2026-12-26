@@ -2,6 +2,7 @@ package backend
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,13 +11,17 @@ import (
 	"github.com/mikomiel/pr-guard/internal/config"
 )
 
+func watch() (context.Context, context.CancelFunc) {
+	return context.WithCancel(context.Background())
+}
+
 func TestServe(t *testing.T) {
 	const refused = `{"version":1,"outcome":"refused","reason":"backend_unavailable"}` + "\n"
 	cfg := &config.Config{Repositories: []config.Repository{{Alias: "alpha"}, {Alias: "beta"}}}
 	// Without a usable configuration, nothing is answered.
 	for _, operation := range []string{"lanes", "status", "prepare"} {
 		var out bytes.Buffer
-		if err := Serve(nil, strings.NewReader(`{"version":1,"operation":"`+operation+`","arguments":{}}`), &out); err != nil || out.String() != refused {
+		if err := Serve(nil, strings.NewReader(`{"version":1,"operation":"`+operation+`","arguments":{}}`), &out, watch); err != nil || out.String() != refused {
 			t.Errorf("%s: %q, %v", operation, out.String(), err)
 		}
 	}
@@ -32,7 +37,7 @@ func TestServe(t *testing.T) {
 		`{"version":2,"operation":"lanes","arguments":{}}`:                             strings.Replace(refused, "1", "2", 1),
 	} {
 		var out bytes.Buffer
-		if err := Serve(cfg, strings.NewReader(request), &out); err != nil || out.String() != want {
+		if err := Serve(cfg, strings.NewReader(request), &out, watch); err != nil || out.String() != want {
 			t.Errorf("%s: %q, %v", request, out.String(), err)
 		}
 	}
@@ -44,7 +49,7 @@ func TestServe(t *testing.T) {
 		`{"version":1,"operation":"lanes","arguments":{}}` + strings.Repeat(" ", maxRequest),
 	} {
 		var out bytes.Buffer
-		if err := Serve(cfg, strings.NewReader(request), &out); err != errRequest || out.Len() != 0 {
+		if err := Serve(cfg, strings.NewReader(request), &out, watch); err != errRequest || out.Len() != 0 {
 			t.Errorf("%.80s: %q, %v", request, out.String(), err)
 		}
 	}
