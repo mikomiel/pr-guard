@@ -47,9 +47,11 @@ type NewPull struct{ Head, Base, Title, Body string }
 // repo is a repository name in the form of the kind of the forge.
 type Reader interface {
 	Pull(ctx context.Context, repo string, number int64) (Pull, error)
-	// Statuses returns every entry of the commit, the oldest first. An entry
-	// does not repeat the commit. A driver gives the conclusion of the entry
-	// itself, so a failed entry is a failure if its name is required, even if the
+	// Statuses returns the entries that count for the commit, those of one name
+	// oldest first. A driver can leave out an entry that a later one replaces, and
+	// can give one entry for a name that has several, if its forge does not say
+	// which is newer. An entry does not repeat the commit. A driver gives the
+	// conclusion of the entry itself, so a failed entry is a failure if its name is required, even if the
 	// forge lets it fail.
 	Statuses(ctx context.Context, repo, commit string) ([]Status, error)
 	// Reviews returns every submitted review of a pull request. A review that
