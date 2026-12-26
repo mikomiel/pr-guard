@@ -118,6 +118,12 @@ func TestPullReads(t *testing.T) {
 			}
 		}
 	}
+	for want, required := range map[string][]string{"success": {"test"}, "failure": {"test", "other"}} {
+		cfg.Repositories[0].RequiredChecks = required
+		if got := ask(t, cfg, "status", `{"pull_request":7}`); got != revision+`"conclusion":"`+want+`"}}` {
+			t.Errorf("%v: %s", required, got)
+		}
+	}
 	// Without a required check, nothing passes, and the list of them is empty.
 	cfg.Repositories[0].RequiredChecks = nil
 	for operation, want := range map[string]string{"status": `"conclusion":"pending"}}`, "publish_requirements": `"required_checks":[]}}`} {

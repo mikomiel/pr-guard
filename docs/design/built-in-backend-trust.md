@@ -9,8 +9,8 @@ before you give it a token. The issues of the epic have the details.
 
 With `pr-guard mcp --config FILE`, pr-guard starts its own executable
 for each request. There is no daemon and no network listener. One TOML file holds
-the setup. pr-guard keeps its own clone of each repository, and each workspace is a
-Git worktree of that clone. [`--backend`](../cli.md#backend) stays for your own
+the setup. It is planned that pr-guard keeps its own clone of each repository, and that
+each workspace is a Git worktree of that clone. [`--backend`](../cli.md#backend) stays for your own
 program.
 
 ## Accounts and files
