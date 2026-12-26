@@ -32,6 +32,10 @@ the client, or the agent can go around pr-guard.
   [workspace tools](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md#workspace-operations),
   for example to publish a change. Most of them change something. pr-guard never
   repeats a write. If a result is uncertain, the client decides what to do.
+- **Planned, not available:** a
+  [built-in Forgejo backend](https://github.com/mikomiel/pr-guard/issues/106).
+  Read [what it protects and what it does not](https://github.com/mikomiel/pr-guard/blob/main/docs/design/built-in-backend-trust.md)
+  before you ever give it a token.
 
 The project is written with AI coding agents. Before the merge, every pull request
 gets an independent AI review and the required checks.
