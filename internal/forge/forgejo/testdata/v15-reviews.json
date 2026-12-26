@@ -1,0 +1,336 @@
+[
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/pulls/11/reviews (after a push and a comment)",
+  "status": 200,
+  "body": [
+   {
+    "id": 1,
+    "state": "REQUEST_CHANGES",
+    "stale": true,
+    "dismissed": true,
+    "official": false,
+    "commit_id": "8a7be737a43fdd33df24f0a531e1ef3436dc38fe",
+    "submitted_at": "2026-12-26T03:33:42+01:00",
+    "user": {
+     "login": "reviewer"
+    }
+   },
+   {
+    "id": 2,
+    "state": "REQUEST_CHANGES",
+    "stale": true,
+    "dismissed": false,
+    "official": false,
+    "commit_id": "8a7be737a43fdd33df24f0a531e1ef3436dc38fe",
+    "submitted_at": "2026-12-26T03:33:43+01:00",
+    "user": {
+     "login": "outsider"
+    }
+   },
+   {
+    "id": 3,
+    "state": "REQUEST_CHANGES",
+    "stale": true,
+    "dismissed": false,
+    "official": true,
+    "commit_id": "8a7be737a43fdd33df24f0a531e1ef3436dc38fe",
+    "submitted_at": "2026-12-26T03:33:44+01:00",
+    "user": {
+     "login": "reviewer"
+    }
+   },
+   {
+    "id": 4,
+    "state": "COMMENT",
+    "stale": false,
+    "dismissed": false,
+    "official": false,
+    "commit_id": "a0c3d25416da9ac2d4cc465026efcba4e044a69d",
+    "submitted_at": "2026-12-26T03:33:48+01:00",
+    "user": {
+     "login": "reviewer"
+    }
+   }
+  ]
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/pulls/11/reviews (after an approval and a dismissal by API)",
+  "status": 200,
+  "body": [
+   {
+    "id": 1,
+    "state": "REQUEST_CHANGES",
+    "stale": true,
+    "dismissed": true,
+    "official": false,
+    "commit_id": "8a7be737a43fdd33df24f0a531e1ef3436dc38fe",
+    "submitted_at": "2026-12-26T03:33:42+01:00",
+    "user": {
+     "login": "reviewer"
+    }
+   },
+   {
+    "id": 2,
+    "state": "REQUEST_CHANGES",
+    "stale": true,
+    "dismissed": true,
+    "official": false,
+    "commit_id": "8a7be737a43fdd33df24f0a531e1ef3436dc38fe",
+    "submitted_at": "2026-12-26T03:33:43+01:00",
+    "user": {
+     "login": "outsider"
+    }
+   },
+   {
+    "id": 3,
+    "state": "REQUEST_CHANGES",
+    "stale": true,
+    "dismissed": true,
+    "official": false,
+    "commit_id": "8a7be737a43fdd33df24f0a531e1ef3436dc38fe",
+    "submitted_at": "2026-12-26T03:33:44+01:00",
+    "user": {
+     "login": "reviewer"
+    }
+   },
+   {
+    "id": 4,
+    "state": "COMMENT",
+    "stale": false,
+    "dismissed": false,
+    "official": false,
+    "commit_id": "a0c3d25416da9ac2d4cc465026efcba4e044a69d",
+    "submitted_at": "2026-12-26T03:33:48+01:00",
+    "user": {
+     "login": "reviewer"
+    }
+   },
+   {
+    "id": 5,
+    "state": "APPROVED",
+    "stale": false,
+    "dismissed": false,
+    "official": true,
+    "commit_id": "a0c3d25416da9ac2d4cc465026efcba4e044a69d",
+    "submitted_at": "2026-12-26T03:33:49+01:00",
+    "user": {
+     "login": "reviewer"
+    }
+   }
+  ]
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/pulls/11 (no review was requested yet)",
+  "status": 200,
+  "body": {
+   "number": 11,
+   "state": "open",
+   "head": {
+    "sha": "a0c3d25416da9ac2d4cc465026efcba4e044a69d"
+   },
+   "requested_reviewers": [
+    {
+     "login": "reviewer"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/pulls/11 (after a review request for third)",
+  "status": 200,
+  "body": {
+   "number": 11,
+   "state": "open",
+   "head": {
+    "sha": "a0c3d25416da9ac2d4cc465026efcba4e044a69d"
+   },
+   "requested_reviewers": [
+    {
+     "login": "reviewer"
+    },
+    {
+     "login": "third"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/pulls/11/reviews (after a review request for third)",
+  "status": 200,
+  "body": [
+   {
+    "id": 1,
+    "state": "REQUEST_CHANGES",
+    "stale": true,
+    "dismissed": true,
+    "official": false,
+    "commit_id": "8a7be737a43fdd33df24f0a531e1ef3436dc38fe",
+    "submitted_at": "2026-12-26T03:33:42+01:00",
+    "user": {
+     "login": "reviewer"
+    }
+   },
+   {
+    "id": 2,
+    "state": "REQUEST_CHANGES",
+    "stale": true,
+    "dismissed": true,
+    "official": false,
+    "commit_id": "8a7be737a43fdd33df24f0a531e1ef3436dc38fe",
+    "submitted_at": "2026-12-26T03:33:43+01:00",
+    "user": {
+     "login": "outsider"
+    }
+   },
+   {
+    "id": 3,
+    "state": "REQUEST_CHANGES",
+    "stale": true,
+    "dismissed": true,
+    "official": false,
+    "commit_id": "8a7be737a43fdd33df24f0a531e1ef3436dc38fe",
+    "submitted_at": "2026-12-26T03:33:44+01:00",
+    "user": {
+     "login": "reviewer"
+    }
+   },
+   {
+    "id": 4,
+    "state": "COMMENT",
+    "stale": false,
+    "dismissed": false,
+    "official": false,
+    "commit_id": "a0c3d25416da9ac2d4cc465026efcba4e044a69d",
+    "submitted_at": "2026-12-26T03:33:48+01:00",
+    "user": {
+     "login": "reviewer"
+    }
+   },
+   {
+    "id": 5,
+    "state": "APPROVED",
+    "stale": false,
+    "dismissed": false,
+    "official": true,
+    "commit_id": "a0c3d25416da9ac2d4cc465026efcba4e044a69d",
+    "submitted_at": "2026-12-26T03:33:49+01:00",
+    "user": {
+     "login": "reviewer"
+    }
+   },
+   {
+    "id": 6,
+    "state": "REQUEST_REVIEW",
+    "stale": false,
+    "dismissed": false,
+    "official": true,
+    "commit_id": "",
+    "submitted_at": "2026-12-26T03:33:50+01:00",
+    "user": {
+     "login": "third"
+    }
+   }
+  ]
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/pulls/11 (after third reviews)",
+  "status": 200,
+  "body": {
+   "number": 11,
+   "state": "open",
+   "head": {
+    "sha": "a0c3d25416da9ac2d4cc465026efcba4e044a69d"
+   },
+   "requested_reviewers": [
+    {
+     "login": "reviewer"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/pulls/11/reviews (after third reviews)",
+  "status": 200,
+  "body": [
+   {
+    "id": 1,
+    "state": "REQUEST_CHANGES",
+    "stale": true,
+    "dismissed": true,
+    "official": false,
+    "commit_id": "8a7be737a43fdd33df24f0a531e1ef3436dc38fe",
+    "submitted_at": "2026-12-26T03:33:42+01:00",
+    "user": {
+     "login": "reviewer"
+    }
+   },
+   {
+    "id": 2,
+    "state": "REQUEST_CHANGES",
+    "stale": true,
+    "dismissed": true,
+    "official": false,
+    "commit_id": "8a7be737a43fdd33df24f0a531e1ef3436dc38fe",
+    "submitted_at": "2026-12-26T03:33:43+01:00",
+    "user": {
+     "login": "outsider"
+    }
+   },
+   {
+    "id": 3,
+    "state": "REQUEST_CHANGES",
+    "stale": true,
+    "dismissed": true,
+    "official": false,
+    "commit_id": "8a7be737a43fdd33df24f0a531e1ef3436dc38fe",
+    "submitted_at": "2026-12-26T03:33:44+01:00",
+    "user": {
+     "login": "reviewer"
+    }
+   },
+   {
+    "id": 4,
+    "state": "COMMENT",
+    "stale": false,
+    "dismissed": false,
+    "official": false,
+    "commit_id": "a0c3d25416da9ac2d4cc465026efcba4e044a69d",
+    "submitted_at": "2026-12-26T03:33:48+01:00",
+    "user": {
+     "login": "reviewer"
+    }
+   },
+   {
+    "id": 5,
+    "state": "APPROVED",
+    "stale": false,
+    "dismissed": false,
+    "official": true,
+    "commit_id": "a0c3d25416da9ac2d4cc465026efcba4e044a69d",
+    "submitted_at": "2026-12-26T03:33:49+01:00",
+    "user": {
+     "login": "reviewer"
+    }
+   },
+   {
+    "id": 7,
+    "state": "COMMENT",
+    "stale": false,
+    "dismissed": false,
+    "official": false,
+    "commit_id": "a0c3d25416da9ac2d4cc465026efcba4e044a69d",
+    "submitted_at": "2026-12-26T03:33:51+01:00",
+    "user": {
+     "login": "third"
+    }
+   }
+  ]
+ }
+]
