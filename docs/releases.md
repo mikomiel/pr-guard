@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Go, to build | 1.27.5 or later | 1.27.5 |
 | Read contract version | 1 | 1 |
-| MCP revisions | `2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25`, `2026-07-28` | Connections with `2025-06-18` and `2026-07-28` only |
+| MCP revisions | `2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25`, `2026-07-28` | Connections with all five listed revisions |
 | Linux, amd64 | Release archive, backend program | Tests with the race detector; the program from the archive starts |
 | Linux, arm64 | Release archive, backend program | Build only |
 | macOS, amd64 | Release archive, backend program | Tests with the race detector, except Linux-only ones; the program from the archive starts (release pull requests and build changes) |

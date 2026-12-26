@@ -78,6 +78,15 @@ type peer struct {
 
 func startPeer(t *testing.T, command string, modern bool) *peer {
 	t.Helper()
+	if modern {
+		return startPeerRevision(t, command, "2026-07-28")
+	}
+	return startPeerRevision(t, command, "2025-06-18")
+}
+
+func startPeerRevision(t *testing.T, command, revision string) *peer {
+	t.Helper()
+	modern := revision == "2026-07-28"
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, os.Args[0], command)
@@ -111,17 +120,17 @@ func startPeer(t *testing.T, command string, modern bool) *peer {
 	p := &peer{t, modern, in, bufio.NewScanner(out), signals}
 	if modern {
 		p.send(1, "server/discover", nil)
-		if r := p.read(1, ""); !slices.Contains(r.Result.Versions, "2026-07-28") {
+		if r := p.read(1, ""); !slices.Contains(r.Result.Versions, revision) {
 			t.Fatalf("discover: %+v", r)
 		}
 		p.send(2, "subscriptions/listen", map[string]any{"notifications": map[string]bool{"toolsListChanged": true}})
 		p.read(0, "notifications/subscriptions/acknowledged")
 	} else {
 		p.send(1, "initialize", map[string]any{
-			"protocolVersion": "2025-06-18", "capabilities": map[string]any{},
+			"protocolVersion": revision, "capabilities": map[string]any{},
 			"clientInfo": map[string]string{"name": "example", "version": "1"},
 		})
-		if r := p.read(1, ""); r.Result.Protocol != "2025-06-18" {
+		if r := p.read(1, ""); r.Result.Protocol != revision {
 			t.Fatalf("initialize: %+v", r)
 		}
 		p.send(0, "notifications/initialized", nil)
@@ -194,6 +203,27 @@ func (p *peer) startWait(id int) {
 		"name": "wait_event", "arguments": map[string]int{"pull_request": 1, "after": 1, "timeout_ms": 30000},
 	})
 	p.signal("waiting")
+}
+
+func TestInitializeRevisions(t *testing.T) {
+	for _, revision := range []string{"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"} {
+		t.Run(revision, func(t *testing.T) {
+			p := startPeerRevision(t, "mcp", revision)
+			p.send(2, "tools/list", nil)
+			tools := p.read(2, "").Result.Tools
+			if len(tools) != len(cases) {
+				t.Fatalf("unexpected catalog: %+v", tools)
+			}
+			seen := map[string]bool{}
+			for _, tool := range tools {
+				if _, ok := cases[tool.Name]; !ok || seen[tool.Name] {
+					t.Fatalf("unexpected tool: %s", tool.Name)
+				}
+				seen[tool.Name] = true
+			}
+			p.check(3, "status")
+		})
+	}
 }
 
 func TestSessionIsolation(t *testing.T) {
