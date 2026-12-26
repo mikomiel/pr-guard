@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // Match an error of a Reader or a Writer with errors.Is. A canceled context of
@@ -47,6 +48,10 @@ type NewPull struct{ Head, Base, Title, Body string }
 // repo is a repository name in the form of the kind of the forge.
 type Reader interface {
 	Pull(ctx context.Context, repo string, number int64) (Pull, error)
+	// Pulls returns every pull request, in every state, that merges the branch
+	// head of the repository into its branch base. The head of one that is not
+	// open is the commit that it had when it ended.
+	Pulls(ctx context.Context, repo, head, base string) ([]Pull, error)
 	// Statuses returns the entries that count for the commit, in any order. A
 	// driver can leave out an entry that a later one replaces, and can give one
 	// entry for a name that has several, if its forge does not say which is
@@ -54,8 +59,9 @@ type Reader interface {
 	// of the entry itself, so a failed entry is a failure if its name is
 	// required, even if the forge lets it fail.
 	Statuses(ctx context.Context, repo, commit string) ([]Status, error)
-	// Reviews returns every submitted review of a pull request. A review that
-	// is not submitted never leaves the driver.
+	// Reviews returns every submitted review of a pull request and every request
+	// for one that has no answer. A review that is not submitted never leaves
+	// the driver. GitHub gives no request yet.
 	Reviews(ctx context.Context, repo string, number int64) ([]Review, error)
 }
 
@@ -66,21 +72,44 @@ type Pull struct {
 	Base   string // branch name
 	State  string // contract.StateOpen, StateClosed or StateMerged
 	Draft  bool
+	// Conflict is a Conflict constant: what the forge knows about the base.
+	Conflict string
+	// Changed is the time of the last change of any kind, by the clock of the
+	// forge. Zero: not known.
+	// A driver gives Conflict and Changed only if they belong to Head, as far as
+	// its forge can tell: right after a push they can be of the earlier head.
+	Changed time.Time
+	// Title and Body are set by Pulls. Pull of a driver can leave them empty.
+	Title string
+	Body  string // the description
 }
+
+// Whether the pull request has a conflict with its base branch.
+const (
+	ConflictUnknown = "" // also while the forge computes it
+	ConflictNone    = "none"
+	ConflictFound   = "found"
+)
 
 // The states of a submitted review.
 const (
 	ReviewApproved         = "approved"
 	ReviewComment          = "comment"
 	ReviewChangesRequested = "changes_requested"
+	// ReviewRequested is not a review: somebody is asked for one and has not
+	// answered.
+	ReviewRequested = "requested"
 )
 
 // Review is one review of a pull request. Anyone who can comment writes Body.
 type Review struct {
-	ID           int64  // the newest review has the largest
-	State        string // a Review constant
-	Commit       string // the commit ID that was reviewed, or empty
-	Dismissed    bool   // State then need not be what the review was
+	ID     int64  // the newest review has the largest
+	State  string // a Review constant
+	Commit string // the commit ID that was reviewed, or empty
+	// Author is equal for two reviews of one user. 0: not known, also for a
+	// request to a team. A client never sees it.
+	Author       int64
+	Dismissed    bool // State then need not be what the review was
 	Body         string
 	LineComments int64 // comments on lines, which Body does not have
 }
@@ -93,6 +122,9 @@ type Status struct {
 	// Link names the job that wrote the entry, in a form that only the driver
 	// reads. It is empty if the driver does not know the job.
 	Link string
+	// Unknown: the driver does not know the state that the forge gave, so
+	// Conclusion is only the safe one.
+	Unknown bool
 }
 
 // JobReader is a Reader that can say which job wrote an entry and read its log.

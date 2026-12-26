@@ -86,7 +86,7 @@ printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
 | Operation | Answer of the built-in backend |
 | --- | --- |
 | `lanes` | The configured aliases, or only the one that the request names, and the [workspaces](#workspaces). It contacts no forge. |
-| `workflow_status` | `state` (`open`, `closed` or `merged`), `draft` and [`findings`](#review-findings). No `next_step`. |
+| `workflow_status` | `state` (`open`, `closed` or `merged`), `draft`, [`findings`](#review-findings) and, on Forgejo, [`next_step`](#next-step). |
 | `publish_requirements` | The [`required_checks`](#configuration-file) of the repository. The list can be empty. |
 | `status` | The result of the [required checks](#required-checks). |
 | `ci_status` | The current result of each check of the head, and `pending` for a required name without one. On Forgejo, also [`run`, `attempt` and `excerpt`](#runs-and-log-excerpts). |
@@ -286,6 +286,38 @@ dismisses it or the head changes.
 while another user has a review that is not submitted: Forgejo counts it but does not
 send it.
 
+### Next step
+
+On Forgejo, an open pull request can have a
+[`next_step`](contract.md#next-step). It is never a permission to merge.
+
+| `next_step` | When |
+| --- | --- |
+| `fix_checks` | A required check failed. |
+| `address_review` | A review asks for changes, is not dismissed, and its author did not approve or ask for changes again. A comment does not replace it. After a push it still counts, unless a review of its author was requested again. |
+| `wait` | A required check is pending or has no entry yet, a name in [`waiting_checks`](#configuration-file) is pending, or a review is requested. |
+| `ask_maintainer` | Nothing of the above. For example, all required checks passed, or one is canceled, skipped, missing for too long or has a state that pr-guard does not know. |
+
+- Only required checks and `waiting_checks` count. Another check that runs or fails
+  changes nothing.
+- A required check without an entry is missing for too long when the pull request
+  did not change for `start_limit_seconds`. Every change counts, also a comment.
+  Without the key, pr-guard waits for it without a limit.
+- A check that has an entry and stays pending gives `wait` without a limit, also
+  with the key.
+- Without `required_checks`, `ask_maintainer` is left out.
+- `release_hold` does not occur: pr-guard places no holds. `refresh` does not occur
+  yet: Forgejo does not say which pull request has a conflict.
+
+`next_step` is absent on [github.com](#github), for a closed or merged pull request,
+and if pr-guard cannot read all reviews and checks. It is also absent while Forgejo
+does not say that the pull request can be merged without a conflict. That is so for
+a conflict, while Forgejo still looks for one and for **every draft**. It is also
+absent while the ref `refs/pull/<number>/head` is not at the head of the pull
+request, for example right after a push. This check does not catch every case: for a
+moment after a push, the step can still use the conflict state and the time of the
+earlier head.
+
 ### Required checks
 
 `status` and `ci_status` read the results of the head. The first and the last rule
@@ -380,6 +412,8 @@ alias = "sample"
 | `repositories.alias` | Required. An [alias](contract.md#repositories) that no other entry has. |
 | `repositories.repository` | Required with `[forge]`, otherwise an error. `owner/name` on the forge: each part has letters, digits, `.`, `_` or `-` and is not `.` or `..`. A GitHub owner has no `.` and starts with a letter or digit. No two entries can have the same one, also in another case. |
 | `repositories.required_checks` | Only with `[forge]`. It can be absent. 1 to 50 different check names, not empty, without space at the start or end. |
+| `repositories.waiting_checks` | Only with `[forge]`. 1 to 50 names as in `required_checks`, whose `pending` means that somebody else is at work, for example a merge queue. Used by [`next_step`](#next-step). It can be absent. |
+| `repositories.start_limit_seconds` | Only with `[forge]`. From 1 to 604800. After this time without a change of the pull request, a required check without an entry no longer counts as running. Used by [`next_step`](#next-step). It can be absent. |
 | `checks` | A list of [`[[checks]]`](#checks) tables, one for each command. It can be absent. |
 | `repositories.checks` | Only with `[forge]`. Names from `[[checks]]`, each once, in the order in which they run. It can be absent. |
 | `repositories.secret_scan` | Only with `[forge]`. The [choice about the secret scan](#checks): one of the names in this entry's `checks`, or `"off"`. It can be absent. |

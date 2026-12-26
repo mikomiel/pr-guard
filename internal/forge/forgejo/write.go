@@ -171,15 +171,7 @@ func (w *Writer) label(ctx context.Context, what, repo string, number int64, nam
 	// The list is in the order of the names, so only a repeated ID shows a move.
 	// A delete and an add between two pages can still hide a label, which is then
 	// a missing one: nothing is written.
-	unique := func() func(label) bool {
-		seen := map[int64]bool{}
-		return func(l label) bool {
-			ok := !seen[l.ID]
-			seen[l.ID] = true
-			return ok
-		}
-	}
-	all, err := readAll(what, unique, func(page int) ([]label, string, error) {
+	all, err := readAll(what, unique(func(l label) int64 { return l.ID }), func(page int) ([]label, string, error) {
 		list.RawQuery = fmt.Sprintf("page=%d&limit=%d", page, pageSize)
 		var rows []label
 		header, err := w.client.get(ctx, what, list, &rows)

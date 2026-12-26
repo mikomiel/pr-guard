@@ -113,3 +113,37 @@ func TestChecks(t *testing.T) {
 		}
 	}
 }
+
+func TestWaiting(t *testing.T) {
+	const entry = "[[repositories]]\nalias=\"a\"\nrepository=\"o/n\"\n"
+	cfg, err := Load(write(t, withForge+entry+"waiting_checks=[\"queue\"]\nstart_limit_seconds=604800"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := cfg.Repositories[0]; !reflect.DeepEqual(r.WaitingChecks, []string{"queue"}) || r.StartLimit != 7*24*time.Hour {
+		t.Errorf("%+v", r)
+	}
+	const (
+		names = "key waiting_checks in entry 1 of repositories must be a list of 1 to 50 different check names without space at the start or end"
+		limit = "key start_limit_seconds in entry 1 of repositories must be a number from 1 to 604800"
+	)
+	for line, want := range map[string]string{
+		`waiting_checks="marker"`:      names,
+		`waiting_checks=[]`:            names,
+		`waiting_checks=["a","a"]`:     names,
+		`start_limit_seconds=0`:        limit,
+		`start_limit_seconds=604801`:   limit,
+		`start_limit_seconds="marker"`: limit,
+	} {
+		if cfg, err := Load(write(t, withForge+entry+line)); cfg != nil || err == nil || err.Error() != want {
+			t.Errorf("%s: %+v, %v", line, cfg, err)
+		}
+	}
+	for _, line := range []string{`waiting_checks=["a"]`, `start_limit_seconds=1`} {
+		_, err := Load(write(t, "version=1\n[[repositories]]\nalias=\"a\"\n"+line))
+		name, _, _ := strings.Cut(line, "=")
+		if err == nil || err.Error() != "key "+name+" in entry 1 of repositories needs a [forge] table" {
+			t.Errorf("%s: %v", line, err)
+		}
+	}
+}

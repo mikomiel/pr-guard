@@ -83,7 +83,15 @@ func TestNew(t *testing.T) {
 func TestPull(t *testing.T) {
 	good := `{"number":7,"state":"open","merged":false,"draft":true,"head":{"sha":"` + sha + `"},"base":{"ref":"main"},"more":1}`
 	var body string
+	at := func(commit string) string {
+		return `[{"ref":"refs/pull/7/head","object":{"sha":"` + commit + `"}}]`
+	}
+	refs := at(sha)
 	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/sub/api/v1/repos/o/r.x/git/refs/pull/7/head" {
+			io.WriteString(w, refs)
+			return
+		}
 		if r.URL.Path != "/sub/api/v1/repos/o/r.x/pulls/7" || r.Header.Get("Authorization") != "token "+marker ||
 			r.Header.Get("Accept") != "application/json" || r.Header.Get("User-Agent") != "pr-guard" {
 			w.WriteHeader(http.StatusTeapot)
@@ -109,6 +117,37 @@ func TestPull(t *testing.T) {
 		_, err := c.Pull(t.Context(), "o/r.x", 7)
 		check(t, err, forge.ErrInvalid)
 	}
+	// Only true says that there is no conflict.
+	for value, want := range map[string]string{"true": forge.ConflictNone, "false": forge.ConflictUnknown, "null": forge.ConflictUnknown} {
+		body = strings.Replace(good, `"more":1`, `"mergeable":`+value+`,"updated_at":"2030-01-02T04:04:05+01:00"`, 1)
+		got, err := c.Pull(t.Context(), "o/r.x", 7)
+		if err != nil || got.Conflict != want || !got.Changed.Equal(time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)) {
+			t.Errorf("%s: %+v, %v", value, got, err)
+		}
+	}
+	// Without the ref at the head, the facts can be those of an older head.
+	body = strings.Replace(good, `"more":1`, `"mergeable":true,"updated_at":"2030-01-02T03:04:05Z"`, 1)
+	for _, refs = range []string{at(strings.Repeat("b", 40)), strings.Replace(at(sha), "head", "header", 1), `[]`, `{}`, `x`} {
+		got, err := c.Pull(t.Context(), "o/r.x", 7)
+		if err != nil || got.Conflict != forge.ConflictUnknown || !got.Changed.IsZero() {
+			t.Errorf("ref %s: %+v, %v", refs, got, err)
+		}
+	}
+	// The ref is read first: a push that Forgejo handles between the two reads
+	// does not prove the facts of the pull request.
+	moving := at(strings.Repeat("b", 40))
+	moved := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/head") {
+			io.WriteString(w, moving)
+			return
+		}
+		moving = at(sha)
+		io.WriteString(w, body)
+	})
+	if got, err := moved.Pull(t.Context(), "o/r.x", 7); err != nil || got.Conflict != forge.ConflictUnknown {
+		t.Errorf("late ref: %+v, %v", got, err)
+	}
+	refs = at(sha)
 	sha256 := strings.Repeat("a", 64)
 	body = strings.Replace(good, sha, sha256, 1)
 	if got, err := c.Pull(t.Context(), "o/r.x", 7); err != nil || got.Head != sha256 {
@@ -257,8 +296,8 @@ func TestCaptured(t *testing.T) {
 			t.Fatalf("%s: %s: %d rows, %v", file, reply.Request, len(got), err)
 		}
 		for i, s := range got {
-			want := forge.Status{ID: int64(sent[i]["id"].(float64)), Name: sent[i]["context"].(string),
-				Conclusion: conclude(sent[i]["status"].(string), sent[i]["description"].(string))}
+			conclusion, _ := conclude(sent[i]["status"].(string), sent[i]["description"].(string))
+			want := forge.Status{ID: int64(sent[i]["id"].(float64)), Name: sent[i]["context"].(string), Conclusion: conclusion}
 			// Only an entry of Actions has a link.
 			if sent[i]["creator"] == nil {
 				want.Link = sent[i]["target_url"].(string)
@@ -295,14 +334,19 @@ func TestReviews(t *testing.T) {
 		rows = append(rows, strings.Replace(reviewRow, `"id":1`, `"id":`+strconv.Itoa(id), 1))
 		want = append(want, forge.Review{ID: int64(id), State: forge.ReviewComment})
 	}
-	// Every state, and two reviews that are not submitted. They count for the
-	// whole list and then stay in the driver.
+	// Every state. A draft counts for the whole list and then stays in the
+	// driver.
 	for i, state := range []string{"APPROVED", "PENDING", "REQUEST_CHANGES", "REQUEST_REVIEW"} {
 		row := strings.Replace(reviewRow, `"id":1`, `"id":`+strconv.Itoa(61+i), 1)
 		rows = append(rows, strings.Replace(row, "COMMENT", state, 1))
 	}
-	want = append(want, forge.Review{ID: 61, State: forge.ReviewApproved},
-		forge.Review{ID: 63, State: forge.ReviewChangesRequested})
+	// A user, a deleted user and a team.
+	rows[60] = strings.Replace(rows[60], `{`, `{"user":{"id":5},`, 1)
+	rows[62] = strings.Replace(rows[62], `{`, `{"user":{"id":-1},`, 1)
+	rows[63] = strings.Replace(rows[63], `{`, `{"user":null,`, 1)
+	want = append(want, forge.Review{ID: 61, State: forge.ReviewApproved, Author: 5},
+		forge.Review{ID: 63, State: forge.ReviewChangesRequested},
+		forge.Review{ID: 64, State: forge.ReviewRequested})
 	body, count = "["+strings.Join(rows, ",")+"]", "64"
 	got, err := c.Reviews(t.Context(), "o/r", 7)
 	if err != nil || !reflect.DeepEqual(got, want) {
@@ -355,11 +399,11 @@ func TestCapturedReviews(t *testing.T) {
 		if err := json.Unmarshal(reply.Body, &sent); err != nil {
 			t.Fatal(err)
 		}
-		submitted := 0
+		kept := 0
 		for _, row := range sent {
 			row["body"], row["comments_count"] = "", 0
-			if row["state"] != "REQUEST_REVIEW" && row["state"] != "PENDING" {
-				submitted++
+			if row["state"] != "PENDING" {
+				kept++
 			}
 		}
 		body, err := json.Marshal(sent)
@@ -371,12 +415,121 @@ func TestCapturedReviews(t *testing.T) {
 			w.Write(body)
 		})
 		got, err := c.Reviews(t.Context(), "o/r", 11)
-		if err != nil || len(got) != submitted {
+		if err != nil || len(got) != kept {
 			t.Fatalf("%s: %d rows, %v", reply.Request, len(got), err)
 		}
 		lists++
 	}
 	if lists == 0 {
 		t.Error("no list")
+	}
+}
+
+// listed is one entry of the list of pull requests, by default a match.
+func listed(n int, replace ...string) string {
+	entry := fmt.Sprintf(`{"number":%d,"title":"T","body":"","state":"open","merged":false,"draft":false,`+
+		`"head":{"label":"topic","ref":"topic","sha":"%s","repo":{"full_name":"O/r"}},`+
+		`"base":{"label":"main","ref":"main","repo":{"full_name":"o/r"}}}`, n, sha)
+	return strings.NewReplacer(replace...).Replace(entry)
+}
+
+func TestPulls(t *testing.T) {
+	end := strings.Repeat("e", 40)
+	var pages, counts []string
+	var ref string
+	var queries, refs int
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/sub/api/v1/repos/o/r/git/refs/pull/3/head" {
+			refs++
+			io.WriteString(w, ref)
+			return
+		}
+		q := r.URL.Query()
+		if r.URL.Path != "/sub/api/v1/repos/o/r/pulls" || q.Get("state") != "all" || q.Get("head") != "topic" || q.Get("limit") != "50" {
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		n, _ := strconv.Atoi(q.Get("page"))
+		w.Header().Set("X-Total-Count", counts[min(queries, len(counts)-1)])
+		queries++
+		if n > len(pages) {
+			io.WriteString(w, "[]")
+			return
+		}
+		io.WriteString(w, "["+pages[n-1]+"]")
+	})
+	read := func(want error, numbers ...int64) []forge.Pull {
+		t.Helper()
+		queries, refs = 0, 0
+		got, err := c.Pulls(t.Context(), "o/r", "topic", "main")
+		check(t, err, want)
+		var all []int64
+		for _, p := range got {
+			all = append(all, p.Number)
+		}
+		if !reflect.DeepEqual(all, numbers) {
+			t.Errorf("numbers %v, want %v", all, numbers)
+		}
+		return got
+	}
+
+	// Two pages, and a server that ignores the filter.
+	pages = []string{
+		listed(1) + "," + listed(2, `"label":"topic","ref":"topic"`, `"label":"other","ref":"other"`),
+		strings.Join([]string{
+			listed(4, `"O/r"`, `"fork/r"`),
+			// Opened through refs/for: the label is a topic.
+			listed(8, `"draft":false`, `"draft":false,"flow":1`, `"ref":"topic"`, `"ref":"refs/pull/8/head"`),
+			listed(5, `{"full_name":"O/r"}`, `null`),
+			listed(6, `"label":"main","ref":"main"`, `"label":"dev","ref":"dev"`),
+			// The branch is deleted.
+			listed(7, `"ref":"topic"`, `"ref":"refs/pull/7/head"`, `"open","merged":false`, `"closed","merged":true`),
+		}, ","),
+	}
+	counts = []string{"7"}
+	got := read(nil, 1, 7)
+	if want := (forge.Pull{Number: 7, Head: sha, Base: "main", State: "merged", Title: "T"}); len(got) == 2 && got[1] != want || refs != 0 {
+		t.Errorf("%+v, %d ref reads", got, refs)
+	}
+
+	// A closed one whose branch still exists shows the tip of the branch.
+	pages, counts = []string{listed(3, `"open"`, `"closed"`)}, []string{"1"}
+	// Forgejo answers every ref that starts with the name.
+	ref = `[{"ref":"refs/pull/3/head2","object":{"sha":"` + sha + `"}},{"ref":"refs/pull/3/head","object":{"sha":"` + end + `"}}]`
+	if got := read(nil, 3); len(got) == 1 && got[0].Head != end {
+		t.Errorf("%+v", got)
+	}
+	for _, bad := range []string{`{"ref":"refs/pull/3/head"}`, `[]`, `null`, strings.Replace(ref, "/3/head\"", "/30/head\"", 1), strings.Replace(ref, end, "e", 1)} {
+		ref = bad
+		read(forge.ErrInvalid)
+	}
+
+	// The count moves once, then always.
+	pages, counts = []string{listed(1), listed(2)}, []string{"3", "2"}
+	read(nil, 1, 2)
+	counts = []string{"3", "2", "3", "2", "3", "2"}
+	read(forge.ErrUnavailable)
+
+	// A list that is not complete, or that is too long.
+	pages, counts = []string{listed(1)}, []string{"2"}
+	read(forge.ErrUnavailable)
+	for _, count := range []string{"", "10001"} {
+		counts = []string{count}
+		read(forge.ErrInvalid)
+	}
+	counts = []string{"1"}
+	for _, bad := range []string{
+		"null",
+		listed(1, `"number":1,`, ``),
+		listed(1, `"label":"topic","ref":"topic",`, ``),
+		listed(1, `"label":"main","ref":"main"`, `"label":"main"`),
+		listed(1, `,"repo":{"full_name":"o/r"}`, ``),
+		listed(1, `"title":"T",`, ``),
+		listed(1, `"body":""`, `"body":null`),
+		listed(1, `"state":"open"`, `"state":"other"`),
+		listed(1, sha, "e"),
+	} {
+		pages = []string{bad}
+		read(forge.ErrInvalid)
 	}
 }

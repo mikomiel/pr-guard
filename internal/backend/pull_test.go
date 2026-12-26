@@ -395,3 +395,66 @@ func TestFindingsAbsent(t *testing.T) {
 		}
 	}
 }
+
+// nextForge answers a pull request, its reviews and the entries of its head.
+func nextForge(t *testing.T, pulls string, reviews, statuses reply) *config.Config {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answer := reply{200, pulls}
+		switch r.URL.Path {
+		case "/api/v1/repos/owner/name/pulls/7":
+		case "/api/v1/repos/owner/name/git/refs/pull/7/head":
+			answer = reply{200, `[{"ref":"refs/pull/7/head","object":{"sha":"` + head + `"}}]`}
+		case "/api/v1/repos/owner/name/pulls/7/reviews":
+			answer = reviews
+			w.Header().Set("X-Total-Count", strconv.Itoa(strings.Count(reviews.body, `"commit_id"`)))
+		case "/api/v1/repos/owner/name/statuses/" + head:
+			if statuses.code == 0 {
+				t.Error("the statuses are read")
+				statuses.code = http.StatusTeapot
+			}
+			answer = statuses
+			w.Header().Set("X-Total-Count", "2")
+		default:
+			answer = reply{http.StatusTeapot, marker}
+		}
+		w.WriteHeader(answer.code)
+		io.WriteString(w, answer.body)
+	}))
+	t.Cleanup(server.Close)
+	cfg, _ := load(t, forgeFile(server.URL, "%TOKEN%")+"waiting_checks = [\"other\"]\nstart_limit_seconds = 60\n")
+	return cfg
+}
+
+func TestNextStep(t *testing.T) {
+	const state = `"state":"open","draft":false`
+	open := strings.Replace(pull, `"draft":true`, `"draft":false,"mergeable":true,"updated_at":"2000-01-02T03:04:05Z"`, 1)
+	none, entries := reply{200, "[]"}, reply{200, rows}
+	review := func(state string) reply {
+		return reply{200, `[{"id":1,"state":"` + state + `","commit_id":"` + head + `","dismissed":false,"body":"","comments_count":0}]`}
+	}
+	for name, tc := range map[string]struct {
+		pull              string
+		reviews, statuses reply
+		want              string
+	}{
+		// "build" is required and has no entry since long ago.
+		"missing": {open, none, entries, state + `,"next_step":"ask_maintainer","findings":[]}}`},
+		"changes": {open, review("REQUEST_CHANGES"), entries,
+			state + `,"next_step":"address_review","findings":[{"blocking":true,"text":"A review requests changes without a text."}]}}`},
+		"requested":    {open, review("REQUEST_REVIEW"), entries, state + `,"next_step":"wait","findings":[]}}`},
+		"failed":       {open, none, reply{200, strings.Replace(rows, "success", "failure", 1)}, state + `,"next_step":"fix_checks","findings":[]}}`},
+		"waiting name": {open, none, reply{200, strings.Replace(rows, "failure", "pending", 1)}, state + `,"next_step":"wait","findings":[]}}`},
+		"draft":        {pull, none, reply{}, `"state":"open","draft":true,"findings":[]}}`},
+		"no statuses":  {open, none, reply{500, marker}, state + `,"findings":[]}}`},
+		"part of them": {open, none, reply{200, "[]"}, state + `,"findings":[]}}`},
+		"no reviews":   {open, reply{500, marker}, entries, state + `}}`},
+		// The answer is fixed, so the statuses are not read.
+		"closed": {strings.Replace(open, `"open"`, `"closed"`, 1), none, reply{}, `"state":"closed","draft":false,"findings":[]}}`},
+	} {
+		cfg := nextForge(t, tc.pull, tc.reviews, tc.statuses)
+		if got := ask(t, cfg, "workflow_status", `{"pull_request":7}`); got != revision+tc.want {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+}

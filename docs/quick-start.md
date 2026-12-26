@@ -124,7 +124,7 @@ checks of your pull request with the pr-guard `ci_status` tool.
 ## What does not work yet
 
 This backend cannot publish or change anything on the forge. `wait_event` is always
-refused, and `workflow_status` has no `next_step`.
+refused, and `workflow_status` has a `next_step` only on Forgejo.
 
 With this configuration it only reads. For a Forgejo repository it can also make
 separate working directories for agents, see [workspaces](cli.md#workspaces).

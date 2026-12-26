@@ -15,6 +15,7 @@ import (
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/forge"
 	"github.com/mikomiel/pr-guard/internal/forge/open"
+	"github.com/mikomiel/pr-guard/internal/nextstep"
 	"github.com/mikomiel/pr-guard/internal/redact"
 	"github.com/mikomiel/pr-guard/internal/secret"
 )
@@ -93,9 +94,19 @@ func find(cfg *config.Config, alias string) (config.Repository, *contract.Respon
 
 func workflowStatus(ctx context.Context, reader forge.Reader, repository config.Repository, pull forge.Pull, rev contract.Revision, token secret.Token) (contract.Payload, error) {
 	state := contract.PullState{Revision: rev, State: pull.State, Draft: pull.Draft}
-	// Without all reviews, the findings are absent and the rest still holds.
-	if reviews, err := reader.Reviews(ctx, repository.Repository, pull.Number); err == nil {
-		state.Findings = findings(reviews, rev.Head, token.Reveal())
+	// Without all reviews, the findings and the next step are absent and the
+	// rest still holds.
+	reviews, err := reader.Reviews(ctx, repository.Repository, pull.Number)
+	if err != nil {
+		return state, nil
+	}
+	state.Findings = findings(reviews, rev.Head, token.Reveal())
+	// Otherwise the step is absent for any statuses.
+	if pull.State != contract.StateOpen || pull.Conflict == forge.ConflictUnknown {
+		return state, nil
+	}
+	if statuses, err := reader.Statuses(ctx, repository.Repository, rev.Head); err == nil {
+		state.NextStep = nextstep.Decide(pull, statuses, reviews, repository, time.Now())
 	}
 	return state, nil
 }
@@ -119,7 +130,7 @@ func findings(reviews []forge.Review, head, token string) []contract.Finding {
 	slices.SortFunc(reviews, func(a, b forge.Review) int { return cmp.Compare(b.ID, a.ID) })
 	var blockers, others []contract.Finding
 	for _, review := range reviews {
-		if review.Dismissed || review.Commit != head {
+		if review.State == forge.ReviewRequested || review.Dismissed || review.Commit != head {
 			continue
 		}
 		blocking := review.State == forge.ReviewChangesRequested

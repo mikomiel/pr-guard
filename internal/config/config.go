@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/pelletier/go-toml/v2"
 
@@ -51,6 +52,10 @@ type Repository struct {
 	SecretScan    string
 	TargetBranch  string // Without "refs/heads/".
 	MaxWorkspaces int
+	// WaitingChecks are names whose pending means that somebody else is at work.
+	WaitingChecks []string
+	// StartLimit is how long a required check may have no entry. 0: no limit.
+	StartLimit time.Duration
 }
 
 // A key from the file is shown only in this form. Another one could be a
@@ -147,7 +152,7 @@ func parse(raw []byte) (*Config, error) {
 			return nil, errors.New("key repositories must be a list of [[repositories]] tables")
 		}
 		where := fmt.Sprintf(" in entry %d of repositories", i+1)
-		if err := knownKeys(entry, where, "alias", "repository", "required_checks", "checks", "secret_scan", "target_branch", "max_workspaces"); err != nil {
+		if err := knownKeys(entry, where, "alias", "repository", "required_checks", "checks", "secret_scan", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds"); err != nil {
 			return nil, err
 		}
 		alias, ok := entry["alias"].(string)
@@ -162,7 +167,7 @@ func parse(raw []byte) (*Config, error) {
 		seen[alias] = true
 		next := Repository{Alias: alias}
 		if cfg.Forge == nil {
-			for _, key := range []string{"repository", "required_checks", "checks", "secret_scan", "target_branch", "max_workspaces"} {
+			for _, key := range []string{"repository", "required_checks", "checks", "secret_scan", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds"} {
 				if _, found := entry[key]; found {
 					return nil, errors.New("key " + key + where + " needs a [forge] table")
 				}
@@ -187,6 +192,9 @@ func parse(raw []byte) (*Config, error) {
 					return nil, errors.New("key required_checks" + where + " must be a list of 1 to 50 different check names without space at the start or end")
 				}
 				next.RequiredChecks = names
+			}
+			if err := parseWaiting(entry, where, &next); err != nil {
+				return nil, err
 			}
 			if err := parseScan(entry, where, cfg.Checks, &next); err != nil {
 				return nil, err
