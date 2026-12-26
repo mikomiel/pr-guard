@@ -46,10 +46,12 @@ func check(t *testing.T, err, want error) {
 	}
 }
 
+const row = `{"id":1,"context":"a","status":"success","description":"","target_url":"","creator":null}`
+
 func rows(ids ...int) string {
 	var list []string
 	for _, id := range ids {
-		list = append(list, fmt.Sprintf(`{"id":%d,"context":"a","status":"success"}`, id))
+		list = append(list, strings.Replace(row, `"id":1`, fmt.Sprintf(`"id":%d`, id), 1))
 	}
 	return "[" + strings.Join(list, ",") + "]"
 }
@@ -93,6 +95,8 @@ func TestPull(t *testing.T) {
 		{`"number":7`, `"number":8`, ""},
 		{`"merged":false,`, ``, ""},
 		{`"merged":false`, `"merged":null`, ""},
+		{`"draft":true,`, ``, ""},
+		{`"draft":true`, `"draft":null`, ""},
 		{`"merged":false`, `"merged":"false"`, ""},
 		{`"number":7`, `"number":7,"number":7`, ""},
 		{sha, sha[:39], ""},
@@ -199,9 +203,6 @@ func TestPaging(t *testing.T) {
 		"bad count":     {[]page{{"-1", "[]"}}, 0, 1, forge.ErrInvalid},
 		"over bound":    {[]page{{strconv.Itoa(maxRows + 1), "[]"}}, 0, 1, forge.ErrInvalid},
 		"null list":     {[]page{{"0", "null"}}, 0, 1, forge.ErrInvalid},
-		"no id":         {[]page{{"1", `[{"context":"a","status":"b"}]`}}, 0, 1, forge.ErrInvalid},
-		"no name":       {[]page{{"1", `[{"id":1,"status":"b"}]`}}, 0, 1, forge.ErrInvalid},
-		"no status":     {[]page{{"1", `[{"id":1,"context":"a","state":"b"}]`}}, 0, 1, forge.ErrInvalid},
 	} {
 		t.Run(name, func(t *testing.T) {
 			calls, next := 0, 1
@@ -227,6 +228,20 @@ func TestPaging(t *testing.T) {
 				t.Errorf("%d rows after %d requests", len(got), calls)
 			}
 		})
+	}
+}
+
+// A row without one of its members is an error, not a guess.
+func TestRow(t *testing.T) {
+	var body string
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Total-Count", "1")
+		io.WriteString(w, "["+body+"]")
+	})
+	for _, member := range []string{`"id":1,`, `"context":"a",`, `"status":"success",`, `"description":"",`, `"target_url":"",`, `,"creator":null`} {
+		body = strings.Replace(row, member, "", 1)
+		_, err := c.Statuses(t.Context(), "o/r", sha)
+		check(t, err, forge.ErrInvalid)
 	}
 }
 

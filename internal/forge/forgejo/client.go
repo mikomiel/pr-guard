@@ -4,6 +4,7 @@ package forgejo
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -78,7 +79,7 @@ func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pul
 		Number *int64  `json:"number"`
 		State  *string `json:"state"`
 		Merged *bool   `json:"merged"`
-		Draft  bool    `json:"draft"`
+		Draft  *bool   `json:"draft"`
 		Head   struct {
 			SHA string `json:"sha"`
 		} `json:"head"`
@@ -91,7 +92,7 @@ func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pul
 		return forge.Pull{}, err
 	}
 	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
-	if reply.Number == nil || *reply.Number != number || reply.State == nil || reply.Merged == nil ||
+	if reply.Number == nil || *reply.Number != number || reply.State == nil || reply.Merged == nil || reply.Draft == nil ||
 		!commitID.MatchString(reply.Head.SHA) || reply.Base.Ref == "" {
 		return forge.Pull{}, invalid
 	}
@@ -102,7 +103,7 @@ func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pul
 	case *reply.Merged:
 		state = contract.StateMerged
 	}
-	return forge.Pull{Number: number, Head: reply.Head.SHA, Base: reply.Base.Ref, State: state, Draft: reply.Draft}, nil
+	return forge.Pull{Number: number, Head: reply.Head.SHA, Base: reply.Base.Ref, State: state, Draft: *reply.Draft}, nil
 }
 
 // Statuses reads all pages of the entries of a commit.
@@ -117,12 +118,12 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 		// Without page, Forgejo ignores limit. highestindex is ascending id.
 		path.RawQuery = fmt.Sprintf("sort=highestindex&page=%d&limit=%d", page, pageSize)
 		var reply *[]struct {
-			ID          int64     `json:"id"`
-			Context     *string   `json:"context"`
-			Status      *string   `json:"status"`
-			Description string    `json:"description"`
-			TargetURL   string    `json:"target_url"`
-			Creator     *struct{} `json:"creator"` // null for Actions
+			ID          int64          `json:"id"`
+			Context     *string        `json:"context"`
+			Status      *string        `json:"status"`
+			Description *string        `json:"description"`
+			TargetURL   *string        `json:"target_url"`
+			Creator     jsontext.Value `json:"creator"` // null for Actions
 		}
 		header, err := c.get(ctx, what, path, &reply)
 		if err != nil {
@@ -134,11 +135,12 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 		}
 		var rows []forge.Status
 		for _, row := range *reply {
-			if row.ID <= 0 || row.Context == nil || row.Status == nil {
+			if row.ID <= 0 || row.Context == nil || row.Status == nil ||
+				row.Description == nil || row.TargetURL == nil || row.Creator == nil {
 				return nil, "", invalid
 			}
 			rows = append(rows, forge.Status{ID: row.ID, Name: *row.Context, State: *row.Status,
-				Description: row.Description, URL: row.TargetURL, FromUser: row.Creator != nil})
+				Description: *row.Description, URL: *row.TargetURL, FromUser: row.Creator.Kind() != 'n'})
 		}
 		return rows, header.Get("X-Total-Count"), nil
 	})
