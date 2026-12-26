@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -209,6 +210,29 @@ func TestLockInOneProcess(t *testing.T) {
 	second.Close()
 	if second.Write(1, value{}) == nil {
 		t.Fatal("wrote with a closed lock")
+	}
+}
+
+// Calls that make the same lock file at once must all open it. Without the rule
+// in openFile, this fails on macOS.
+func TestLockMadeAtOnce(t *testing.T) {
+	d := open(t, filepath.Join(t.TempDir(), "state"))
+	for i := range 100 {
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				<-start
+				switch l, err := d.Lock(fmt.Sprint("name-", i)); {
+				case err == nil:
+					l.Close()
+				case !errors.Is(err, ErrBusy):
+					t.Error(err)
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
 	}
 }
 
