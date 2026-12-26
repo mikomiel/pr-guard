@@ -13,8 +13,8 @@ import (
 )
 
 // Decide returns the first next step of docs/contract.md that applies, or "" if
-// it cannot say. statuses are those of pull.Head. No answer means that the pull
-// request may be merged.
+// it cannot say. statuses are those of pull.Head. No result, also not "", says
+// that the pull request may be merged.
 func Decide(pull forge.Pull, statuses []forge.Status, reviews []forge.Review, repository config.Repository, now time.Time) string {
 	if pull.State != contract.StateOpen {
 		return ""

@@ -427,8 +427,8 @@ func nextForge(t *testing.T, pulls string, reviews, statuses reply) *config.Conf
 }
 
 func TestNextStep(t *testing.T) {
-	const state = `"state":"open","draft":true`
-	open := strings.Replace(pull, `"draft":true`, `"draft":true,"mergeable":true,"updated_at":"2000-01-02T03:04:05Z"`, 1)
+	const state = `"state":"open","draft":false`
+	open := strings.Replace(pull, `"draft":true`, `"draft":false,"mergeable":true,"updated_at":"2000-01-02T03:04:05Z"`, 1)
 	none, entries := reply{200, "[]"}, reply{200, rows}
 	review := func(state string) reply {
 		return reply{200, `[{"id":1,"state":"` + state + `","commit_id":"` + head + `","dismissed":false,"body":"","comments_count":0}]`}
@@ -445,12 +445,12 @@ func TestNextStep(t *testing.T) {
 		"requested":    {open, review("REQUEST_REVIEW"), entries, state + `,"next_step":"wait","findings":[]}}`},
 		"failed":       {open, none, reply{200, strings.Replace(rows, "success", "failure", 1)}, state + `,"next_step":"fix_checks","findings":[]}}`},
 		"waiting name": {open, none, reply{200, strings.Replace(rows, "failure", "pending", 1)}, state + `,"next_step":"wait","findings":[]}}`},
-		"conflict":     {pull, none, reply{}, state + `,"findings":[]}}`},
+		"draft":        {pull, none, reply{}, `"state":"open","draft":true,"findings":[]}}`},
 		"no statuses":  {open, none, reply{500, marker}, state + `,"findings":[]}}`},
 		"part of them": {open, none, reply{200, "[]"}, state + `,"findings":[]}}`},
 		"no reviews":   {open, reply{500, marker}, entries, state + `}}`},
 		// The answer is fixed, so the statuses are not read.
-		"closed": {strings.Replace(open, `"open"`, `"closed"`, 1), none, reply{}, `"state":"closed","draft":true,"findings":[]}}`},
+		"closed": {strings.Replace(open, `"open"`, `"closed"`, 1), none, reply{}, `"state":"closed","draft":false,"findings":[]}}`},
 	} {
 		cfg := nextForge(t, tc.pull, tc.reviews, tc.statuses)
 		if got := ask(t, cfg, "workflow_status", `{"pull_request":7}`); got != revision+tc.want {
