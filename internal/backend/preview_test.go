@@ -388,7 +388,8 @@ func TestPreviewOtherHead(t *testing.T) {
 	}
 	// Git refuses a soft reset during a merge.
 	f.git("-C", dir, "commit", "--quiet", "-m", "by hand")
-	if exec.Command("git", "-C", dir, "merge", "refs/pr-guard/target/main").Run() == nil {
+	if exec.Command("git", "-C", dir, "-c", "user.name=Example", "-c", "user.email=example@example.com",
+		"merge", "refs/pr-guard/target/main").Run() == nil {
 		t.Fatal("no conflict")
 	}
 	noReset("merging:", "HEAD is not the commit")
