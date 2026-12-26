@@ -25,34 +25,31 @@ jobs:
           persist-credentials: false
       - name: Check approval and protected paths
         run: python3 -I scripts/check_policy.py
-      - name: Require a module once Go sources exist
-        run: |
-          if [[ -n $(git ls-files '*.go') ]]; then test -f go.mod; fi
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        if: hashFiles('go.mod') != ''
         with:
           go-version: '1.27.5'
           cache: false
-      - name: Verify the module and test for races
-        if: hashFiles('go.mod') != ''
-        env:
-          GOTOOLCHAIN: local
-          GOFLAGS: -mod=readonly
+      # README.md promises `go install` on every platform.
+      - uses: mikomiel/merge-guard/actions/go-check@35aa15cb9630eb4698ac233ae2d7bfdfe3d69af6 # v0.19.0
+        with:
+          targets: windows/amd64
+      # The tag exists only on this runner. Go reads the program version from it.
+      - run: git tag v0.0.1
+      - name: Build the release archives
+        uses: mikomiel/merge-guard/actions/release-go@35aa15cb9630eb4698ac233ae2d7bfdfe3d69af6 # v0.19.0
+        with:
+          version: 0.0.1
+          packages: ./cmd/pr-guard
+          targets: |
+            linux/amd64
+            linux/arm64
+            darwin/amd64
+            darwin/arm64
+          output: ${{ runner.temp }}/archives
+      - name: Run the program from its archive
         run: |
-          go mod tidy -diff
-          go mod verify
-          test -z "$(gofmt -l .)"
-          go vet ./...
-          go test -race ./...
-          go build ./...
-          # README.md promises `go install` on every platform.
-          GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/pr-guard
-      - name: Build the release archives and run the program
-        if: hashFiles('go.mod') != ''
-        run: |
-          bash scripts/build_release.sh 0.0.0 "$RUNNER_TEMP/archives"
-          tar --extract --gzip --file "$RUNNER_TEMP/archives/pr-guard_0.0.0_linux_amd64.tar.gz" --directory "$RUNNER_TEMP"
-          "$RUNNER_TEMP/pr-guard_0.0.0_linux_amd64/pr-guard" doctor
+          tar --extract --gzip --file "$RUNNER_TEMP/archives/pr-guard_0.0.1_linux_amd64.tar.gz" --directory "$RUNNER_TEMP"
+          "$RUNNER_TEMP/pr-guard_0.0.1_linux_amd64/pr-guard" doctor
 
   shared-scan:
     permissions:
