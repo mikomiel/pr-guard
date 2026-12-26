@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -62,7 +63,12 @@ func runBackend(args []string, in io.Reader, out, stderr io.Writer) int {
 	if err != nil { // The request still gets its answer: refused.
 		fmt.Fprintln(stderr, "pr-guard:", err)
 	}
-	if err := backend.Serve(cfg, in, out); err != nil {
+	// From here on, a signal cancels what runs, also a token command, which has
+	// its own process group.
+	watch := func() (context.Context, context.CancelFunc) {
+		return signal.NotifyContext(context.Background(), stopSignals()...)
+	}
+	if err := backend.Serve(cfg, in, out, watch); err != nil {
 		fmt.Fprintln(stderr, "pr-guard:", err)
 		return 4
 	}
