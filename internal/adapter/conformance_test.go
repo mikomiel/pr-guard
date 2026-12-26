@@ -330,6 +330,7 @@ func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]
 	if supported["claim"] {
 		checkClaim(t, path, created.Workspace)
 	}
+	noDiscard := false // A program can refuse discard until it supports it.
 	for _, tc := range []struct {
 		op, args string
 		want     []string
@@ -341,10 +342,11 @@ func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]
 			created.Handle, base, strings.Repeat("0", 64)), []string{"stale_revision snapshot", "stale_revision expected_tip"}},
 		{"resolve", fmt.Sprintf(`{"handle":%q,"step":"abort"}`, created.Handle), []string{"requirements_not_met "}},
 		{"resolve", fmt.Sprintf(`{"handle":%q,"step":"complete","keep":["pr-guard-does-not-exist"]}`, created.Handle), []string{"requirements_not_met "}},
-		{"retire", fmt.Sprintf(`{"handle":%q,"discard":%q}`, created.Handle, strings.Repeat("0", 64)), []string{"stale_revision discard"}},
+		{"retire", fmt.Sprintf(`{"handle":%q,"discard":%q}`, created.Handle, strings.Repeat("0", 64)), []string{"stale_revision discard", cannotDiscard}},
 	} {
 		if supported[tc.op] {
-			checkRefused(t, path, tc.op, tc.args, tc.want)
+			res := checkRefused(t, path, tc.op, tc.args, tc.want)
+			noDiscard = noDiscard || res.Field == "discard" && res.Reason == contract.InvalidValue
 		}
 	}
 	if supported["refresh"] {
@@ -387,7 +389,21 @@ func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]
 		last = next.Snapshot
 	}
 	f.Close() // An open file can prevent the removal.
-	if retire && !t.Failed() {
+	if retire && !t.Failed() && noDiscard {
+		// The current snapshot must give the same answer. Then only the file of
+		// this test is in the way.
+		args := fmt.Sprintf(`{"handle":%q}`, created.Handle)
+		checkRefused(t, path, "retire", args, []string{"local_changes "})
+		checkRefused(t, path, "retire", fmt.Sprintf(`{"handle":%q,"discard":%q}`, created.Handle, last), []string{cannotDiscard})
+		if t.Failed() {
+			return
+		}
+		t.Log("not checked, because the program cannot discard: retire with discard")
+		if err := os.Remove(f.Name()); err != nil {
+			t.Fatal(err)
+		}
+		checkRetire(t, path, created.Handle, "")
+	} else if retire && !t.Failed() {
 		checkRefused(t, path, "retire", fmt.Sprintf(`{"handle":%q,"discard":%q}`, created.Handle, first.Snapshot), []string{"stale_revision discard"})
 		checkRetire(t, path, created.Handle, last)
 	}
@@ -421,14 +437,20 @@ const otherSession = "0000000000000000000000000000000000000000000000000000000000
 // unpublished has the refusals of a request that needs a published commit.
 var unpublished = []string{"stale_revision head", "not_found handle"}
 
+// cannotDiscard is the answer to retire with any discard of a program that does
+// not support it.
+const cannotDiscard = "invalid_value discard"
+
 // checkRefused makes a request that no program can accept for a new workspace of
 // testSession, so it changes nothing. want has a reason and a field each.
-func checkRefused(t *testing.T, path, op, args string, want []string) {
+func checkRefused(t *testing.T, path, op, args string, want []string) contract.Response {
 	res := askSession(t, path, testSession, op, args)
-	if res.Outcome != contract.Refused || !slices.Contains(want, string(res.Reason)+" "+res.Field) {
-		t.Errorf("%s %s: got %+v, want refused with one of %q", op, args, res, want)
+	// A reason fits only one outcome, and the adapter drops any other.
+	if !slices.Contains(want, string(res.Reason)+" "+res.Field) {
+		t.Errorf("%s %s: got %+v, want a refusal with one of %q", op, args, res, want)
 	}
 	checkNotHolder(t, path, op, args)
+	return res
 }
 
 // checkNotHolder makes a request for a workspace of testSession in another one.
@@ -534,6 +556,69 @@ reply refused '"reason":"backend_unavailable"'`)
 			}
 			if asked := exists(filepath.Join(dir, "retire")); asked != (tc.file != "") {
 				t.Errorf("asked to retire a workspace: %t, but only new workspaces can be removed", asked)
+			}
+		})
+	}
+}
+
+// A program that cannot discard yet passes, but only if it says so for every
+// snapshot.
+func TestConformanceWithoutDiscard(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const tip = "76543210fedcba9876543210fedcba9876543210"
+	for name, tc := range map[string]struct {
+		current, says string // current answers retire with the current snapshot.
+		passes        bool
+	}{
+		"every snapshot":      {`reply invalid_request '"reason":"invalid_value","field":"discard"'`, "the program cannot discard", true},
+		"only a stale one":    {`reply refused '"reason":"local_changes"'`, "want a refusal with one of", false},
+		"stale_revision, too": {`reply refused '"reason":"stale_revision","field":"discard"'`, "want a refusal with one of", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, _ := testProgram(t, `tip=`+tip+`
+reply() { echo '{"version":1,"outcome":"'$1'",'$2'}'; exit; }
+request=$(cat)
+handle=${request#*'"handle":"'} handle=${handle%%'"'*}
+f="$d/$handle/pr-guard-conformance"
+size=0; [ ! -e "$f" ] || size=$(($(wc -c <"$f") + 1))
+snapshot=$(printf %064d $size)
+lane() { [ -e "$d/$1/gone" ] || [ ! -d "$d/$1" ] || echo '{"handle":"'$1'","repository":"sample","base":"'$tip'","created_at":"2026-01-01T00:00:00Z","holder":"self","unresolved":false,"path":"'$d/$1'"},'; }
+case $request in
+*'"retire"'*does-not-exist*)
+	case $request in *'"session"'*) reply refused '"reason":"unknown_workspace"' ;; esac
+	reply refused '"reason":"backend_unavailable"' ;;
+*'"preview"'*pr-guard-does-not-exist*) reply refused '"reason":"unknown_workspace"' ;;
+*'"base":"0000'*) reply refused '"reason":"stale_revision","field":"base"' ;;
+*'"repository":"pr-guard-does-not-exist"'*) reply refused '"reason":"not_found","field":"repository"' ;;
+*'"session"'*'"prepare"'*)
+	handle=w1; [ ! -d "$d/w1" ] || handle=w2
+	mkdir "$d/$handle"
+	reply ok '"data":{"repository":"sample","base":"'$tip'","handle":"'$handle'","path":"'$d/$handle'"}' ;;
+*'"lanes"'*)
+	list=$(lane w1)$(lane w2)
+	reply ok '"data":{"synthetic":false,"repositories":["sample"],"lanes":['"${list%,}"']}' ;;
+*'"preview"'*)
+	changes=; [ $size = 0 ] || changes='{"status":"??","path":"pr-guard-conformance"}'
+	reply ok '"data":{"repository":"sample","base":"'$tip'","handle":"'$handle'","snapshot":"'$snapshot'","changes":['"$changes"'],"requirements":[]}' ;;
+*'"retire"'*)
+	[ ! -e "$d/$handle/gone" ] || reply refused '"reason":"unknown_workspace"'
+	case $request in
+	*`+otherSession+`*) reply refused '"reason":"not_holder"' ;;
+	*'"discard":"'$snapshot'"'*) [ $size = 0 ] || `+tc.current+` ;;
+	esac
+	case $request in *'"discard"'*) reply invalid_request '"reason":"invalid_value","field":"discard"' ;; esac
+	[ $size = 0 ] || reply refused '"reason":"local_changes"'
+	: >"$d/$handle/gone"
+	reply ok '"data":{"repository":"sample","handle":"'$handle'","kept":[]}' ;;
+esac
+reply refused '"reason":"backend_unavailable"'`)
+			out, err := exec.Command(exe, "-test.run=^TestConformance$/^(lanes|unknown_handle|retire_with_an_unknown_handle|workspace)$",
+				"-test.v", "-backend="+p.path, "-repository=sample", "-pull-request=7", "-base="+tip).CombinedOutput()
+			if (err == nil) != tc.passes || !strings.Contains(string(out), tc.says) {
+				t.Errorf("got %v, want passes=%t and %q in the output:\n%s", err, tc.passes, tc.says, out)
 			}
 		})
 	}

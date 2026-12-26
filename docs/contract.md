@@ -260,11 +260,11 @@ For `refused`:
 
 | Reason | Meaning | Field | What the client does next |
 | --- | --- | --- | --- |
-| `backend_unavailable` | No compatible backend is available. | | Try again later or report the problem. |
+| `backend_unavailable` | No compatible backend is available, or it cannot run what the request needs. | | Try again later or report the problem. |
 | `not_found` | The target does not exist, or the caller may not know that it does. | yes | Check the argument. Do not conclude that the target does not exist. |
 | `stale_revision` | A commit ID or snapshot in the request is no longer current, or the forge does not show it yet. | yes | Read the current state and decide again. Do not only replace the value. |
 | `unknown_cursor` | The wait cannot start from this cursor. It can belong to another commit. | yes | Read the current state and start again with `after: 0`. |
-| `requirements_not_met` | The content or the state of the workspace does not meet a rule of the backend. | | Correct what [`problems`](#problems) says, then look at the current state. |
+| `requirements_not_met` | A rule of the backend is not met, for example by the content or the state of a workspace. | | Correct what [`problems`](#problems) says, then look at the current state. |
 | `ambiguous_match` | More than one open pull request matches the workspace. | yes | Ask a maintainer. Do not repeat the request. |
 | `pull_request_closed` | The pull request for this commit is closed or merged. | yes | Do not repeat the request. Read `lanes` and `workflow_status` to see which. |
 | `pull_request_open` | The workspace has an open pull request. | | Wait until the pull request is merged or closed. If nobody needs it, ask a maintainer to close it. |
@@ -508,7 +508,9 @@ workspaces. Each check needs only the support for the operation that it uses:
   time. It never overwrites a file. Without `path`, check the preview of a changed
   workspace yourself.
 - At the end, it retires both, also with `discard` for the added file. The program must
-  refuse the snapshot of an earlier preview. If the program does not support `retire` or
+  refuse the snapshot of an earlier preview. A program that cannot `discard` yet must say
+  so for every snapshot. The test then removes its own file and retires without
+  `discard`. If the program does not support `retire` or
   the test fails, you must remove them yourself.
 
 The test never publishes, never places or releases a hold and never ends a merge. Try
@@ -542,10 +544,29 @@ operation itself:
 A call without a label, such as one from the command line, can still read. `lanes`
 then never reports `self`, and `preview` works but does not renew a lease.
 
+### One reason for one problem
+
+A user gets the same reason for the same problem in every operation. These are rules
+for backends. The adapter cannot check them. A write checks them after the conditions
+above. `problems` says what to do.
+
+| Case | Outcome and reason |
+| --- | --- |
+| `prepare`: the repository has as many workspaces as the backend allows. Parallel requests count too. | `refused`, `requirements_not_met`. A problem with the `field` `repository` names the limit. Retire a workspace or ask the operator. |
+| The target branch was rewritten: its new tip does not contain a tip that the backend has seen. Each operation that needs the current target branch refuses. The backend never forces its old ref forward. | `refused`, `requirements_not_met`. A problem names the branch. The operator must deal with it. |
+| A check command or a scan could not run: a crash, a time limit or an invalid answer. A refusal by a command that did run is `requirements_not_met`. | `preview`: `ok`, and the requirement is `missing`. A write: `refused`, `backend_unavailable`, and a problem names the check. It never passes. |
+| `publish`, `refresh` and `resolve`: the backend requires a secret scan choice for each repository, and the operator has made none. | `refused`, `backend_unavailable`. A problem names the repository. |
+| `retire` with `discard`, and the backend cannot discard yet. | `invalid_request`, `invalid_value` for `discard`, for every snapshot. |
+| A merge, fast-forward, checkout or `abort` would overwrite or remove an ignored or untracked file. | Nothing changes. `refused`, `local_changes`, and a problem names the file. See the one [exception](#files-in-the-way). |
+
+If a write has already changed something when a check cannot run, the outcome is
+`uncertain`, as for any write without a known end.
+
 ### Holder and lease
 
 A workspace belongs to a *principal*, which the backend takes from its own
-configuration. The *holder* is the one connection of that principal that may
+configuration. No request, connection label, forge account or file in a workspace
+names it. The *holder* is the one connection of that principal that may
 write to the workspace now. The backend knows it by the
 [connection label](#backend-compatibility). No request has an argument for a
 principal or a label, and a handle proves nothing.
@@ -673,6 +694,10 @@ A program answers, for example:
 An input never asks for a permission. Only the operator can give one, outside this
 contract. The client sends the values with [`publish`](#publication).
 
+A backend defines its inputs in its own configuration. No request, file in a
+workspace or text on the forge adds or changes one. `publish` accepts the names that
+`preview` of the same workspace lists.
+
 The backend checks ownership and reports the workspace, a snapshot ID,
 changes and requirements. Each change includes Git's two status columns
 (index and working tree), a repository-relative path and, for a rename or
@@ -708,6 +733,16 @@ workspace, pushes the commit and opens a pull request if there is none:
 | `title` | Optional. The subject of the new commit and the title of a pull request that this call opens. An open pull request keeps its title. One line of 1 to 256 characters, without white space at the ends. |
 | `body` | Optional. The reason for the change, up to 60,000 bytes. It is not blank and has no control characters except line feeds and tabs. |
 | `inputs` | Optional. 1 to 32 values for the inputs of the preview, by name. Each has the form of `value` there. |
+
+An open pull request also keeps its description, with the edits made on the forge, also
+when a publication moves its head. The exception is a backend whose operator has set it
+up to write the description for each head, for example with a command. It can then
+replace the description after `publish`, `refresh` or `resolve` has moved the head, and
+in a repeat that finishes such a write. This replaces edits made on the forge. The title
+stays. The backend reads the head again right before it writes, and never writes a text
+for an old head. If this write fails or its end is unknown after a confirmed push, the
+outcome is `uncertain`. Any backend can also, in a repeat, fill in a description that its
+own interrupted call left empty, if its record proves the text.
 
 The backend owns the branch, the destination and the check evidence. It never drops
 an input that it does not know. It answers `invalid_request` with `invalid_value` for
@@ -947,6 +982,12 @@ is not complete, and left out otherwise. Never treat an unknown `state` as `curr
   If the target branch has moved, it first moves the merge to the new tip and keeps
   the resolved files, or it refuses as described below. It never returns the merge with
   the old tip, because `complete` would refuse that one again.
+- **Moved resolution:** a backend keeps the resolution of a file only if all three
+  inputs of its merge are unchanged: the common ancestor, the workspace side and the
+  target side. If one has changed, the file is in conflict again and in `paths`, also
+  if Git could now merge it alone. The client edits it, deletes it or names it in
+  [`keep`](#conflicts-without-markers). The backend does not drop the earlier resolution:
+  it saves a copy for the operator and never pushes it.
 - **`complete`** commits the merge. The client only edits files, or deletes them. It
   does not need to stage or commit anything.
 - **`abort`** gives up the edits in the files of the merge.
@@ -976,7 +1017,8 @@ A refused request changes nothing. In three cases, a repeat alone does not help:
 - **`local_changes` from `refresh`:** if the remote branch has not moved, publish the
   changes first. Otherwise `publish` is refused too. Then save the changes as a patch
   outside the workspace, restore the files, refresh, apply the patch, preview and
-  publish.
+  publish. An ignored or untracked file that is [in the way](#files-in-the-way) needs
+  another step.
 - **Commits that have no remote branch, or a publication whose pull request is not
   confirmed:** finish the publication with [empty `paths`](#an-unfinished-publication),
   then refresh. A backend that refuses the refresh must accept this, although the target
@@ -985,6 +1027,15 @@ A refused request changes nothing. In three cases, a repeat alone does not help:
 - **Both sides have commits:** prepare a new workspace, copy the changes into it, and
   [retire](#retire) the old one. If the old one has an open pull request, first ask a
   maintainer to close it.
+
+#### Files in the way
+
+An ignored file can be the only copy of local data, and Git can overwrite it without a
+message. A backend checks for it before Git touches the workspace. The same holds for an
+untracked file, and for a file where the merge needs a directory, or the opposite. There
+is one exception to `local_changes`: if `refresh` answers `conflicted` for local changes
+in this workspace, it does so for an untracked file too, with the file in `paths`. Move
+or delete the file, then repeat. A held merge stays held after a refusal.
 
 #### Conflicts without markers
 
@@ -1036,6 +1087,31 @@ seen what it gives up. A program answers, for example:
 {"version":1,"outcome":"ok","data":{"repository":"sample","handle":"work-1","kept":[{"kind":"branch","name":"task/fix-parser"},{"kind":"archive","name":"work-1-20260101"}]}}
 ```
 
+A squash gives the target branch a new commit, so the commits of the work never become
+its ancestors. In this section, work up to a commit is *in the target branch* (it has
+landed) if after a fresh fetch one of these is true:
+
+- The commit is an ancestor of the target tip. A later revert does not matter: the
+  commit stays in the history.
+- The work changed at least one path, and the target tip has the same result as the
+  commit for every changed path: content, mode, link target or deletion. A changed path
+  differs between the commit and its merge base with the target tip. This covers a
+  squash. A change that was reverted, landed only in part or followed by another edit of
+  the same path is not proven.
+
+The state of a pull request, a tag, another ref or similar content proves nothing. A
+failed fetch, a missing object or an unclear history means that the work has not landed.
+
+The proof matters in two separate places:
+
+- **Removing a workspace:** a commit of the workspace is safe to remove if it has landed
+  or exists somewhere else, for example on the remote branch. Otherwise it exists only in
+  the workspace.
+- **Deleting the remote branch:** the proof must hold for the exact tip that the server
+  has, which can be newer than the workspace. That the pull request is merged, or that
+  the workspace can be removed, is not enough. A squashed branch can then be deleted,
+  although its single commits are not in the target branch.
+
 `kept` names the work of this workspace that still exists and is not in the target
 branch, for example its remote branch. It is always present, also when empty. Each
 entry appears once:
@@ -1073,9 +1149,11 @@ these in this order:
 - `retire` never closes a pull request, also not by deleting a branch that one uses.
 - `retire` never deletes a remote branch that has commits which are not in the target
   branch, also with `discard`. It may delete one whose commits are all in the target
-  branch, and `kept` does not name that one. The backend deletes it last and only at the
-  tip that it has checked. An earlier deletion would change the snapshot, and a repeat
-  with `discard` would be refused.
+  branch, as defined above, and `kept` does not name that one. The backend deletes it last
+  and only at the tip that it has checked. An earlier deletion would change the snapshot,
+  and a repeat with `discard` would be refused.
+- A backend that cannot discard yet says so [as above](#one-reason-for-one-problem). It
+  checks this before the conditions of this table.
 - With `discard`, it is also accepted while a [publication](#an-unfinished-publication)
   is unresolved, if the backend can read the remote. A held merge must be
   [completed or aborted](#refresh-and-resolve) first.
