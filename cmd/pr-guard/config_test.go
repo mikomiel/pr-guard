@@ -125,12 +125,12 @@ func TestBuiltInMCP(t *testing.T) {
 // "doctor" say why.
 func TestUnusableConfig(t *testing.T) {
 	path := configFile(t)
-	const content = "version = 1\nstate_dir = \"synthetic-marker\"\n[[repositories]]\nalias = \"sample\"\n"
+	const content = "version = 1\ntoken = \"synthetic-marker\"\n[[repositories]]\nalias = \"sample\"\n"
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	const refused = `{"version":1,"outcome":"refused","reason":"backend_unavailable"}` + "\n"
-	const problem = "pr-guard: unknown key state_dir\n"
+	const problem = "pr-guard: unknown key token\n"
 	for _, tc := range []struct {
 		args      []string
 		code      int
