@@ -55,7 +55,10 @@ type Repository struct {
 	// Set only with [forge]. Checks are names in Config.Checks, in their order.
 	Checks []string
 	// SecretScan is a name in Checks, SecretScanOff or "": no choice.
-	SecretScan    string
+	SecretScan string
+	// Text is the name in Config.Checks of the command that writes the texts of
+	// a publication, or "": the texts of the caller.
+	Text          string
 	TargetBranch  string // Without "refs/heads/".
 	MaxWorkspaces int
 	// WaitingChecks are names whose pending means that somebody else is at work.
@@ -167,7 +170,7 @@ func parse(raw []byte) (*Config, error) {
 			return nil, errors.New("key repositories must be a list of [[repositories]] tables")
 		}
 		where := fmt.Sprintf(" in entry %d of repositories", i+1)
-		if err := knownKeys(entry, where, "alias", "repository", "required_checks", "checks", "secret_scan", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds"); err != nil {
+		if err := knownKeys(entry, where, "alias", "repository", "required_checks", "checks", "secret_scan", "text", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds"); err != nil {
 			return nil, err
 		}
 		alias, ok := entry["alias"].(string)
@@ -182,7 +185,7 @@ func parse(raw []byte) (*Config, error) {
 		seen[alias] = true
 		next := Repository{Alias: alias}
 		if cfg.Forge == nil {
-			for _, key := range []string{"repository", "required_checks", "checks", "secret_scan", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds"} {
+			for _, key := range []string{"repository", "required_checks", "checks", "secret_scan", "text", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds"} {
 				if _, found := entry[key]; found {
 					return nil, errors.New("key " + key + where + " needs a [forge] table")
 				}

@@ -823,6 +823,7 @@ alias = "sample"
 | `checks` | A list of [`[[checks]]`](#checks) tables, one for each command. It can be absent. |
 | `repositories.checks` | Only with `[forge]`. Names from `[[checks]]`, each once, in the order in which they run. It can be absent. |
 | `repositories.secret_scan` | Only with `[forge]`. The [choice about the secret scan](#checks): one of the names in this entry's `checks`, or `"off"`. It can be absent. |
+| `repositories.text` | Only with `[forge]`. The name of the [text command](#text-command) in `[[checks]]`. It can be absent. |
 | `repositories.target_branch` | Only with `[forge]`. The branch that changes are for, as a Git branch name without `refs/heads/`. The default is `main`. |
 | `repositories.max_workspaces` | Only with `[forge]`. How many workspaces the repository may have, from 1 to 1000. The default is 20. |
 
@@ -1036,6 +1037,100 @@ case $? in
 1) echo '{"version":1,"result":"passed"}' ;;
 *) exit 1 ;; # grep failed, so nothing is known.
 esac
+```
+
+### Text command
+
+A text command is your own command that writes the commit message, the title and the
+description, for example in a fixed form with the head commit. **No operation runs it
+yet.** pr-guard only reads the key and checks it.
+
+A repository can name one, with `text`. Define it in [`[[checks]]`](#checks) and do not
+put its name in `checks` of the same entry:
+
+```toml
+version = 1
+
+[forge]
+kind = "forgejo"
+url = "https://forge.example"
+token = { file = "/etc/pr-guard/token" }
+
+[[checks]]
+name = "secrets"
+command = ["/usr/local/bin/scan"]
+timeout_seconds = 20
+
+[[checks]]
+name = "writer"
+command = ["/usr/local/bin/write-texts"]
+timeout_seconds = 30
+
+[[repositories]]
+alias = "sample"
+repository = "owner/name"
+checks = ["secrets"]
+secret_scan = "secrets"
+text = "writer"
+```
+
+Without `text`, the title, body and inputs of the request are used as they are.
+
+In the [sum of 180 seconds](#checks), the limit of the text command counts twice: it will
+run before the commit and again for the new head. With a text command, the limit of
+`secret_scan` counts four times, because the scan will also judge the second answer. So
+the defaults of 30 seconds for both add up to 180, and leave no time for another check.
+The example has 140.
+
+The command starts like a [check](#checks), with the same environment and rules, in an
+empty directory. It is not a sandbox either. stdin is one JSON object, here wrapped:
+
+```json
+{"version":1,"check":"writer","stage":"text","repository":"/path/clone.git",
+ "base":"<id>","head":"<id>","title":"...","body":"...","inputs":{"risk":"..."}}
+```
+
+`head` is absent before the commit is made. In that run, `title`, `body` and `inputs` are
+those of the request: `body` can be empty and `inputs` absent. In the run with `head`
+they will be those of the publication that made the commit, also after a `refresh` or
+`resolve`. If pr-guard does not have them, it will not run the command, and the
+description stays as it is. The answer is one JSON object on stdout, with
+exit status 0, as for a check. It has one of these forms:
+
+```json
+{"version":1,"result":"passed","message":"...","title":"...","body":"..."}
+{"version":1,"result":"refused","text":"why"}
+```
+
+`title` and `body` have the [limits of a publication](contract.md#publication). `message`
+has those of `body`. No text can be empty. In the run with `head` only `body` is used:
+`message` and `title` can be absent. The run without `head` must refuse all that the run
+with `head` would refuse, because after the push nothing is undone. pr-guard never cuts a
+text: an answer with a text over a limit, a control character or an unknown field is not
+valid, and neither is more than 1 MiB of output.
+
+Do not let the command write a review result or an approval line. That is the job of a
+reviewer, and pr-guard writes none for one. The texts of the request come from the agent,
+so do not copy them to a place where they read as such a line.
+
+This example keeps the title of the request and adds the head to the description. Before
+the commit it counts that line with `base`, which is as long as the head:
+
+```python
+#!/usr/bin/python3
+import json
+import sys
+
+request = json.load(sys.stdin)
+title, head = request["title"], request.get("head")
+body = request["body"] or title
+full = body + "\n\nHead: " + (head or request["base"])
+message = title + "\n\n" + body
+if max(len(full.encode()), len(message.encode())) > 60000:
+    answer = {"result": "refused", "text": "the body is too long"}
+else:
+    answer = {"result": "passed", "message": message, "title": title, "body": full if head else body}
+json.dump({"version": 1, **answer}, sys.stdout)
 ```
 
 ### Check the file
