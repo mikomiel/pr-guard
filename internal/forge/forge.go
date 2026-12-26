@@ -48,6 +48,10 @@ type NewPull struct{ Head, Base, Title, Body string }
 // repo is a repository name in the form of the kind of the forge.
 type Reader interface {
 	Pull(ctx context.Context, repo string, number int64) (Pull, error)
+	// Pulls returns every pull request, in every state, that merges the branch
+	// head of the repository into its branch base. The head of one that is not
+	// open is the commit that it had when it ended.
+	Pulls(ctx context.Context, repo, head, base string) ([]Pull, error)
 	// Statuses returns the entries that count for the commit, in any order. A
 	// driver can leave out an entry that a later one replaces, and can give one
 	// entry for a name that has several, if its forge does not say which is
@@ -75,6 +79,9 @@ type Pull struct {
 	// A driver gives Conflict and Changed only if they belong to Head, as far as
 	// its forge can tell: right after a push they can be of the earlier head.
 	Changed time.Time
+	// Title and Body are set by Pulls. Pull of a driver can leave them empty.
+	Title string
+	Body  string // the description
 }
 
 // Whether the pull request has a conflict with its base branch.
