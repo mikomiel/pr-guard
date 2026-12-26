@@ -67,9 +67,10 @@ see its stderr:
 
 `--config FILE` selects the built-in backend. **It is experimental.** It reads the
 Forgejo server or [github.com](#github), as its
-[configuration file](#configuration-file) says, with `GET` requests only. It needs
-Forgejo 17 or later. GitHub Enterprise Server is not supported, and nothing writes to
-GitHub yet. The plan is in
+[configuration file](#configuration-file) says, and it creates, lists
+and claims [workspaces](#workspaces) for Forgejo repositories. It needs Forgejo 17 or later.
+GitHub Enterprise Server is not supported. It cannot publish yet: it changes nothing on
+the forge. The plan is in
 [#106](https://github.com/mikomiel/pr-guard/issues/106).
 
 ```sh
@@ -82,13 +83,14 @@ printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
 
 | Operation | Answer of the built-in backend |
 | --- | --- |
-| `lanes` | The configured aliases, or only the one that the request names, and no workspaces. It contacts no forge. |
+| `lanes` | The configured aliases, or only the one that the request names, and the [workspaces](#workspaces). It contacts no forge. |
 | `workflow_status` | `state` (`open`, `closed` or `merged`), `draft` and [`findings`](#review-findings). No `next_step`. |
 | `publish_requirements` | The [`required_checks`](#configuration-file) of the repository. The list can be empty. |
 | `status` | The result of the [required checks](#required-checks). |
 | `ci_status` | The current result of each check of the head, and `pending` for a required name without one. On Forgejo, also [`run`, `attempt` and `excerpt`](#runs-and-log-excerpts). |
 
-Every other operation is `refused` with `backend_unavailable` and has no effect.
+Every other operation, except [`prepare` and `claim`](#workspaces), is `refused` with
+`backend_unavailable` and has no effect.
 
 ```sh
 printf '%s\n' '{"pull_request":7}' | ./pr-guard read --config /etc/pr-guard/config.toml workflow_status
@@ -103,14 +105,15 @@ right after. A `ci_status` reply over 1 MiB, which takes thousands of checks, en
 `uncertain`. A pull request that the forge closed after its content landed in another
 way is `closed`, not `merged`.
 
-All operations but `lanes` need [`[forge]`](#forge), and each request reads the token:
+The reads of a pull request and `prepare` need [`[forge]`](#forge), and each such
+request reads the token:
 
 | Refusal | When |
 | --- | --- |
 | `not_found`, field `repository` | No entry has the alias. |
-| `invalid_request` with `missing_field`, field `repository` | The request names no repository, and the file does not have exactly one. |
+| `invalid_request` with `missing_field`, field `repository` | The request names no repository, and the file does not have exactly one. `prepare` always needs the name. |
 | `not_found`, field `pull_request` | The forge finds no pull request with this number, or the number is an issue. A forge also answers so for a repository that the token cannot see. |
-| `backend_unavailable` | No `[forge]`, no token, a rejected token or a missing permission, a rate limit, a renamed repository on GitHub, a forge that cannot be reached, an answer that is not valid, or more than 4 minutes for the request. No request is sent again after a rate limit. |
+| `backend_unavailable` | No `[forge]`, no token, a rejected token or a missing permission, a rate limit, a renamed repository on GitHub, a forge that cannot be reached, an answer that is not valid, or more than 4 minutes for a read. No request is sent again after a rate limit. |
 
 This option is supported on Linux and macOS. `FILE` must be the absolute path of a
 regular file, otherwise the command fails before it reads any input. Each backend
@@ -128,9 +131,88 @@ to run `backend` yourself. It is listed here because you can see it among the
 processes, and you can try it with one request on stdin.
 
 With `--config`, `mcp` offers only the [workspace tools](contract.md#workspace-operations)
-that the built-in backend implements. It implements none yet, so only the read tools
-are listed. `wait_event` is one of them and is always refused. `doctor` reports `backend` as `program`. Its `ok` shows that the backend
+that the built-in backend implements: `prepare` and `claim`. `wait_event` is listed with the
+reads and is always refused. `doctor` reports `backend` as `program`. Its `ok` shows that the backend
 process answers, not that a forge works.
+
+### Workspaces
+
+This part is **experimental**. `prepare` makes a Git worktree below `workspace_dir`,
+detached at the tip of `target_branch`, from a private clone below `state_dir`. The
+agent can edit its files. `lanes` lists the workspaces of the `principal`, and `claim`
+makes a connection the holder of one. No operation previews, publishes or removes a
+workspace yet.
+
+- `prepare` needs [`[forge]`](#forge) with `kind = "forgejo"`, `state_dir`,
+  `workspace_dir` and `principal`. With GitHub, `prepare` and `claim` are always refused.
+  It fetches with the read token. With `mcp`, `git` must be in `/usr/local/bin`,
+  `/usr/bin` or `/bin`.
+- `claim` and `lanes` need `state_dir` and `principal`. Without `state_dir`, `lanes`
+  lists no workspace. With `state_dir` and no `principal`, `lanes` and therefore
+  [`doctor`](#doctor) are refused.
+- The [holder and lease](contract.md#holder-and-lease) rules apply, with a lease of 30
+  minutes. When an MCP connection ends, its leases end too.
+- `lanes` leaves `path` out if the directory is no longer the worktree that was made.
+  It lists a workspace also after its repository has left the configuration file.
+- One record that cannot be read, such as a damaged one, makes `lanes` fail as a whole:
+  it is refused and lists nothing, also no other workspace. The `pr-guard: backend:` line
+  names the record.
+
+After a `prepare` with an uncertain result, look at `lanes`. An unfinished preparation
+is listed with `unresolved` `true` and no `path`. No request continues it, so
+[remove it by hand](#remove-a-workspace-by-hand). A `prepare` that still runs is listed
+with `unresolved` `false` and no `path`.
+
+Each workspace counts against `max_workspaces`, also an `unresolved` one, which a
+failed `prepare` can leave. At the limit, remove a workspace or raise the value.
+
+With `kind = "forgejo"`, when `prepare` or `claim` answers `backend_unavailable` or an
+uncertain result, the backend writes a line that starts with `pr-guard: backend:` to its
+stderr, without paths, addresses or tokens. `mcp` and `read` discard it. `doctor` shows
+it for `lanes`, but does not send `prepare`. To see the line for `prepare`, send the
+request to [`backend`](#built-in-backend) yourself, with a `session` of your choice:
+
+```sh
+printf '%s\n' '{"version":1,"session":"by-hand","operation":"prepare","arguments":{"repository":"sample"}}' |
+  pr-guard backend --config /etc/pr-guard/config.toml
+```
+
+If this succeeds, it makes a workspace.
+
+#### Keep the Git configuration
+
+All workspaces of a repository share the configuration of its private clone. After a
+command that writes it, such as `git config` or `git remote add`, `prepare` refuses
+the repository with `backend_unavailable`. In a workspace, use `git -c` or environment
+variables instead. To repair it, remove what was added, here the key `user.name` in the
+clone of `sample`:
+
+```sh
+git config --file /var/lib/pr-guard/clones/sample.git/config --unset user.name
+```
+
+#### Remove a workspace by hand
+
+This deletes all that is in the workspace, without a way back: changed, new and ignored
+files, and the commits made there. Copy out the files that you need first, and make
+sure that nothing uses the workspace. The commands run no Git, because Git there can
+run a program that the agent put in the configuration.
+
+Each workspace has a record `workspaces/<handle>.json` below `state_dir`, with its
+`repository`. `lanes` shows the handles of your `principal`. List all records, also
+those of another principal or those that cannot be read:
+
+```sh
+ls /var/lib/pr-guard/workspaces/*.json
+```
+
+In the next commands, `state_dir` is `/var/lib/pr-guard`, `workspace_dir` is
+`/var/lib/pr-guard-work`, the alias is `sample` and the handle is `work-example`:
+
+```sh
+rm -rf /var/lib/pr-guard-work/work-example /var/lib/pr-guard/clones/sample.git/worktrees/work-example
+rm -f /var/lib/pr-guard/workspaces/work-example.json /var/lib/pr-guard/workspaces/work-example.lock
+```
 
 ### Review findings
 
@@ -149,9 +231,15 @@ and user names in home directory paths. It cannot recognize every secret. A shor
 replaces a review text of more than 64 KiB, and one with terminal codes other than
 colors.
 
-`findings` is absent if pr-guard cannot read all reviews. This is also so while another
-user has a review that is not submitted: Forgejo counts it but does not send it. On
-GitHub, `findings` is always absent: pr-guard does not read its reviews yet.
+On GitHub, pr-guard also reads the comments on lines, to say which review has some.
+GitHub can name the current head for an approval of an earlier one, if only the base
+branch was merged since. It does not say what a dismissed review was. A later approval
+does not dismiss an earlier review that requests changes: it stays blocking until GitHub
+dismisses it or the head changes.
+
+`findings` is absent if pr-guard cannot read all reviews. On Forgejo, this is also so
+while another user has a review that is not submitted: Forgejo counts it but does not
+send it.
 
 ### Required checks
 
@@ -230,6 +318,7 @@ The file is [TOML](https://toml.io/):
 ```toml
 version = 1
 state_dir = "/var/lib/pr-guard"
+principal = "agent"
 
 [[repositories]]
 alias = "sample"
@@ -238,8 +327,10 @@ alias = "sample"
 | Key | Meaning |
 | --- | --- |
 | `version` | Required. The number 1. |
-| `state_dir` | The [state directory](#state-directory), as an absolute path without `.` or `..` parts and without a trailing `/`. It can be absent. |
+| `state_dir` | The [state directory](#state-directory), as an absolute path without `.` or `..` parts and without a trailing `/`. It can be absent. With it, `lanes`, `claim` and `doctor` need `principal`. |
 | `forge` | The table [`[forge]`](#forge). It can be absent. |
+| `workspace_dir` | Where the [workspaces](#workspaces) are, in the form of `state_dir` and not equal to, inside or around it. pr-guard compares the text of the two paths and does not follow links. Its parent directory must exist. If it exists itself, the rules of the [state directory](#state-directory) hold: no link, and only your account or root may write it. It can be absent. |
+| `principal` | Who owns the workspaces, in the form of an [alias](contract.md#repositories). See [Holder and lease](contract.md#holder-and-lease). It can be absent. |
 | `repositories` | A list of tables, one for each repository. It can be absent. |
 | `repositories.alias` | Required. An [alias](contract.md#repositories) that no other entry has. |
 | `repositories.repository` | Required with `[forge]`, otherwise an error. `owner/name` on the forge: each part has letters, digits, `.`, `_` or `-` and is not `.` or `..`. A GitHub owner has no `.` and starts with a letter or digit. No two entries can have the same one, also in another case. |
@@ -247,6 +338,8 @@ alias = "sample"
 | `checks` | A list of [`[[checks]]`](#checks) tables, one for each command. It can be absent. |
 | `repositories.checks` | Only with `[forge]`. Names from `[[checks]]`, each once, in the order in which they run. It can be absent. |
 | `repositories.secret_scan` | Only with `[forge]`. The [choice about the secret scan](#checks): one of the names in this entry's `checks`, or `"off"`. It can be absent. |
+| `repositories.target_branch` | Only with `[forge]`. The branch that changes are for, as a Git branch name without `refs/heads/`. The default is `main`. |
+| `repositories.max_workspaces` | Only with `[forge]`. How many workspaces the repository may have, from 1 to 1000. The default is 20. |
 
 Any other key, a wrong type and a key or table that is defined twice are errors. Keys
 are case-sensitive. pr-guard uses all of the file or nothing of it.
@@ -472,18 +565,23 @@ shows the same problem with the file, but does not read the token.
 
 ### State directory
 
-The built-in backend is planned to keep its records and locks in `state_dir`, on
-Linux and macOS only. No operation uses it yet, so pr-guard does not create it now.
+The built-in backend keeps its records, locks and private clones in `state_dir`, on
+Linux and macOS only. It creates the directory when a
+[workspace operation](#workspaces), `lanes` or the end of an MCP connection needs it.
 
 - Use a directory on a local disk. Locks and safe replacement of files are not reliable
   on a network file system, and pr-guard will not detect one.
-- Its parent directory must exist. pr-guard will create the directory and everything
-  in it readable only by your account. It will not change the mode of an existing one.
-- pr-guard will refuse a state directory or record that is a link, or that another account
-  than yours or root can write. It will not check the parent directories or access
+- Run `doctor` and `read` with the account of the MCP server. A state directory that
+  another account creates, also root, is one that the server cannot use.
+- Its parent directory must exist. pr-guard creates the directory and everything
+  in it readable only by your account. It does not change the mode of an existing one.
+- pr-guard refuses a state directory or record that is a link, or that another account
+  than yours or root can write. It does not check the parent directories or access
   control lists. Make sure that only you can read and change the files.
-- Do not remove or edit files in it. pr-guard cannot tell a lost or unmounted directory
-  from a new one: it creates an empty one and finds no records.
+- Do not remove or edit files in it, except to
+  [remove a workspace](#remove-a-workspace-by-hand) or to
+  [repair a configuration](#keep-the-git-configuration). pr-guard cannot tell a lost or
+  unmounted directory from a new one: it creates an empty one and finds no records.
 
 ## Doctor
 
@@ -511,7 +609,7 @@ code is not 0. A refused backend read also has a
 [`reason`](contract.md#reasons). `backend` is `none` without a backend and
 `unknown` if the read does not identify it.
 
-With `--backend`, `doctor` reads `lanes` instead, which covers all visible
+With `--backend` or `--config`, `doctor` reads `lanes` instead, which covers all visible
 repositories. `backend` is `program` and there is no `note`. `doctor` copies up to
 64 KiB of the program's stderr to its own. The other commands discard it, because
 it can contain private data. `doctor` does not check the other reads. If one of

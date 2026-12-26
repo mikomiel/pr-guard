@@ -1,0 +1,304 @@
+package workspace
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/store"
+)
+
+// Why a request for a workspace was refused. store.ErrBusy says that a write
+// runs. Only after ErrUncertain can the request have had an effect.
+var (
+	ErrUnknown   = errors.New("no workspace has this handle")
+	ErrHeld      = errors.New("another connection holds the workspace")
+	ErrUncertain = errors.New("the lease of the workspace is unconfirmed")
+
+	errDamaged = errors.New("a record of a workspace is damaged")
+)
+
+// load returns a record only if it has what each user of it needs.
+func load(records *store.Dir, handle string) (record, error) {
+	var entry record
+	if err := records.Read(handle, recordVersion, &entry); err != nil {
+		return record{}, err
+	}
+	if !contract.IsAlias(entry.Principal) || !contract.IsAlias(entry.Repository) || !contract.IsCommit(entry.Base) || entry.Created.IsZero() {
+		return record{}, errDamaged
+	}
+	return entry, nil
+}
+
+// owned is load for one principal. It does not tell a foreign workspace from none.
+func owned(records *store.Dir, principal, handle string) (record, error) {
+	if !contract.IsAlias(handle) {
+		return record{}, ErrUnknown
+	}
+	entry, err := load(records, handle)
+	switch {
+	case errors.Is(err, fs.ErrNotExist) || err == nil && entry.Principal != principal:
+		return record{}, ErrUnknown
+	case err != nil:
+		return record{}, unavailable(err)
+	}
+	return entry, nil
+}
+
+// unavailableRecord names the record, so that the operator can find it.
+func unavailableRecord(handle string, cause error) error {
+	return unavailable(fmt.Errorf("record %s: %w", handle, cause))
+}
+
+// cut shortens a lease that a clock change made longer than a lease can be.
+func (r *record) cut(now time.Time) bool {
+	limit := now.Add(leaseTime)
+	if !r.LeaseEnd.After(limit) {
+		return false
+	}
+	r.LeaseEnd = limit.UTC()
+	return true
+}
+
+// A claim or a listing holds the lock of a record for a moment, a write for
+// longer. So a lock is busy only if it stays held this long.
+const (
+	lockWait  = 100 * time.Millisecond
+	lockRetry = 5 * time.Millisecond
+)
+
+func lockShortly(records *store.Dir, handle string) (*store.Lock, error) {
+	end := time.Now().Add(lockWait)
+	for {
+		lock, err := records.Lock(handle)
+		if !errors.Is(err, store.ErrBusy) || time.Now().After(end) {
+			return lock, err
+		}
+		time.Sleep(lockRetry)
+	}
+}
+
+// turn is one request on one workspace, under the lock of its record.
+type turn struct {
+	lock  *store.Lock
+	entry record
+}
+
+// begin starts a request that can change a workspace. The caller closes the
+// lock, and calls accept first if the request passed all its checks. A write
+// must check before that its label is the holder, and entry.Unresolved.
+func begin(records *store.Dir, principal, label, handle string) (*turn, error) {
+	if label == "" || !contract.IsAlias(principal) {
+		return nil, ErrUnavailable
+	}
+	// Before the lock, which would make a file for any handle of a client.
+	if _, err := owned(records, principal, handle); err != nil {
+		return nil, err
+	}
+	lock, err := lockShortly(records, handle)
+	switch {
+	case errors.Is(err, store.ErrBusy):
+		return nil, store.ErrBusy
+	case err != nil:
+		return nil, unavailable(err)
+	}
+	now := time.Now()
+	entry, err := owned(records, principal, handle)
+	if err == nil && entry.cut(now) {
+		if failed := lock.Write(recordVersion, entry); failed != nil {
+			err = unavailable(failed)
+		}
+	}
+	if err == nil && entry.Holder != label && entry.Holder != "" && entry.LeaseEnd.After(now) {
+		err = ErrHeld
+	}
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return &turn{lock, entry}, nil
+}
+
+// accept renews the lease of the holder and writes the record.
+func (t *turn) accept() error {
+	t.entry.LeaseEnd = time.Now().Add(leaseTime).UTC()
+	if t.lock.Write(recordVersion, t.entry) != nil {
+		return ErrUncertain
+	}
+	return nil
+}
+
+// Claim makes the connection label the holder of a workspace. It changes only
+// the record.
+func Claim(stateDir, principal, label, handle string) (contract.Claimed, error) {
+	var none contract.Claimed
+	records, err := store.Open(stateDir, recordKind)
+	if err != nil {
+		return none, unavailable(err)
+	}
+	defer records.Close()
+	t, err := begin(records, principal, label, handle)
+	if err != nil {
+		return none, err
+	}
+	defer t.lock.Close()
+	t.entry.TakenOver = t.entry.TakenOver || t.entry.Holder != label
+	t.entry.Holder = label
+	if err := t.accept(); err != nil {
+		return none, err
+	}
+	return contract.Claimed{
+		Workspace:    contract.Workspace{Repository: t.entry.Repository, Base: t.entry.Base, Handle: handle},
+		LeaseSeconds: int64(leaseTime / time.Second), Unresolved: t.entry.Unresolved, TakenOver: t.entry.TakenOver,
+	}, nil
+}
+
+// Lanes returns every workspace of the principal, or an error and none. label
+// is empty for a caller without a connection.
+func Lanes(stateDir, workspaceDir, principal, label string) ([]contract.Lane, error) {
+	records, err := store.Open(stateDir, recordKind)
+	if err != nil {
+		return nil, unavailable(err)
+	}
+	defer records.Close()
+	names, err := records.Names()
+	if err != nil {
+		return nil, unavailable(err)
+	}
+	var lanes []contract.Lane
+	for _, handle := range names {
+		entry, err := load(records, handle)
+		// Never lock or write the record of another principal.
+		if err == nil && entry.Principal == principal {
+			entry, err = current(records, handle, entry)
+		}
+		switch {
+		case errors.Is(err, fs.ErrNotExist): // Removed since Names.
+			continue
+		case err != nil: // It can be one of this principal.
+			return nil, unavailableRecord(handle, err)
+		case entry.Principal != principal:
+			continue
+		}
+		holder := contract.HolderNone
+		switch {
+		case label != "" && entry.Holder == label: // Also after the lease, until another claim.
+			holder = contract.HolderSelf
+		case entry.Holder != "" && entry.LeaseEnd.After(time.Now()):
+			holder = contract.HolderOther
+		}
+		lanes = append(lanes, contract.Lane{Handle: handle, Repository: entry.Repository, Base: entry.Base,
+			CreatedAt: entry.Created.UTC().Format(time.RFC3339), Holder: holder, Unresolved: entry.Unresolved,
+			Path: location(workspaceDir, handle, entry)})
+	}
+	return lanes, nil
+}
+
+// current brings a loaded record up to date for a listing. It saves a lease that
+// had to be cut, and a write that still runs is not reported as unresolved.
+func current(records *store.Dir, handle string, entry record) (record, error) {
+	if !entry.Unresolved && !entry.cut(time.Now()) {
+		return entry, nil
+	}
+	lock, err := lockShortly(records, handle)
+	if errors.Is(err, store.ErrBusy) {
+		entry.Unresolved = false
+		return entry, nil
+	}
+	if err != nil {
+		return record{}, err
+	}
+	defer lock.Close()
+	if entry, err = load(records, handle); err == nil && entry.cut(time.Now()) {
+		err = lock.Write(recordVersion, entry)
+	}
+	return entry, err
+}
+
+// location returns the directory of a workspace only if it is still the
+// worktree that was made.
+func location(workspaceDir, handle string, entry record) string {
+	if workspaceDir == "" || entry.Unresolved || entry.Link == "" || entry.Inode == 0 {
+		return ""
+	}
+	path := filepath.Join(workspaceDir, handle)
+	if info, err := os.Lstat(path); err != nil || !info.IsDir() || inode(info) != entry.Inode {
+		return ""
+	}
+	file := filepath.Join(path, ".git")
+	// The size bounds the read: the agent can write any file here.
+	if info, err := os.Lstat(file); err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(entry.Link)) {
+		return ""
+	}
+	if content, err := os.ReadFile(file); err != nil || string(content) != entry.Link {
+		return ""
+	}
+	return path
+}
+
+// Release removes the label as the holder of every workspace of the principal,
+// except where a write runs. For all records it waits lockWait at most.
+func Release(stateDir, principal, label string) error {
+	if label == "" || !contract.IsAlias(principal) {
+		return ErrUnavailable
+	}
+	records, err := store.Open(stateDir, recordKind)
+	if err != nil {
+		return unavailable(err)
+	}
+	defer records.Close()
+	names, err := records.Names()
+	if err != nil {
+		return unavailable(err)
+	}
+	// One that fails does not keep the others held.
+	var failed error
+	var end time.Time
+	for {
+		var busy []string
+		for _, handle := range names {
+			switch err := release(records, principal, label, handle); {
+			case errors.Is(err, store.ErrBusy):
+				busy = append(busy, handle)
+			case err != nil:
+				failed = unavailableRecord(handle, err)
+			}
+		}
+		if end.IsZero() {
+			end = time.Now().Add(lockWait)
+		}
+		if len(busy) == 0 || time.Now().After(end) {
+			return failed
+		}
+		names = busy
+		time.Sleep(lockRetry)
+	}
+}
+
+func release(records *store.Dir, principal, label, handle string) error {
+	mine := func() (record, bool, error) {
+		entry, err := load(records, handle)
+		if errors.Is(err, fs.ErrNotExist) {
+			return entry, false, nil
+		}
+		return entry, err == nil && entry.Principal == principal && entry.Holder == label, err
+	}
+	if _, ok, err := mine(); !ok {
+		return err
+	}
+	lock, err := records.Lock(handle)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	entry, ok, err := mine()
+	if !ok {
+		return err
+	}
+	entry.Holder = ""
+	return lock.Write(recordVersion, entry)
+}

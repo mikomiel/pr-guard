@@ -1,0 +1,631 @@
+//go:build linux || darwin
+
+package backend
+
+import (
+	"bytes"
+	"context"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"net/http/cgi"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mikomiel/pr-guard/internal/config"
+	"github.com/mikomiel/pr-guard/internal/store"
+	"github.com/mikomiel/pr-guard/internal/workspace"
+)
+
+type fixture struct {
+	t                *testing.T
+	root, state, url string
+	log              bytes.Buffer // What the operator is told. Not for parallel calls.
+}
+
+// newFixture serves a repository with one commit over HTTP.
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	root := t.TempDir()
+	f := &fixture{t: t, root: root, state: filepath.Join(root, "state")}
+	f.git("init", "--quiet", "--initial-branch=main", "seed")
+	f.git("-C", "seed", "commit", "--quiet", "--allow-empty", "-m", "base")
+	f.git("clone", "--quiet", "--bare", "seed", "owner/name.git")
+	bin, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(&cgi.Handler{Path: bin, Args: []string{"http-backend"},
+		Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1"}})
+	t.Cleanup(server.Close)
+	f.url = server.URL
+	old := diagnostics
+	diagnostics = &f.log
+	t.Cleanup(func() { diagnostics = old })
+	return f
+}
+
+func (f *fixture) git(args ...string) {
+	f.t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.name=Example", "-c", "user.email=example@example.com"}, args...)...)
+	cmd.Dir = f.root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		f.t.Fatal(err, string(out))
+	}
+}
+
+// config is a new file of one principal. All of them share the state directory.
+func (f *fixture) config(principal, extra string) *config.Config {
+	f.t.Helper()
+	cfg, _ := load(f.t, "version = 1\nstate_dir = \""+f.state+"\"\nworkspace_dir = \""+filepath.Join(f.root, "work")+
+		"\"\nprincipal = \""+principal+"\"\n[forge]\nkind = \"forgejo\"\nurl = \""+f.url+"\"\ntoken = %TOKEN%\n"+
+		"[[repositories]]\nalias = \"sample\"\nrepository = \"owner/name\"\n"+extra)
+	return cfg
+}
+
+func call(t *testing.T, cfg *config.Config, session, operation, arguments string) string {
+	t.Helper()
+	var out bytes.Buffer
+	request := `{"version":1,"session":"` + session + `","operation":"` + operation + `","arguments":` + arguments + `}`
+	if err := Serve(cfg, strings.NewReader(request), &out, watch); err != nil {
+		t.Error(operation, err)
+	}
+	if strings.Contains(out.String(), marker) || strings.Contains(out.String(), "127.0.0.1") {
+		t.Error("the reply shows too much:", out.String())
+	}
+	return strings.TrimSuffix(out.String(), "\n")
+}
+
+func want(t *testing.T, got string, parts ...string) {
+	t.Helper()
+	for _, part := range parts {
+		if !strings.Contains(got, part) {
+			t.Errorf("%s: no %s", got, part)
+		}
+	}
+}
+
+func (f *fixture) prepare(cfg *config.Config, session string) (handle, argument string) {
+	f.t.Helper()
+	got := call(f.t, cfg, session, "prepare", `{"repository":"sample"}`)
+	handle = regexp.MustCompile(`work-[a-z0-9]+`).FindString(got)
+	want(f.t, got, `"outcome":"ok"`, `"path":"`+filepath.Join(f.root, "work", handle)+`"`)
+	return handle, `{"handle":"` + handle + `"}`
+}
+
+// edit changes the record of a workspace on disk.
+func (f *fixture) edit(handle string, change func(map[string]any)) {
+	f.t.Helper()
+	path := filepath.Join(f.state, "workspaces", handle+".json")
+	var file struct {
+		Version int            `json:"version"`
+		Data    map[string]any `json:"data"`
+	}
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		err = jsonv2.Unmarshal(raw, &file)
+	}
+	if err == nil {
+		change(file.Data)
+		raw, err = jsonv2.Marshal(file)
+	}
+	if err == nil {
+		err = os.WriteFile(path, raw, 0o600)
+	}
+	if err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) leaseEnd(handle string) (end time.Time) {
+	f.t.Helper()
+	f.edit(handle, func(r map[string]any) { end, _ = time.Parse(time.RFC3339Nano, r["lease_end"].(string)) })
+	return end
+}
+
+func (f *fixture) setLease(handle string, rest time.Duration) {
+	f.t.Helper()
+	f.edit(handle, func(r map[string]any) { r["lease_end"] = time.Now().Add(rest).UTC() })
+}
+
+const (
+	busy    = `{"version":1,"outcome":"refused","reason":"busy"}`
+	held    = `{"version":1,"outcome":"refused","reason":"held"}`
+	unknown = `{"version":1,"outcome":"refused","reason":"unknown_workspace"}`
+	done    = `{"version":1,"outcome":"ok"}`
+)
+
+func TestLease(t *testing.T) {
+	f := newFixture(t)
+	cfg, other := f.config("agent", ""), f.config("second", "")
+	handle, arg := f.prepare(cfg, "one")
+	want(t, call(t, cfg, "one", "lanes", `{}`), `"handle":"`+handle+`"`, `"holder":"self"`, `"unresolved":false`,
+		`"path":"`+filepath.Join(f.root, "work", handle)+`"`, `"created_at":"`)
+	want(t, call(t, cfg, "two", "lanes", `{"repository":"sample"}`), `"holder":"other"`)
+	want(t, call(t, cfg, "", "lanes", `{}`), `"holder":"other"`)
+	want(t, call(t, other, "one", "lanes", `{}`), `"lanes":[]`)
+	for _, session := range []string{"one", "two"} {
+		for _, arguments := range []string{arg, `{"handle":"work-none"}`} {
+			if got := call(t, other, session, "claim", arguments); got != unknown {
+				t.Error(got)
+			}
+		}
+	}
+	if found, _ := filepath.Glob(f.state + "/workspaces/work-none*"); found != nil {
+		t.Error("made", found)
+	}
+	// A refused request and a listing do not renew the lease.
+	f.setLease(handle, time.Minute)
+	end := f.leaseEnd(handle)
+	if got := call(t, cfg, "two", "claim", arg); got != held {
+		t.Error(got)
+	}
+	want(t, call(t, cfg, "", "claim", arg), `"backend_unavailable"`)
+	if got := call(t, other, "one", "claim", arg); got != unknown {
+		t.Error(got)
+	}
+	call(t, cfg, "one", "lanes", `{}`)
+	if !f.leaseEnd(handle).Equal(end) {
+		t.Error("renewed")
+	}
+	want(t, call(t, cfg, "one", "claim", arg), `"lease_seconds":1800,"unresolved":false,"taken_over":false`)
+	if f.leaseEnd(handle).Before(time.Now().Add(29 * time.Minute)) {
+		t.Error("not renewed")
+	}
+
+	// The clock moved back. A refused claim and lanes cut the lease.
+	for operation, arguments := range map[string]string{"claim": arg, "lanes": `{}`} {
+		f.setLease(handle, 2*time.Hour)
+		call(t, cfg, "two", operation, arguments)
+		if f.leaseEnd(handle).After(time.Now().Add(30 * time.Minute)) {
+			t.Error("not cut by", operation)
+		}
+	}
+
+	// A running write: no claim, no release, and no unresolved report.
+	records, err := store.Open(f.state, "workspaces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer records.Close()
+	f.edit(handle, func(r map[string]any) { r["unresolved"] = true })
+	lock, err := records.Lock(handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end = f.leaseEnd(handle)
+	if got := call(t, cfg, "one", "claim", arg); got != busy || !f.leaseEnd(handle).Equal(end) {
+		t.Error("claim during a write:", got)
+	}
+	if got := call(t, other, "one", "claim", arg); got != unknown {
+		t.Error(got)
+	}
+	want(t, call(t, cfg, "one", "lanes", `{}`), `"unresolved":false`)
+	if got := call(t, cfg, "one", "release", `{}`); got != done {
+		t.Error(got)
+	}
+	want(t, call(t, cfg, "one", "lanes", `{}`), `"holder":"self"`)
+	lock.Close()
+	got := call(t, cfg, "one", "lanes", `{}`)
+	want(t, got, `"unresolved":true`)
+	if strings.Contains(got, `"path"`) {
+		t.Error(got)
+	}
+
+	// Only the leases of this label and principal end.
+	for _, got := range []string{call(t, cfg, "two", "release", `{}`), call(t, other, "one", "release", `{}`)} {
+		if got != done {
+			t.Error(got)
+		}
+	}
+	want(t, call(t, cfg, "one", "lanes", `{}`), `"holder":"self"`)
+	call(t, cfg, "one", "release", `{}`)
+	want(t, call(t, cfg, "one", "lanes", `{}`), `"holder":"none"`)
+	want(t, call(t, cfg, "", "lanes", `{}`), `"holder":"none"`)
+	for range 2 {
+		want(t, call(t, cfg, "two", "claim", arg), `"unresolved":true,"taken_over":true`)
+	}
+	// An ended lease stays with its holder until another claim, which wins.
+	f.setLease(handle, -time.Minute)
+	want(t, call(t, cfg, "two", "lanes", `{}`), `"holder":"self"`)
+	want(t, call(t, cfg, "one", "lanes", `{}`), `"holder":"none"`)
+	want(t, call(t, cfg, "one", "claim", arg), `"taken_over":true`)
+}
+
+// The claim cannot be confirmed if its record cannot be written.
+func TestClaimNotWritten(t *testing.T) {
+	f := newFixture(t)
+	cfg := f.config("agent", "")
+	handle, arg := f.prepare(cfg, "one")
+	// The new content of a record goes to this name first.
+	if err := os.MkdirAll(filepath.Join(f.state, "workspaces", handle+".tmp", "full"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := call(t, cfg, "one", "claim", arg); got != `{"version":1,"outcome":"uncertain"}` {
+		t.Error(got)
+	}
+}
+
+// A claim or a listing of another process holds a lock only for a moment.
+func TestShortLock(t *testing.T) {
+	f := newFixture(t)
+	cfg := f.config("agent", "")
+	handle, arg := f.prepare(cfg, "one")
+	records, err := store.Open(f.state, "workspaces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer records.Close()
+	during := func(operation, arguments string) string {
+		t.Helper()
+		lock, err := records.Lock(handle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		timer := time.AfterFunc(20*time.Millisecond, func() { lock.Close() })
+		got := call(t, cfg, "one", operation, arguments)
+		if timer.Stop() {
+			lock.Close()
+		}
+		return got
+	}
+	want(t, during("claim", arg), `"outcome":"ok"`)
+	during("release", `{}`)
+	want(t, call(t, cfg, "one", "lanes", `{}`), `"holder":"none"`)
+	f.edit(handle, func(r map[string]any) { r["unresolved"] = true })
+	want(t, during("lanes", `{}`), `"unresolved":true`)
+}
+
+// The record of another principal is not locked and not written.
+func TestLanesLeavesForeignRecords(t *testing.T) {
+	f := newFixture(t)
+	handle, _ := f.prepare(f.config("agent", ""), "one")
+	f.setLease(handle, 2*time.Hour)
+	want(t, call(t, f.config("second", ""), "one", "lanes", `{}`), `"lanes":[]`)
+	if f.leaseEnd(handle).Before(time.Now().Add(time.Hour)) {
+		t.Error("the lease was cut")
+	}
+}
+
+// A directory with the same .git content is not the worktree.
+func TestLanesReplacedDirectory(t *testing.T) {
+	f := newFixture(t)
+	cfg := f.config("agent", "")
+	handle, _ := f.prepare(cfg, "one")
+	dir := filepath.Join(f.root, "work", handle)
+	link, err := os.ReadFile(filepath.Join(dir, ".git"))
+	// The old directory stays, so its inode is not used again.
+	err = errors.Join(err, os.Rename(dir, dir+"-old"), os.Mkdir(dir, 0o700),
+		os.WriteFile(filepath.Join(dir, ".git"), link, 0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := call(t, cfg, "one", "lanes", `{}`)
+	want(t, got, handle)
+	if strings.Contains(got, `"path"`) {
+		t.Error(got)
+	}
+}
+
+// A stop of the process ends a fetch that hangs.
+func TestPrepareStopped(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		cancel()
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	f.url = server.URL
+	cfg := f.config("agent", "")
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(cfg, strings.NewReader(`{"version":1,"session":"one","operation":"prepare","arguments":{"repository":"sample"}}`),
+			&out, func() (context.Context, context.CancelFunc) { return ctx, cancel })
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("not stopped")
+	}
+	want(t, out.String(), `"backend_unavailable"`)
+	work, _ := filepath.Glob(f.root + "/work/*")
+	records, _ := filepath.Glob(f.state + "/workspaces/*.json")
+	if work != nil || records != nil {
+		t.Error("left", work, records)
+	}
+}
+
+func TestAnswer(t *testing.T) {
+	f := newFixture(t)
+	for err, outcome := range map[error]string{
+		workspace.ErrUnresolved: "uncertain",
+		workspace.ErrUncertain:  "uncertain",
+		// A wait for a lock that ran out of time is not a running write.
+		fmt.Errorf("%w: %w", workspace.ErrUnavailable, store.ErrBusy): "refused backend_unavailable",
+		store.ErrBusy: "refused busy",
+	} {
+		res := answer(nil, err)
+		if got := strings.TrimSpace(string(res.Outcome) + " " + string(res.Reason)); got != outcome {
+			t.Error(err, got)
+		}
+	}
+	want(t, f.log.String(), "pr-guard: backend: ")
+}
+
+func TestParallelClaims(t *testing.T) {
+	f := newFixture(t)
+	cfg := f.config("agent", "")
+	_, arg := f.prepare(cfg, "one")
+	call(t, cfg, "one", "release", `{}`)
+	replies := make(chan string)
+	for _, session := range []string{"a", "b", "c", "d"} {
+		go func() { replies <- call(t, cfg, session, "claim", arg) }()
+	}
+	won := 0
+	for range 4 {
+		switch got := <-replies; {
+		case strings.Contains(got, `"outcome":"ok"`):
+			won++
+		case got != held && got != busy:
+			t.Error(got)
+		}
+	}
+	if won != 1 {
+		t.Error("claims:", won)
+	}
+}
+
+func TestLanesAllOrNothing(t *testing.T) {
+	f := newFixture(t)
+	cfg := f.config("agent", "")
+	handle, arg := f.prepare(cfg, "one")
+	// The damaged one comes first in the order of the names.
+	if later, _ := f.prepare(cfg, "one"); later < handle {
+		handle, arg = later, `{"handle":"`+later+`"}`
+	}
+	// The directory is no longer the worktree, so it has no path.
+	file := filepath.Join(f.root, "work", handle, ".git")
+	link, err := os.ReadFile(file)
+	if err == nil {
+		link[0] = 'G' // The same length.
+		err = os.WriteFile(file, link, 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := call(t, cfg, "one", "lanes", `{}`); strings.Count(got, `"path"`) != 1 {
+		t.Error(got)
+	}
+	// A repository that left the file keeps its workspaces in the list.
+	cfg.Repositories[0].Alias = "renamed"
+	want(t, call(t, cfg, "one", "lanes", `{}`), `"repositories":["renamed","sample"]`, handle)
+	want(t, call(t, cfg, "one", "lanes", `{"repository":"renamed"}`), `"lanes":[]`)
+	want(t, call(t, cfg, "one", "lanes", `{"repository":"sample"}`), `"repositories":["sample"]`, handle)
+	want(t, call(t, cfg, "one", "lanes", `{"repository":"other"}`), `"not_found"`)
+	lost := f.config("agent", "")
+	lost.Principal = ""
+	if got := call(t, lost, "one", "lanes", `{}`); got != refused {
+		t.Error(got)
+	}
+	record := filepath.Join(f.state, "workspaces", handle+".json")
+	sound, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each change alone, on the sound record.
+	for _, change := range []func(map[string]any){
+		func(r map[string]any) { r["base"] = "main" },
+		func(r map[string]any) { r["principal"] = "" },
+		func(r map[string]any) { r["later"] = 1 },
+	} {
+		if err := os.WriteFile(record, sound, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.edit(handle, change)
+		f.log.Reset()
+		for operation, arguments := range map[string]string{"lanes": `{}`, "claim": arg} {
+			if got := call(t, cfg, "one", operation, arguments); got != refused {
+				t.Error(operation, got)
+			}
+		}
+	}
+	// The operator learns which record it is.
+	line := "pr-guard: backend: cannot use the workspaces: record " + handle + ": "
+	want(t, f.log.String(), line)
+	f.log.Reset()
+	// The other workspace is still released.
+	if got := call(t, cfg, "one", "release", `{}`); got != refused {
+		t.Error(got)
+	}
+	paths, _ := filepath.Glob(f.state + "/workspaces/*.json")
+	released := 0
+	for _, path := range paths {
+		if data, _ := os.ReadFile(path); strings.Contains(string(data), `"holder":""`) {
+			released++
+		}
+	}
+	if released != 1 {
+		t.Error("released:", released)
+	}
+	want(t, f.log.String(), line)
+	if strings.Contains(f.log.String(), f.root) || strings.Contains(f.log.String(), marker) {
+		t.Error("the operator line has a value:", f.log.String())
+	}
+}
+
+// The first example of the configuration lists its workspaces.
+func TestDocumentedConfig(t *testing.T) {
+	f := newFixture(t)
+	page, err := os.ReadFile("../../docs/cli.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, block, _ := strings.Cut(string(page), "\n## Configuration file\n")
+	_, block, _ = strings.Cut(block, "```toml\n")
+	block, _, _ = strings.Cut(block, "```")
+	cfg, _ := load(t, strings.Replace(block, "/var/lib/pr-guard", f.state, 1))
+	want(t, call(t, cfg, "one", "lanes", `{}`), `"outcome":"ok"`, `"repositories":["sample"]`)
+}
+
+// manual returns the sh blocks of a part of docs/cli.md, with the paths of f.
+func (f *fixture) manual(heading, handle string) (blocks []string) {
+	f.t.Helper()
+	doc, err := os.ReadFile("../../docs/cli.md")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	_, section, _ := strings.Cut(string(doc), "\n"+heading+"\n")
+	section, _, _ = strings.Cut(section, "\n##")
+	paths := strings.NewReplacer("/var/lib/pr-guard-work", filepath.Join(f.root, "work"), "/var/lib/pr-guard", f.state,
+		"work-example", handle)
+	for _, block := range regexp.MustCompile("(?s)```sh\n(.*?)```").FindAllStringSubmatch(section, -1) {
+		blocks = append(blocks, paths.Replace(block[1]))
+	}
+	if blocks == nil {
+		f.t.Fatal("no commands in docs/cli.md below ", heading)
+	}
+	return blocks
+}
+
+func (f *fixture) sh(script string) string {
+	f.t.Helper()
+	out, err := exec.Command("sh", "-ec", script).CombinedOutput()
+	if err != nil {
+		f.t.Fatal(err, string(out))
+	}
+	return string(out)
+}
+
+// The request of the manual makes a workspace.
+func TestRequestByHand(t *testing.T) {
+	f := newFixture(t)
+	found := regexp.MustCompile(`'(\{.*\})'`).FindStringSubmatch(f.manual("### Workspaces", "")[0])
+	if found == nil {
+		t.Fatal("no request in docs/cli.md")
+	}
+	var out bytes.Buffer
+	if err := Serve(f.config("agent", ""), strings.NewReader(found[1]), &out, watch); err != nil {
+		t.Fatal(err)
+	}
+	want(t, out.String(), `"outcome":"ok"`)
+}
+
+// A changed configuration stops prepare until the command of the manual.
+func TestRepairByHand(t *testing.T) {
+	f := newFixture(t)
+	cfg := f.config("agent", "")
+	handle, _ := f.prepare(cfg, "one")
+	f.git("-C", filepath.Join("work", handle), "config", "user.name", "Example")
+	want(t, call(t, cfg, "one", "prepare", `{"repository":"sample"}`), `"backend_unavailable"`)
+	f.sh(f.manual("#### Keep the Git configuration", "")[0])
+	f.prepare(cfg, "one")
+}
+
+// The commands of the manual remove a workspace and free its place. They run
+// nothing that the agent can set.
+func TestRemoveByHand(t *testing.T) {
+	f := newFixture(t)
+	cfg := f.config("agent", "max_workspaces = 1\n")
+	ran, program := filepath.Join(f.root, "ran"), filepath.Join(f.root, "program")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\ntouch '"+ran+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, killed := range []bool{false, true} {
+		handle, _ := f.prepare(cfg, "one")
+		dir := filepath.Join(f.root, "work", handle)
+		admin := filepath.Join(f.state, "clones", "sample.git", "worktrees", handle)
+		record := filepath.Join(f.state, "workspaces", handle+".json")
+		if killed { // The record is there before the directory.
+			if err := errors.Join(os.RemoveAll(dir), os.RemoveAll(admin)); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			f.git("-C", dir, "config", "core.fsmonitor", program)
+		}
+		blocks := f.manual("#### Remove a workspace by hand", handle)
+		want(t, f.sh(blocks[0]), record)
+		for _, block := range blocks[1:] {
+			f.sh(block)
+		}
+		for _, path := range []string{dir, admin, record, filepath.Join(f.state, "workspaces", handle+".lock")} {
+			if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+				t.Error("left", path, err)
+			}
+		}
+		if _, err := os.Lstat(ran); err == nil {
+			t.Error("a program of the workspace ran")
+		}
+		if !killed {
+			f.git("config", "--file", filepath.Join(f.state, "clones", "sample.git", "config"), "--unset", "core.fsmonitor")
+		}
+	}
+	f.prepare(cfg, "one")
+}
+
+func TestPrepareRefused(t *testing.T) {
+	f := newFixture(t)
+	cfg := f.config("agent", "max_workspaces = 1\n")
+	for arguments, reply := range map[string]string{
+		`{"repository":"other"}`: `"reason":"not_found","field":"repository"`,
+		`{}`:                     `"reason":"missing_field","field":"repository"`,
+		`{"repository":"sample","base":"` + head + `"}`: `"reason":"stale_revision","field":"base"`,
+	} {
+		want(t, call(t, cfg, "one", "prepare", arguments), reply)
+	}
+	for name, unset := range map[string]func(*config.Config){
+		"state_dir":     func(c *config.Config) { c.StateDir = "" },
+		"workspace_dir": func(c *config.Config) { c.WorkspaceDir = "" },
+		"principal":     func(c *config.Config) { c.Principal = "" },
+		"forge":         func(c *config.Config) { c.Forge = nil },
+		"token":         func(c *config.Config) { c.Forge.Token.File = filepath.Join(f.root, "none") },
+		"label":         func(*config.Config) {},
+	} {
+		broken := f.config("agent", "")
+		unset(broken)
+		session := "one"
+		if name == "label" {
+			session = ""
+		}
+		f.log.Reset()
+		if got := call(t, broken, session, "prepare", `{"repository":"sample"}`); got != refused {
+			t.Error(name, got)
+		}
+		switch name {
+		case "token":
+			want(t, f.log.String(), "pr-guard: backend: cannot read the token\n")
+		case "label": // The adapter always sends one.
+		default:
+			want(t, f.log.String(), "pr-guard: backend: prepare needs [forge], state_dir, workspace_dir and principal\n")
+		}
+	}
+	if found, _ := filepath.Glob(f.root + "/work/*"); found != nil {
+		t.Error("made", found)
+	}
+	// Without a label, nothing is said about a repository.
+	if got := call(t, cfg, "", "prepare", `{"repository":"other"}`); got != refused {
+		t.Error(got)
+	}
+	f.prepare(cfg, "one")
+	want(t, call(t, cfg, "one", "prepare", `{"repository":"sample"}`), `"requirements_not_met"`, `"field":"repository"`)
+	f.git("-C", "seed", "commit", "--quiet", "--amend", "--allow-empty", "-m", "other")
+	f.git("-C", "seed", "push", "--quiet", "--force", "../owner/name.git", "main")
+	want(t, call(t, f.config("agent", ""), "one", "prepare", `{"repository":"sample"}`), `"requirements_not_met"`, "rewritten")
+}
