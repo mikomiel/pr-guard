@@ -219,8 +219,9 @@ the client gives up.
 - An ignored file prevents it, also with `discard`, only if the backend can neither
   keep it nor create it again.
 - An open pull request always prevents it. `retire` never closes one.
-- `retire` never deletes a remote branch that has commits which are not in the target
-  branch, also with `discard`. It may delete one whose commits are all there.
+- `retire` never deletes a remote branch whose tip has not
+  [landed in the target branch](../contract.md#retire), also with `discard`. It may
+  delete one whose tip has.
 - An unresolved write prevents it, except for a publication, with `discard`, if the
   backend can read the remote.
 - The result lists in `kept` the branches, commits and archives that still hold work of

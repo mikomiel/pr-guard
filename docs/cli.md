@@ -102,6 +102,23 @@ that the built-in backend implements. It implements none yet, so only the read t
 are listed. `doctor` reports `backend` as `program`. Its `ok` shows that the backend
 process answers, not that a forge works.
 
+### Required checks
+
+The built-in backend does not read checks yet. The rules that it will use are these:
+
+- Only the required checks decide `status`. Each one matches by its exact name, and
+  its newest entry counts. A required name without an entry is `pending`. Without any
+  required check, `status` is never `success`: it stays `pending`, so do not wait for it.
+- A required name must belong to one workflow job only. Workflows that share the name
+  write one result, and the last one to report can hide a failure.
+- An entry with the description exactly "Has been skipped" counts as `skipped`, from
+  every writer. Forgejo 15.0 reports a skipped job as `success` with this text. A
+  failure with "Has been cancelled" counts as `canceled`. Both are text matches that
+  another Forgejo version can break. They are tested with 15.0.15 and 17.0.5.
+- A commit status names neither the pull request nor its base. A result of the same
+  commit can come from another pull request.
+- Anyone who may write statuses can set a required name, also to `success`.
+
 ## Configuration file
 
 The file is [TOML](https://toml.io/):
