@@ -356,7 +356,7 @@ apply to both.
 The program reads one JSON object from stdin, up to the end of the stream:
 
 ```json
-{"version":1,"session":"4d7a…","operation":"status","arguments":{"repository":"sample","pull_request":7}}
+{"version":1,"session":"4d7a…","client":"example-agent","operation":"status","arguments":{"repository":"sample","pull_request":7}}
 ```
 
 - `arguments` has only the validated [arguments](#read-operations) of the
@@ -364,6 +364,10 @@ The program reads one JSON object from stdin, up to the end of the stream:
 - `session` labels the connection with 64 hex digits. Only a read from the
   command line has none. It identifies no user and grants nothing: the program authorizes
   every request from its own configuration.
+- `client` is the name that the MCP client gives for itself, 1 to 100 printable ASCII
+  characters, for example to label a pull request. It is not proof of who calls: a client
+  can send any name, so never use it to allow something. It is absent for another name or
+  none, on the command line and in [`release`](#holder-and-lease).
 - Later versions of the adapter can add fields. Ignore unknown ones.
 
 It writes one JSON object to stdout and exits with status 0, whatever the outcome:
