@@ -1,0 +1,90 @@
+package open
+
+import (
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/mikomiel/pr-guard/internal/forge"
+)
+
+// An error must give a nil interface, not one with a nil pointer.
+func TestOpen(t *testing.T) {
+	const address = "https://forge.example"
+	if reader, err := Reader(forge.Forgejo, address, "read"); err != nil || reader == nil {
+		t.Errorf("%v, %v", reader, err)
+	}
+	if writer, err := Writer(forge.Forgejo, address, "read", "write"); err != nil || writer == nil {
+		t.Errorf("%v, %v", writer, err)
+	}
+	for _, args := range [][3]string{
+		{"other", address, "read"},
+		{forge.Forgejo, "http://forge.example", "read"},
+		{forge.Forgejo, address, ""},
+	} {
+		if reader, err := Reader(args[0], args[1], args[2]); err == nil || reader != nil {
+			t.Errorf("%q: %v, %v", args, reader, err)
+		}
+		if writer, err := Writer(args[0], args[1], args[2], "write"); err == nil || writer != nil {
+			t.Errorf("%q: %v, %v", args, writer, err)
+		}
+	}
+	if writer, err := Writer(forge.Forgejo, address, "read", "read"); err == nil || writer != nil {
+		t.Errorf("one token: %v, %v", writer, err)
+	}
+}
+
+// A driver is a package below internal/forge, other than this one. Only this
+// package and the driver itself import it. The test reads the files of every
+// system, also test files.
+func TestDriverImports(t *testing.T) {
+	const root, drivers = "../../..", "github.com/mikomiel/pr-guard/internal/forge/"
+	seen := false
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() && path != root && strings.HasPrefix(entry.Name(), ".") {
+			return fs.SkipDir
+		}
+		if entry.IsDir() || filepath.Ext(path) != ".go" {
+			return nil
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		name, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		name = filepath.ToSlash(name)
+		for _, spec := range file.Imports {
+			imported, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				return err
+			}
+			driver, found := strings.CutPrefix(imported, drivers)
+			if !found || driver == "open" {
+				continue
+			}
+			switch {
+			case strings.HasPrefix(name, "internal/forge/open/"):
+				seen = true
+			case !strings.HasPrefix(name, "internal/forge/"+driver+"/"):
+				t.Errorf("%s imports the driver %s", name, driver)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !seen {
+		t.Error("the import of the driver in this package was not found")
+	}
+}

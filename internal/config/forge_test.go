@@ -23,7 +23,7 @@ func TestForge(t *testing.T) {
 	cfg, err := Load(write(t, head+kind+at+token+entry+repo+"required_checks = [\"CI / test (pull_request)\"]\n"+
 		"[[repositories]]\nalias = \"other\"\nrepository = \"Owner_1/.name-2\"\n"))
 	want := &Config{
-		Forge: &Forge{URL: "https://forge.example", Token: secret.Source{File: "/synthetic/token"}},
+		Forge: &Forge{Kind: "forgejo", URL: "https://forge.example", Token: secret.Source{File: "/synthetic/token"}},
 		Repositories: []Repository{
 			{Alias: "sample", Repository: "owner/name", RequiredChecks: []string{"CI / test (pull_request)"}},
 			{Alias: "other", Repository: "Owner_1/.name-2"},
@@ -83,6 +83,8 @@ func TestForgeErrors(t *testing.T) {
 		"version=1\n" + entry + repo:                                                                           "key repository in entry 1 of repositories needs a [forge] table",
 		"version=1\n" + entry + "required_checks=[\"a\"]":                                                      "key required_checks in entry 1 of repositories needs a [forge] table",
 		head + kind + at + token + entry:                                                                       "key repository is missing in entry 1 of repositories",
+		head + kind + at + token + entry + "repository=\"marker\"":                                             "key repository in entry 1 of repositories is not owner/name",
+		head + kind + at + token + entry + "repository=7":                                                      "key repository in entry 1 of repositories is not owner/name",
 		head + kind + at + token + entry + repo + "[[repositories]]\nalias=\"two\"\n" + repo:                   "key repository in entry 2 of repositories repeats an earlier repository",
 		head + kind + at + token + entry + repo + "[[repositories]]\nalias=\"two\"\nrepository=\"Owner/NAME\"": "key repository in entry 2 of repositories repeats an earlier repository",
 	} {

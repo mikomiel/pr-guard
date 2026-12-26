@@ -34,11 +34,13 @@ type Writer interface {
 type NewPull struct{ Head, Base, Title, Body string }
 
 // Reader reads one forge. Every method returns the whole answer or an error.
-// repo is "owner/name" on the forge.
+// repo is a repository name in the form of the kind of the forge.
 type Reader interface {
 	Pull(ctx context.Context, repo string, number int64) (Pull, error)
 	// Statuses returns every entry of the commit, the oldest first. An entry
-	// does not repeat the commit.
+	// does not repeat the commit. A driver gives the conclusion of the entry
+	// itself, so a failed entry is a failure if its name is required, even if the
+	// forge lets it fail.
 	Statuses(ctx context.Context, repo, commit string) ([]Status, error)
 }
 
@@ -53,10 +55,7 @@ type Pull struct {
 
 // Status is one entry of the check results of a commit.
 type Status struct {
-	ID          int64 // counts per commit
-	Name        string
-	State       string // as the forge sends it
-	Description string
-	URL         string
-	FromUser    bool // written by a user or program, not by the forge itself
+	ID         int64 // of the entries of a name, the newest has the largest
+	Name       string
+	Conclusion string // a contract.Conclusion constant
 }

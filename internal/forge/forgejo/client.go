@@ -110,12 +110,13 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 		// Without page, Forgejo ignores limit. highestindex is ascending id.
 		path.RawQuery = fmt.Sprintf("sort=highestindex&page=%d&limit=%d", page, pageSize)
 		var reply *[]struct {
-			ID          int64          `json:"id"`
-			Context     *string        `json:"context"`
-			Status      *string        `json:"status"`
-			Description *string        `json:"description"`
-			TargetURL   *string        `json:"target_url"`
-			Creator     jsontext.Value `json:"creator"` // null for Actions
+			ID          int64   `json:"id"`
+			Context     *string `json:"context"`
+			Status      *string `json:"status"`
+			Description *string `json:"description"`
+			// Not used, but a row without them is not a whole answer.
+			TargetURL *string        `json:"target_url"`
+			Creator   jsontext.Value `json:"creator"` // null for Actions
 		}
 		header, err := c.get(ctx, what, path, &reply)
 		if err != nil {
@@ -131,8 +132,7 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 				row.Description == nil || row.TargetURL == nil || row.Creator == nil {
 				return nil, "", invalid
 			}
-			rows = append(rows, forge.Status{ID: row.ID, Name: *row.Context, State: *row.Status,
-				Description: *row.Description, URL: *row.TargetURL, FromUser: row.Creator.Kind() != 'n'})
+			rows = append(rows, forge.Status{ID: row.ID, Name: *row.Context, Conclusion: conclude(*row.Status, *row.Description)})
 		}
 		return rows, header.Get("X-Total-Count"), nil
 	})
@@ -178,8 +178,8 @@ next:
 }
 
 func split(repo string) ([]string, error) {
-	if !forge.IsRepository(repo) {
-		return nil, errors.New("not owner/name")
+	if err := forge.CheckRepository(forge.Forgejo, repo); err != nil {
+		return nil, err
 	}
 	return strings.Split(repo, "/"), nil
 }

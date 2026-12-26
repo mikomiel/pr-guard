@@ -12,16 +12,9 @@ import (
 	"github.com/mikomiel/pr-guard/internal/forge"
 )
 
-// Descriptions that Forgejo writes itself. They are the only sign of a canceled
-// job, and of a skipped job on 15.0.
-const (
-	skippedText  = "Has been skipped"
-	canceledText = "Has been cancelled"
-)
-
 // Decide returns the current check of each name, sorted by name, and the one
 // conclusion of the required names. A required name without an entry is a
-// pending check. A commit status names no run or attempt, so no check has one.
+// pending check. An entry names no run or attempt, so no check has one.
 func Decide(entries []forge.Status, required []string) ([]contract.Check, string) {
 	// The largest ID of a name is the newest, in any order of the entries.
 	newest := map[string]forge.Status{}
@@ -32,7 +25,7 @@ func Decide(entries []forge.Status, required []string) ([]contract.Check, string
 	}
 	current := map[string]string{}
 	for name, entry := range newest {
-		current[name] = conclude(entry)
+		current[name] = entry.Conclusion
 	}
 	for _, name := range required {
 		if _, found := current[name]; !found {
@@ -58,30 +51,6 @@ func shown(name string) string {
 		}
 		return r
 	}, name)
-}
-
-func conclude(entry forge.Status) string {
-	// Before the state: 15.0 reports a skipped job as success.
-	if entry.Description == skippedText {
-		return contract.ConclusionSkipped
-	}
-	switch entry.State {
-	case "success":
-		return contract.ConclusionSuccess
-	case "pending":
-		return contract.ConclusionPending
-	case "skipped":
-		return contract.ConclusionSkipped
-	case "canceled", "cancelled":
-		return contract.ConclusionCanceled
-	case "failure":
-		if entry.Description == canceledText {
-			return contract.ConclusionCanceled
-		}
-	}
-	// error, warning, blocked, neutral, empty and unknown states are failure, not
-	// pending: nothing says that they will change, so a wait might never end.
-	return contract.ConclusionFailure
 }
 
 // summarize takes the first of failure, canceled, skipped and pending that a
