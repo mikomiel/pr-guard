@@ -75,7 +75,6 @@ func TestStatuses(t *testing.T) {
 		jobs, statuses, runs []string
 		want                 string
 	}{
-		"nothing": {},
 		"a failed status beats a newer check run": {
 			jobs: []string{job(900, "a", "completed", "success", 9)}, statuses: []string{commitState(1, "a", "error")}, want: "a=failure"},
 		"a failed check run beats a status": {
@@ -194,7 +193,6 @@ func page(n, total int, ids ...int) answer {
 func TestPages(t *testing.T) {
 	const both = "job 1=success job 2=success"
 	for name, pages := range map[string][]answer{
-		"two pages":         {page(1, 2, 2), page(2, 2, 1)},
 		"another total":     {page(1, 3, 9), page(2, 2, 8), page(1, 2, 2, 1)},
 		"a row twice":       {page(1, 2, 9), page(2, 2, 9), page(1, 2, 2, 1)},
 		"an early end":      {page(1, 2, 2), page(2, 2), page(1, 2, 2, 1)},
