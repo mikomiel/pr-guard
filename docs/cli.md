@@ -88,7 +88,7 @@ printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
 | `workflow_status` | `state` (`open`, `closed` or `merged`), `draft` and [`findings`](#review-findings). No `next_step`. |
 | `publish_requirements` | The [`required_checks`](#configuration-file) of the repository. The list can be empty. |
 | `status` | The result of the [required checks](#required-checks). |
-| `ci_status` | The current result of each check of the head, and `pending` for a required name without one. No `run`, `attempt` or `excerpt`. |
+| `ci_status` | The current result of each check of the head, and `pending` for a required name without one. On Forgejo, also [`run`, `attempt` and `excerpt`](#runs-and-log-excerpts). |
 
 Every other operation, except [`prepare` and `claim`](#workspaces), is `refused` with
 `backend_unavailable` and has no effect.
@@ -259,6 +259,32 @@ commit statuses. For GitHub, also read [its rules](#results-on-github).
 - A commit status names neither the pull request nor its base. A result of the same
   commit can come from another pull request.
 - Anyone who may write statuses can set a required name, also to `success`.
+
+### Runs and log excerpts
+
+On Forgejo, `ci_status` also reads the runs behind the results. `run` is the ID of the
+run in the API of Forgejo, not the number in its web address. `attempt` counts the
+tries of one job. A check has both only if all of this holds, and neither otherwise:
+
+- Forgejo Actions wrote the result, and the result names the run and the job.
+- The run is of this pull request and this head.
+- The job has the name of the check, and its current attempt has the same
+  `conclusion`.
+
+So a result from another program or from a `push` run has no `run`. A run that a
+closing started under `pull_request_target` has none either. Forgejo writes no new
+result for a run that ends like the last one, for example skipped again. `run` then
+names the earlier run.
+
+An `excerpt` is the end of the log of that attempt, for a check with a `run` and the
+`conclusion` `failure` or `canceled`. At most 5 logs are read: required names first, and
+`failure` before `canceled`. pr-guard removes the same secrets as from
+[findings](#review-findings) from the whole log, and then keeps the end. A log of more
+than 1 MiB has no excerpt. A note replaces a log with terminal codes other than colors.
+
+All of these reads together have at most one minute. A read that fails leaves the
+fields out and changes no `conclusion`. The token needs no more than it needs for the
+results. GitHub gives none of the three fields yet.
 
 ### Results on GitHub
 

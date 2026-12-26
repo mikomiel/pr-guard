@@ -267,6 +267,10 @@ func TestCaptured(t *testing.T) {
 		for i, s := range got {
 			want := forge.Status{ID: int64(sent[i]["id"].(float64)), Name: sent[i]["context"].(string),
 				Conclusion: conclude(sent[i]["status"].(string), sent[i]["description"].(string))}
+			// Only an entry of Actions has a link.
+			if sent[i]["creator"] == nil {
+				want.Link = sent[i]["target_url"].(string)
+			}
 			if !reflect.DeepEqual(s, want) {
 				t.Errorf("%s: %+v, want %+v", file, s, want)
 			}

@@ -90,4 +90,27 @@ type Status struct {
 	ID         int64 // of the entries of a name, the newest has the largest
 	Name       string
 	Conclusion string // a contract.Conclusion constant
+	// Link names the job that wrote the entry, in a form that only the driver
+	// reads. It is empty if the driver does not know the job.
+	Link string
+}
+
+// JobReader is a Reader that can say which job wrote an entry and read its log.
+// GitHub has no JobReader yet.
+type JobReader interface {
+	Reader
+	// Jobs returns the jobs by the ID of their entry. An entry has one only with
+	// proof that the job ran for commit of pull request number. A read that
+	// fails leaves its entries out.
+	Jobs(ctx context.Context, repo string, number int64, commit string, entries []Status) map[int64]Job
+	// Log returns the whole log of that attempt of job. A log of more than
+	// limit bytes is an error.
+	Log(ctx context.Context, repo string, job Job, limit int) (string, error)
+}
+
+// Job is one attempt of a job of a run.
+type Job struct {
+	ID, Run, Attempt int64
+	Conclusion       string // a contract.Conclusion constant, or empty
+	Ran              bool   // false: it has no log
 }
