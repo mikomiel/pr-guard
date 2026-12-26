@@ -100,13 +100,13 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 			"Remove one hold of yours. The pull request can then be merged, which cannot be undone. Does not approve or merge anything itself.",
 			&mcp.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true}, contract.ReleaseHold, p.releaseHold)
 		addWorkspaceTool[refreshInput, contract.Refreshed](s, tools, label, contract.OpRefresh,
-			"Bring the current tip of the target branch into a workspace. If the workspace has a remote branch, also push the result, never forced. If the state is resolving, edit the files in paths and call resolve. You can repeat it. If it refuses with local_changes, publish the changes first. If publish refuses too, save them as a patch outside the workspace, restore the files, refresh, then apply the patch.",
+			"Bring the current tip of the target branch into a workspace. If the workspace has a remote branch, also push the result, never forced. If the state is resolving, edit the files in paths and call resolve. You can repeat it. If it refuses with local_changes, publish the changes first, or move an untracked or ignored file that a problem names. If publish refuses too, save them as a patch outside the workspace, restore the files, refresh, then apply the patch.",
 			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true}, contract.Refresh, p.refresh)
 		addWorkspaceTool[resolveInput, contract.Refreshed](s, tools, label, contract.OpResolve,
 			"End the merge that refresh left in a workspace. complete commits your edits and pushes them if there is a remote branch. For a file in conflict without conflict markers, edit it or name it in keep. If the backend cannot publish the name of a file, such as f~HEAD, it refuses the file also in keep: save its content, then delete it. abort gives up your edits in the files of the merge.",
 			&mcp.ToolAnnotations{DestructiveHint: new(true)}, contract.Resolve, p.resolve)
 		addWorkspaceTool[retireInput, contract.Retired](s, tools, label, contract.OpRetire,
-			"Remove a workspace that is no longer needed. Without discard, no work is lost. With discard, unfinished work can be deleted for good. A commit of an unfinished publication that you could not see is kept, and named in kept, only if the backend knows it and it still exists. Never closes a pull request. Never deletes a remote branch that has commits which are not in the target branch.",
+			"Remove a workspace that is no longer needed. Without discard, no work is lost. With discard, unfinished work can be deleted for good. A commit of an unfinished publication that you could not see is kept, and named in kept, only if the backend knows it and it still exists. Never closes a pull request. Never deletes a remote branch whose work is not in the target branch.",
 			&mcp.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true}, contract.Retire, p.retire)
 		for name := range tools {
 			if p.offers != nil && !slices.Contains(reads, name) && !p.offers(contract.Operation(name)) {
