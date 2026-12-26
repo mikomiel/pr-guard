@@ -22,7 +22,7 @@ jobs:
       version: ${{ steps.verify.outputs.version }}
     steps:
       - id: verify
-        uses: mikomiel/merge-guard/actions/release-verify@e7967c07fa04edab09f7a5028cefaedccccf91a3 # v0.6.0
+        uses: mikomiel/merge-guard/actions/release-verify@35aa15cb9630eb4698ac233ae2d7bfdfe3d69af6 # v0.19.0
 
   binaries:
     needs: verify
@@ -71,4 +71,4 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: mikomiel/merge-guard/actions/release-finalize@e7967c07fa04edab09f7a5028cefaedccccf91a3 # v0.6.0
+      - uses: mikomiel/merge-guard/actions/release-finalize@35aa15cb9630eb4698ac233ae2d7bfdfe3d69af6 # v0.19.0
