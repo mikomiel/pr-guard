@@ -82,7 +82,7 @@ printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
 | Operation | Answer of the built-in backend |
 | --- | --- |
 | `lanes` | The configured aliases, or only the one that the request names, and no workspaces. It contacts no forge. |
-| `workflow_status` | `state` (`open`, `closed` or `merged`) and `draft`. No `next_step` and no `findings`. |
+| `workflow_status` | `state` (`open`, `closed` or `merged`), `draft` and [`findings`](#review-findings). No `next_step`. |
 | `publish_requirements` | The [`required_checks`](#configuration-file) of the repository. The list can be empty. |
 | `status` | The result of the [required checks](#required-checks). |
 | `ci_status` | The current result of each check of the head, and `pending` for a required name without one. No `run`, `attempt` or `excerpt`. |
@@ -130,6 +130,25 @@ With `--config`, `mcp` offers only the [workspace tools](contract.md#workspace-o
 that the built-in backend implements. It implements none yet, so only the read tools
 are listed. `wait_event` is one of them and is always refused. `doctor` reports `backend` as `program`. Its `ok` shows that the backend
 process answers, not that a forge works.
+
+### Review findings
+
+`findings` follows the [contract](contract.md#findings-and-excerpts). It comes from the
+reviews of the current head that are submitted and not dismissed:
+
+- A review that requests changes is blocking, whoever wrote it.
+- An approval or a comment review has an entry only with a text or comments on lines.
+- Comments on lines are not shown. The entry says so. A comment on the pull request
+  that is not a review is not included.
+- Blocking entries come first, and then the newest ones.
+
+pr-guard removes control characters, invisible characters, the read token, tokens of
+some large services, private key blocks, `Authorization` values, credentials in URLs
+and user names in home directory paths. It cannot recognize every secret. It does not
+show a review text of more than 64 KiB.
+
+`findings` is absent if pr-guard cannot read all reviews. This is also so while another
+user has a review that is not submitted: Forgejo counts it but does not send it.
 
 ### Required checks
 

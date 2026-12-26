@@ -1,10 +1,13 @@
 package backend
 
 import (
+	"cmp"
 	"context"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/checks"
@@ -12,6 +15,7 @@ import (
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/forge"
 	"github.com/mikomiel/pr-guard/internal/forge/open"
+	"github.com/mikomiel/pr-guard/internal/redact"
 	"github.com/mikomiel/pr-guard/internal/secret"
 )
 
@@ -24,8 +28,9 @@ var (
 	unknownRepository = contract.Response{Outcome: contract.Refused, Reason: contract.NotFound, Field: "repository"}
 )
 
-// view makes the result of one operation. rev has the head of pull.
-type view func(ctx context.Context, reader forge.Reader, repository config.Repository, pull forge.Pull, rev contract.Revision) (contract.Payload, error)
+// view makes the result of one operation. rev has the head of pull. token is the
+// one of the reader, so that no text of the server can show it.
+type view func(ctx context.Context, reader forge.Reader, repository config.Repository, pull forge.Pull, rev contract.Revision, token secret.Token) (contract.Payload, error)
 
 // pullRead reads the pull request of a request, also if the result needs only
 // its head.
@@ -63,7 +68,7 @@ func pullRead(result view) handler {
 			return unavailable, nil
 		}
 		rev := contract.Revision{Repository: repository.Alias, PullRequest: pull.Number, Head: pull.Head}
-		data, err := result(ctx, reader, repository, pull, rev)
+		data, err := result(ctx, reader, repository, pull, rev, token)
 		if err != nil { // Also not found: the pull request exists.
 			return unavailable, nil
 		}
@@ -86,11 +91,69 @@ func find(cfg *config.Config, alias string) (config.Repository, *contract.Respon
 	return cfg.Repositories[i], nil
 }
 
-func workflowStatus(_ context.Context, _ forge.Reader, _ config.Repository, pull forge.Pull, rev contract.Revision) (contract.Payload, error) {
-	return contract.PullState{Revision: rev, State: pull.State, Draft: pull.Draft}, nil
+func workflowStatus(ctx context.Context, reader forge.Reader, repository config.Repository, pull forge.Pull, rev contract.Revision, token secret.Token) (contract.Payload, error) {
+	state := contract.PullState{Revision: rev, State: pull.State, Draft: pull.Draft}
+	// Without all reviews, the findings are absent and the rest still holds.
+	if reviews, err := reader.Reviews(ctx, repository.Repository, pull.Number); err == nil {
+		state.Findings = findings(reviews, rev.Head, token.Reveal())
+	}
+	return state, nil
 }
 
-func requirements(_ context.Context, _ forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision) (contract.Payload, error) {
+// The limits of the contract for findings.
+const (
+	maxFindings = 20
+	maxFinding  = 1000
+)
+
+const (
+	noText       = "A review requests changes without a text."
+	lineComments = "This review has comments on lines that are not shown here."
+	leftOut      = "%d more findings are not shown."
+)
+
+// findings has the reviews of head that say something: blocking ones first, and
+// then the newest first. It is not nil.
+func findings(reviews []forge.Review, head, token string) []contract.Finding {
+	reviews = slices.Clone(reviews)
+	slices.SortFunc(reviews, func(a, b forge.Review) int { return cmp.Compare(b.ID, a.ID) })
+	var blockers, others []contract.Finding
+	for _, review := range reviews {
+		if review.Dismissed || review.Commit != head {
+			continue
+		}
+		blocking := review.State == forge.ReviewChangesRequested
+		text := strings.TrimSpace(redact.Text(review.Body, token))
+		if text == "" && blocking {
+			text = noText
+		}
+		switch {
+		case review.LineComments == 0:
+			text = redact.Shorten(text, maxFinding)
+		case text == "":
+			text = lineComments
+		default: // The note must survive the cut.
+			text = redact.Shorten(text, maxFinding-len(lineComments)-1) + "\n" + lineComments
+		}
+		switch {
+		case text == "":
+		case blocking:
+			blockers = append(blockers, contract.Finding{Blocking: true, Text: text})
+		default:
+			others = append(others, contract.Finding{Text: text})
+		}
+	}
+	list := append(append([]contract.Finding{}, blockers...), others...)
+	if len(list) <= maxFindings {
+		return list
+	}
+	rest := list[maxFindings-1:]
+	// The blocking entries are first, so the first one left out tells for all.
+	last := contract.Finding{Blocking: rest[0].Blocking, Text: fmt.Sprintf(leftOut, len(rest))}
+	return append(list[:maxFindings-1], last)
+}
+
+func requirements(_ context.Context, _ forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision, _ secret.Token) (contract.Payload, error) {
 	required := []contract.RequiredCheck{}
 	for _, name := range repository.RequiredChecks {
 		required = append(required, contract.RequiredCheck{Name: name})
@@ -98,12 +161,12 @@ func requirements(_ context.Context, _ forge.Reader, repository config.Repositor
 	return contract.RequiredChecks{Revision: rev, Checks: required}, nil
 }
 
-func status(ctx context.Context, reader forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision) (contract.Payload, error) {
+func status(ctx context.Context, reader forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision, _ secret.Token) (contract.Payload, error) {
 	_, conclusion, err := decide(ctx, reader, repository, rev.Head)
 	return contract.CheckSummary{Revision: rev, Conclusion: conclusion}, err
 }
 
-func ciStatus(ctx context.Context, reader forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision) (contract.Payload, error) {
+func ciStatus(ctx context.Context, reader forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision, _ secret.Token) (contract.Payload, error) {
 	list, _, err := decide(ctx, reader, repository, rev.Head)
 	return contract.CheckList{Revision: rev, Checks: list}, err
 }
