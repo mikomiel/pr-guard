@@ -43,43 +43,47 @@ type run struct {
 	id    int64
 	event string // as in the names of its results
 	jobs  []runJob
+	err   error // why the run could not be read
 }
 
 // Jobs reads each run that a link names once.
-func (c *Client) Jobs(ctx context.Context, repo string, number int64, commit string, entries []forge.Status) map[int64]forge.Job {
-	parts, err := split(repo)
-	if err != nil || number <= 0 || !contract.IsCommit(commit) {
-		return nil
-	}
+func (c *Client) Jobs(ctx context.Context, repo string, number int64, commit string) func(forge.Status) (forge.Job, bool, error) {
+	parts, bad := split(repo)
 	runs := map[int64]run{} // by number; the zero value is a run without proof
-	found := map[int64]forge.Job{}
-	for _, entry := range entries {
+	return func(entry forge.Status) (forge.Job, bool, error) {
+		var none forge.Job
 		link := jobLink.FindStringSubmatch(entry.Link)
-		if link == nil || !strings.EqualFold(link[1], parts[0]) || !strings.EqualFold(link[2], parts[1]) {
-			continue
+		if bad != nil || number <= 0 || !contract.IsCommit(commit) ||
+			link == nil || !strings.EqualFold(link[1], parts[0]) || !strings.EqualFold(link[2], parts[1]) {
+			return none, false, nil
 		}
 		index, _ := strconv.ParseInt(link[3], 10, 64) // The pattern has only digits.
 		position, _ := strconv.Atoi(link[4])
 		r, read := runs[index]
 		if !read {
 			// An error gives the zero value, which has no jobs.
-			r, _ = c.run(ctx, parts, index, number, commit)
+			var err error
+			r, err = c.run(ctx, parts, index, number, commit)
+			// The forge says that there is no such run, or no runs at all.
+			if !errors.Is(err, forge.ErrNotFound) {
+				r.err = err
+			}
 			runs[index] = r
 		}
-		if position >= len(r.jobs) {
-			continue
+		if r.err != nil || position >= len(r.jobs) {
+			return none, false, r.err
 		}
 		j := r.jobs[position]
 		// The space: the name of a workflow without a name begins with "/ ".
 		if !strings.HasSuffix(" "+entry.Name, " / "+j.Name+" ("+r.event+")") {
-			continue
+			return none, false, nil
 		}
-		found[entry.ID] = forge.Job{ID: j.ID, Run: r.id, Attempt: j.Attempt, Conclusion: jobStates[j.Status], Ran: j.Task > 0}
+		return forge.Job{ID: j.ID, Run: r.id, Attempt: j.Attempt, Conclusion: jobStates[j.Status], Ran: j.Task > 0}, true, nil
 	}
-	return found
 }
 
-// run returns a run only if it is of this pull request and commit.
+// run returns a run only if it is of this pull request and commit, and the zero
+// value without an error if it is not.
 func (c *Client) run(ctx context.Context, repo []string, index, number int64, commit string) (run, error) {
 	const what = "run"
 	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
@@ -98,12 +102,15 @@ func (c *Client) run(ctx context.Context, repo []string, index, number int64, co
 		return run{}, err
 	}
 	// The filter is not enough: a server can ignore it.
-	if len(list.Runs) != 1 {
+	switch {
+	case len(list.Runs) == 0:
+		return run{}, nil
+	case len(list.Runs) != 1 || list.Runs[0].ID <= 0 || list.Runs[0].Index != index:
 		return run{}, invalid
 	}
 	row := list.Runs[0]
-	if row.ID <= 0 || row.Index != index || row.Commit != commit || row.Ref != "#"+strconv.FormatInt(number, 10) {
-		return run{}, invalid
+	if row.Commit != commit || row.Ref != "#"+strconv.FormatInt(number, 10) {
+		return run{}, nil
 	}
 	r := run{id: row.ID, event: "pull_request"}
 	if row.Trigger == "pull_request_target" {
@@ -111,6 +118,10 @@ func (c *Client) run(ctx context.Context, repo []string, index, number int64, co
 	}
 	path = c.base.JoinPath("api/v1/repos", repo[0], repo[1], "actions/runs", strconv.FormatInt(row.ID, 10), "jobs")
 	if _, err := c.get(ctx, what, path, &r.jobs); err != nil {
+		// The forge just listed the run, so a 404 does not say that it has no job.
+		if errors.Is(err, forge.ErrNotFound) {
+			err = invalid
+		}
 		return run{}, err
 	}
 	// A link counts the jobs by ID.

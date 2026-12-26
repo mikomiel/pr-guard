@@ -137,7 +137,7 @@ func TestQuickStart(t *testing.T) {
 		t.Errorf("MCP gave %s, the command line %v", got, read)
 	}
 	wait := map[string]any{"pull_request": 7, "after": 0, "timeout_ms": 1}
-	call("wait_event", "refused", wait)
+	call("wait_event", "ok", wait)
 	wait["until"] = "settled"
 	call("wait_event", "ok", wait)
 
@@ -170,7 +170,7 @@ func TestQuickStart(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"lanes": "PASS", "status": "PASS", "publish_requirements": "PASS", "workflow_status": "PASS",
-		"ci_status": "PASS", "wait_event": "SKIP", "wait_event_until_settled": "PASS", "unknown_repository": "PASS", "unknown_pull_request": "PASS",
+		"ci_status": "PASS", "wait_event": "PASS", "wait_event_until_settled": "PASS", "unknown_repository": "PASS", "unknown_pull_request": "PASS",
 	} {
 		if !strings.Contains(string(out), "--- "+want+": TestConformance/"+name+" ") {
 			t.Errorf("TestConformance/%s did not %s:\n%s", name, want, out)

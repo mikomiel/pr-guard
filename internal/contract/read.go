@@ -147,7 +147,7 @@ type Event struct {
 	RunID   int64  `json:"run,omitempty" jsonschema:"Only for ci_completed."`
 	Attempt int64  `json:"attempt,omitempty" jsonschema:"Only for ci_completed."`
 	Cursor  int64  `json:"cursor"`
-	Event   string `json:"event" jsonschema:"ci_completed: one run attempt ended, with any conclusion. Other checks can still be pending. Read ci_status for results. settled: only for a wait until settled, read workflow_status. timeout: nothing happened in time. A later version can add values."`
+	Event   string `json:"event" jsonschema:"ci_completed: an attempt of a run, or of one job of it, ended, with any conclusion. Other checks can still be pending. Read ci_status for results. settled: only for a wait until settled, read workflow_status. timeout: nothing happened in time. A later version can add values."`
 }
 
 func (CheckSummary) Operation() Operation   { return Status }

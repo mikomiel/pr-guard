@@ -34,9 +34,16 @@ type waitForge struct {
 	required string
 	// code is the answer to a read whose path ends with the key.
 	code map[string]int
+	// entries are the results that Forgejo Actions wrote for each commit, and
+	// runs those runs by their number. Without entries of head there is only
+	// the required check.
+	entries map[string][]fakeEntry
+	runs    map[int]*fakeRun
 	// next runs before the answer to a read of the pull request. n counts them.
 	next func(f *waitForge, n int)
 	n    int
+	// runReads counts the reads of runs and their jobs.
+	runReads int
 }
 
 func newWaitForge(t *testing.T, next func(*waitForge, int)) (*waitForge, *config.Config) {
@@ -58,6 +65,9 @@ func (f *waitForge) serve(w http.ResponseWriter, r *http.Request) {
 			f.next(f, f.n)
 		}
 	}
+	if strings.HasPrefix(path, "actions/runs") {
+		f.runReads++
+	}
 	for suffix, code := range f.code {
 		if strings.HasSuffix(path, suffix) {
 			w.WriteHeader(code)
@@ -77,9 +87,13 @@ func (f *waitForge) serve(w http.ResponseWriter, r *http.Request) {
 	case "pulls/7/reviews":
 		list()
 	case "statuses/" + f.head:
+		if entries, found := f.entries[f.head]; found {
+			list(f.rows(entries)...)
+			return
+		}
 		list(map[string]any{"id": 1, "context": "test", "status": f.required, "description": "", "target_url": "", "creator": nil})
 	default:
-		w.WriteHeader(http.StatusTeapot)
+		f.serveRuns(w, r, path)
 	}
 }
 
@@ -162,8 +176,7 @@ func TestWaitUntilSettled(t *testing.T) {
 		"rate limit later": {answers("reviews", http.StatusTooManyRequests), settle, refused, 1},
 		"not permitted":    {answers("reviews", http.StatusForbidden), settle, refused, 1},
 		"no such pull":     {answers("pulls/7", http.StatusNotFound), settle, notThere, 1},
-		"a cursor":         {nil, `"after":1,"timeout_ms":1,"until":"settled"`, badCursor, 0},
-		"without until":    {nil, `"after":0,"timeout_ms":1`, refused, 0},
+		"a foreign cursor": {nil, `"after":1,"timeout_ms":1,"until":"settled"`, badCursor, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, cfg := newWaitForge(t, test.next)
@@ -213,18 +226,27 @@ func TestWaitInterval(t *testing.T) {
 // and after a read that itself ends too late.
 func TestWaitLastRead(t *testing.T) {
 	shortPolls(t, time.Second)
-	for name, slow := range map[string]time.Duration{"short wait": 0, "slow read": 300 * time.Millisecond} {
+	moved := eventReply(nextHead, "timeout", 0)
+	for name, test := range map[string]struct {
+		slow        time.Duration
+		after, want string
+	}{
+		"short wait": {0, "0", moved},
+		"slow read":  {300 * time.Millisecond, "0", moved},
+		// A moved head is never a timeout for a cursor.
+		"with a cursor": {0, strconv.FormatInt(cursorMark("owner/name", 7, head)|1, 10), badCursor},
+	} {
 		_, cfg := newWaitForge(t, func(f *waitForge, n int) {
 			switch n {
 			case 1:
-				time.Sleep(slow)
+				time.Sleep(test.slow)
 			case 2:
 				f.head = nextHead
 			}
 		})
-		got := waited(t, cfg, `"after":0,"timeout_ms":200,"until":"settled"`)
-		if want := eventReply(nextHead, "timeout", 0); got != want {
-			t.Errorf("%s: got %s, want %s", name, got, want)
+		got := waited(t, cfg, `"after":`+test.after+`,"timeout_ms":200,"until":"settled"`)
+		if got != test.want {
+			t.Errorf("%s: got %s, want %s", name, got, test.want)
 		}
 	}
 }

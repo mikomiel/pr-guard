@@ -89,7 +89,7 @@ printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
 | `publish_requirements` | The [`required_checks`](#configuration-file) of the repository. The list can be empty. |
 | `status` | The result of the [required checks](#required-checks). |
 | `ci_status` | The current result of each check of the head, and `pending` for a required name without one. On Forgejo, also [`run`, `attempt` and `excerpt`](#runs-and-log-excerpts). |
-| `wait_event` | Only with `until`: [`settled` or `timeout`](#waiting). |
+| `wait_event` | [`ci_completed`](#waiting) on Forgejo, [`settled`](#waiting) or `timeout`. |
 
 Every other operation, except [`prepare`, `claim`, `preview`](#workspaces) and
 [`publish`](#publish), is `refused` with `backend_unavailable` and has no effect.
@@ -317,20 +317,37 @@ rm -f /var/lib/pr-guard/workspaces/work-example.json /var/lib/pr-guard/workspace
 
 ### Waiting
 
-`wait_event` with [`"until":"settled"`](contract.md#waiting-until-settled) reads the
-forge until the pull request is not open, or its [`next_step`](#next-step) is known and
-is not `wait`. Without `until`, it is refused with `backend_unavailable`: there is no
-`ci_completed` yet, so the backend gives no cursor, and `after` above 0 is refused with
-`unknown_cursor`.
+`wait_event` reads the forge until it has [an event](contract.md#waiting-for-events)
+or the time is over. pr-guard keeps no watch and writes no file: each wait is one
+backend process, and the cursor is all that the next one needs.
 
-pr-guard keeps no watch. Each wait is one backend process, which keeps nothing:
-
-- It reads at once, then every 20 seconds, and a last time at `timeout_ms`. Only this
-  last read can follow sooner, for example in a wait shorter than 20 seconds. A
-  `timeout` always comes from a read that began at `timeout_ms` or later.
-- A read that fails is tried again. It never becomes `settled`.
+- With [`"until":"settled"`](contract.md#waiting-until-settled), the event is `settled`
+  as soon as the pull request is not open, or its [`next_step`](#next-step) is known and
+  is not `wait`.
+- Without `until`, the event is `ci_completed` for a job that ended, on Forgejo only.
+  `run` and `attempt` are those of [`ci_status`](#runs-and-log-excerpts). The backend
+  reports the current result of each check name, the oldest first. A check without
+  `run` and `attempt` there gives no event. Neither does a result that a newer one
+  replaced before a read saw it, for example after a rerun.
+- On GitHub, a wait without `until` is refused with `backend_unavailable`: the backend
+  cannot read runs and attempts there. It gives no cursor, so `after` above 0 is
+  refused with `unknown_cursor`.
+- A job that ends late writes a new status entry, so it comes after every cursor that
+  the backend gave before. The same job can be reported twice with a new cursor.
+- A cursor is that entry and a mark of the repository, pull request and head. Another
+  cursor is refused with `unknown_cursor`, with a chance of less than one in a billion
+  to be taken for one of the backend. It is not a secret and gives no right.
+- It reads at once, then every 20 seconds, and a last time at `timeout_ms`. This last
+  read replaces a read that would come less than 20 seconds before it. In a wait
+  shorter than 20 seconds it follows sooner. A `timeout` always comes from a read that
+  began at `timeout_ms` or later.
+- A read that fails is tried again. It never becomes `ci_completed` or `settled`. If the
+  run of a result cannot be read, no later result is reported before it.
 - The wait is refused with `backend_unavailable` if the last read of the pull request
-  failed, and at once after a rate limit or if the forge does not permit a read.
+  failed, or without `until` if the last read of the results did. With `until`, a last
+  read of only the reviews or results that failed gives `timeout`. It is refused at once
+  after a rate limit, or if the forge does not permit a read of the pull request, its
+  reviews or its results.
 
 ### Review findings
 

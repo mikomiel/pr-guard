@@ -21,7 +21,25 @@ const (
 
 func jobsOf(t *testing.T, runs, jobs string, entry forge.Status) map[int64]forge.Job {
 	t.Helper()
-	return jobsClient(t, runs, jobs, new(int)).Jobs(t.Context(), "o/r", 7, sha, []forge.Status{entry})
+	found, _ := lookUp(t, jobsClient(t, runs, jobs, new(int)), entry)
+	return found
+}
+
+// lookUp asks for the job of each entry.
+func lookUp(t *testing.T, c *Client, entries ...forge.Status) (map[int64]forge.Job, map[int64]error) {
+	t.Helper()
+	jobOf := c.Jobs(t.Context(), "o/r", 7, sha)
+	found, unread := map[int64]forge.Job{}, map[int64]error{}
+	for _, entry := range entries {
+		job, proven, err := jobOf(entry)
+		if proven {
+			found[entry.ID] = job
+		}
+		if err != nil {
+			unread[entry.ID] = err
+		}
+	}
+	return found, unread
 }
 
 func jobsClient(t *testing.T, runs, jobs string, requests *int) *Client {
@@ -59,7 +77,7 @@ func TestJobs(t *testing.T) {
 	// A run is read once for all its entries.
 	requests := 0
 	first := forge.Status{ID: 1, Name: "CI / lint (pull_request)", Link: "/o/r/actions/runs/3/jobs/0"}
-	got := jobsClient(t, runList, jobList, &requests).Jobs(t.Context(), "o/r", 7, sha, []forge.Status{first, entry})
+	got, _ := lookUp(t, jobsClient(t, runList, jobList, &requests), first, entry)
 	if len(got) != 2 || requests != 2 {
 		t.Errorf("%d requests: %+v", requests, got)
 	}
@@ -140,5 +158,37 @@ func TestLog(t *testing.T) {
 	check(t, err, forge.ErrNotFound)
 	if log != "" {
 		t.Errorf("an error reply as a log: %q", log)
+	}
+}
+
+// An entry whose run cannot be read is not one without a job.
+func TestJobsNotRead(t *testing.T) {
+	entry := forge.Status{ID: 2, Name: "CI / test (pull_request)", Link: "/o/r/actions/runs/3/jobs/1"}
+	for _, test := range []struct {
+		code int
+		body string
+		want error
+	}{
+		{http.StatusBadGateway, "", forge.ErrUnavailable},
+		{http.StatusTooManyRequests, "", forge.ErrRateLimited},
+		{http.StatusForbidden, "", forge.ErrNotPermitted},
+		{http.StatusOK, "no", forge.ErrInvalid},
+		// The forge says that there is no such run.
+		{http.StatusNotFound, "", nil},
+		{http.StatusOK, "{}", nil},
+		{http.StatusOK, strings.Replace(runList, "#7", "#8", 1), nil},
+	} {
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(test.code)
+			io.WriteString(w, test.body)
+		})
+		found, unread := lookUp(t, c, entry, forge.Status{ID: 3, Link: entry.Link})
+		if len(found) != 0 || (test.want == nil) != (len(unread) == 0) {
+			t.Errorf("%d %q: %+v %v", test.code, test.body, found, unread)
+		}
+		if test.want != nil {
+			check(t, unread[2], test.want)
+			check(t, unread[3], test.want)
+		}
 	}
 }

@@ -34,7 +34,6 @@ func addRuns(ctx context.Context, reader forge.Reader, repository config.Reposit
 	ctx, cancel := context.WithTimeout(ctx, runLimit)
 	defer cancel()
 	newest := checks.Newest(entries)
-	current := make([]forge.Status, 0, len(newest))
 	seen := map[string]bool{}
 	for _, check := range list {
 		if seen[check.Name] { // Two names look the same, so no entry is proven for either.
@@ -42,19 +41,15 @@ func addRuns(ctx context.Context, reader forge.Reader, repository config.Reposit
 		}
 		seen[check.Name] = true
 	}
-	for _, check := range list {
-		if entry, found := newest[check.Name]; found {
-			current = append(current, entry)
-		}
-	}
-	jobs := jobReader.Jobs(ctx, repository.Repository, rev.PullRequest, rev.Head, current)
+	jobOf := jobReader.Jobs(ctx, repository.Repository, rev.PullRequest, rev.Head)
 	type failed struct {
 		check int
 		job   forge.Job
 	}
 	var logs []failed
 	for i := range list {
-		job, proven := jobs[newest[list[i].Name].ID] // No entry has the ID 0.
+		// An entry that was not read gets no run, as one that has none.
+		job, proven, _ := jobOf(newest[list[i].Name])
 		// Another conclusion is from another attempt than the result.
 		if !proven || job.Conclusion != list[i].Conclusion {
 			continue

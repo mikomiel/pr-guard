@@ -180,7 +180,9 @@ then pass the `cursor` of the last result. Reads do not consume events.
   example with `status`, and start again with `after: 0`, which fits every head.
 - Cursors are ordered, but can have gaps. Do not calculate the next one.
 - `ci_completed` has a higher cursor than `after`, and the `run` and `attempt` that
-  it is about. Its `head` is the commit of that run.
+  it is about. Its `head` is the commit of that run. A forge can count attempts for
+  each job. Then there is one event for each job that ends, and several events can have
+  the same `run` and `attempt`.
 - `timeout` and [`settled`](#waiting-until-settled) have the cursor from `after`, no
   `run` or `attempt`, and the `head` at the end of the wait. A timeout is not a
   failed check.

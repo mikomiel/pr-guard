@@ -1,11 +1,18 @@
 package backend
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/mikomiel/pr-guard/internal/checks"
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/forge"
@@ -37,16 +44,12 @@ func waitEvent(ctx context.Context, cfg *config.Config, req request) (contract.R
 		args.TimeoutMS < 1 || args.TimeoutMS > 7_200_000 || args.Until != "" && args.Until != contract.UntilSettled {
 		return contract.Response{}, errRequest
 	}
-	// Without until, the backend has no event yet.
-	if cfg.Forge == nil || args.Until == "" {
+	if cfg.Forge == nil {
 		return unavailable, nil
 	}
 	repository, refusal := find(cfg, args.Repository)
 	if refusal != nil {
 		return *refusal, nil
-	}
-	if args.After > 0 { // The backend has given no cursor.
-		return unknownCursor, nil
 	}
 	end := time.Now().Add(time.Duration(args.TimeoutMS) * time.Millisecond)
 	ctx, cancel := context.WithDeadline(ctx, end.Add(waitMargin))
@@ -58,10 +61,19 @@ func waitEvent(ctx context.Context, cfg *config.Config, req request) (contract.R
 	return await(ctx, reader, repository, token, args, end), nil
 }
 
-// await reads until the pull request settles or end has passed. A read that
-// fails is tried again, and is never an event.
+// await reads until it has an event or end has passed. A read that fails is
+// tried again, and is never an event.
 func await(ctx context.Context, reader forge.Reader, repository config.Repository, token secret.Token,
 	args waitArguments, end time.Time) contract.Response {
+	// Only a JobReader can name the run and the attempt of a result. Without
+	// one there is no ci_completed, and so no cursor.
+	jobReader, hasJobs := reader.(forge.JobReader)
+	switch {
+	case !hasJobs && args.Until == "":
+		return unavailable
+	case !hasJobs && args.After > 0:
+		return unknownCursor
+	}
 	rev := contract.Revision{Repository: repository.Alias, PullRequest: args.PullRequest}
 	event := func(name string) contract.Response {
 		return contract.Response{Outcome: contract.OK, Data: contract.Event{Revision: rev, Cursor: args.After, Event: name}}
@@ -70,23 +82,37 @@ func await(ctx context.Context, reader forge.Reader, repository config.Repositor
 		last := !time.Now().Before(end)
 		pull, lost := reader.Pull(ctx, repository.Repository, args.PullRequest)
 		err, settled := lost, false
+		var done *contract.Event
 		switch {
 		case errors.Is(lost, forge.ErrNotFound) && rev.Head == "":
 			return contract.Response{Outcome: contract.Refused, Reason: contract.NotFound, Field: "pull_request"}
 		case lost == nil:
 			rev.Head = pull.Head
-			settled, err = isSettled(ctx, reader, repository, pull, rev, token)
+			if args.After > 0 && args.After&^maxEntry != cursorMark(repository.Repository, rev.PullRequest, rev.Head) {
+				return unknownCursor
+			}
+			if args.Until == contract.UntilSettled {
+				settled, err = isSettled(ctx, reader, repository, pull, rev, token)
+			} else {
+				done, err = completed(ctx, jobReader, repository, rev, args.After)
+				// A result that was not read is not one that is not there.
+				lost = err
+			}
 		}
 		// More requests would not help, and a rate limit asks for none.
 		if errors.Is(err, forge.ErrNotPermitted) || errors.Is(err, forge.ErrRateLimited) {
 			return unavailable
 		}
-		if settled {
+		switch {
+		case settled:
 			return event(contract.EventSettled)
+		case done != nil:
+			return contract.Response{Outcome: contract.OK, Data: *done}
 		}
 		// Only a read that began at end or later can give a timeout.
 		if last {
-			// A timeout names the head at the end of the wait.
+			// A timeout names the head at the end of the wait, and says that
+			// nothing happened.
 			if lost != nil {
 				return unavailable
 			}
@@ -115,4 +141,59 @@ func isSettled(ctx context.Context, reader forge.Reader, repository config.Repos
 	}
 	state, err := pullState(ctx, reader, repository, pull, rev, token)
 	return state.NextStep != "" && state.NextStep != contract.NextWait, err
+}
+
+// A cursor is the ID of the status entry that ended a job, below a mark of the
+// repository, pull request and commit. So it is all that a later wait needs,
+// and IDs of the entries of a commit only grow. Together they fit the 53 bits of
+// a cursor.
+const (
+	entryBits = 20
+	markBits  = 53 - entryBits
+	maxEntry  = 1<<entryBits - 1
+)
+
+func cursorMark(repository string, number int64, head string) int64 {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s %d %s", strings.ToLower(repository), number, head))
+	return int64(binary.BigEndian.Uint64(sum[:])>>(64-markBits)) << entryBits
+}
+
+var errEntry = errors.New("a status entry has too large an ID for a cursor")
+
+// completed returns the event of the oldest current result after the cursor
+// after whose run can be proven, or nil. Current is the newest entry of a name,
+// as in ci_status. So a job that ends late has a new, higher ID, and a result
+// that another run or attempt replaced is never reported.
+func completed(ctx context.Context, reader forge.JobReader, repository config.Repository, rev contract.Revision,
+	after int64) (*contract.Event, error) {
+	entries, err := reader.Statuses(ctx, repository.Repository, rev.Head)
+	if err != nil {
+		return nil, err
+	}
+	var ended []forge.Status
+	for _, entry := range checks.Newest(entries) {
+		if entry.ID > after&maxEntry && entry.Conclusion != contract.ConclusionPending {
+			ended = append(ended, entry)
+		}
+	}
+	slices.SortFunc(ended, func(a, b forge.Status) int { return cmp.Compare(a.ID, b.ID) })
+	jobOf := reader.Jobs(ctx, repository.Repository, rev.PullRequest, rev.Head)
+	// Oldest first, so a wait reads no more runs than its event needs.
+	for _, entry := range ended {
+		job, proven, err := jobOf(entry)
+		// A later event would move the cursor past this one.
+		if err != nil {
+			return nil, err
+		}
+		// Another conclusion: the job was started again after the entry.
+		if !proven || job.Conclusion != entry.Conclusion {
+			continue
+		}
+		if entry.ID > maxEntry {
+			return nil, errEntry
+		}
+		return &contract.Event{Revision: rev, RunID: job.Run, Attempt: job.Attempt, Event: contract.EventCompleted,
+			Cursor: cursorMark(repository.Repository, rev.PullRequest, rev.Head) | entry.ID}, nil
+	}
+	return nil, nil
 }
