@@ -31,6 +31,27 @@ const (
 
 const defaultCheckTime = 30 * time.Second
 
+const maxStartSeconds = 7 * 24 * 60 * 60
+
+// parseWaiting reads the keys of one repository that only next_step uses.
+func parseWaiting(entry map[string]any, where string, r *Repository) error {
+	if value, found := entry["waiting_checks"]; found {
+		names, ok := texts(value)
+		if !ok || !isCheckList(names) {
+			return errors.New("key waiting_checks" + where + " must be a list of 1 to 50 different check names without space at the start or end")
+		}
+		r.WaitingChecks = names
+	}
+	if value, found := entry["start_limit_seconds"]; found {
+		seconds, ok := value.(int64)
+		if !ok || seconds < 1 || seconds > maxStartSeconds {
+			return fmt.Errorf("key start_limit_seconds%s must be a number from 1 to %d", where, maxStartSeconds)
+		}
+		r.StartLimit = time.Duration(seconds) * time.Second
+	}
+	return nil
+}
+
 // Check is one entry of [[checks]].
 type Check struct {
 	Name    string

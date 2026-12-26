@@ -83,7 +83,15 @@ func TestNew(t *testing.T) {
 func TestPull(t *testing.T) {
 	good := `{"number":7,"state":"open","merged":false,"draft":true,"head":{"sha":"` + sha + `"},"base":{"ref":"main"},"more":1}`
 	var body string
+	at := func(commit string) string {
+		return `[{"ref":"refs/pull/7/head","object":{"sha":"` + commit + `"}}]`
+	}
+	refs := at(sha)
 	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/sub/api/v1/repos/o/r.x/git/refs/pull/7/head" {
+			io.WriteString(w, refs)
+			return
+		}
 		if r.URL.Path != "/sub/api/v1/repos/o/r.x/pulls/7" || r.Header.Get("Authorization") != "token "+marker ||
 			r.Header.Get("Accept") != "application/json" || r.Header.Get("User-Agent") != "pr-guard" {
 			w.WriteHeader(http.StatusTeapot)
@@ -109,6 +117,37 @@ func TestPull(t *testing.T) {
 		_, err := c.Pull(t.Context(), "o/r.x", 7)
 		check(t, err, forge.ErrInvalid)
 	}
+	// Only true says that there is no conflict.
+	for value, want := range map[string]string{"true": forge.ConflictNone, "false": forge.ConflictUnknown, "null": forge.ConflictUnknown} {
+		body = strings.Replace(good, `"more":1`, `"mergeable":`+value+`,"updated_at":"2030-01-02T04:04:05+01:00"`, 1)
+		got, err := c.Pull(t.Context(), "o/r.x", 7)
+		if err != nil || got.Conflict != want || !got.Changed.Equal(time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)) {
+			t.Errorf("%s: %+v, %v", value, got, err)
+		}
+	}
+	// Without the ref at the head, the facts can be those of an older head.
+	body = strings.Replace(good, `"more":1`, `"mergeable":true,"updated_at":"2030-01-02T03:04:05Z"`, 1)
+	for _, refs = range []string{at(strings.Repeat("b", 40)), strings.Replace(at(sha), "head", "header", 1), `[]`, `{}`, `x`} {
+		got, err := c.Pull(t.Context(), "o/r.x", 7)
+		if err != nil || got.Conflict != forge.ConflictUnknown || !got.Changed.IsZero() {
+			t.Errorf("ref %s: %+v, %v", refs, got, err)
+		}
+	}
+	// The ref is read first: a push that Forgejo handles between the two reads
+	// does not prove the facts of the pull request.
+	moving := at(strings.Repeat("b", 40))
+	moved := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/head") {
+			io.WriteString(w, moving)
+			return
+		}
+		moving = at(sha)
+		io.WriteString(w, body)
+	})
+	if got, err := moved.Pull(t.Context(), "o/r.x", 7); err != nil || got.Conflict != forge.ConflictUnknown {
+		t.Errorf("late ref: %+v, %v", got, err)
+	}
+	refs = at(sha)
 	sha256 := strings.Repeat("a", 64)
 	body = strings.Replace(good, sha, sha256, 1)
 	if got, err := c.Pull(t.Context(), "o/r.x", 7); err != nil || got.Head != sha256 {
@@ -257,8 +296,8 @@ func TestCaptured(t *testing.T) {
 			t.Fatalf("%s: %s: %d rows, %v", file, reply.Request, len(got), err)
 		}
 		for i, s := range got {
-			want := forge.Status{ID: int64(sent[i]["id"].(float64)), Name: sent[i]["context"].(string),
-				Conclusion: conclude(sent[i]["status"].(string), sent[i]["description"].(string))}
+			conclusion, _ := conclude(sent[i]["status"].(string), sent[i]["description"].(string))
+			want := forge.Status{ID: int64(sent[i]["id"].(float64)), Name: sent[i]["context"].(string), Conclusion: conclusion}
 			// Only an entry of Actions has a link.
 			if sent[i]["creator"] == nil {
 				want.Link = sent[i]["target_url"].(string)
@@ -295,14 +334,19 @@ func TestReviews(t *testing.T) {
 		rows = append(rows, strings.Replace(reviewRow, `"id":1`, `"id":`+strconv.Itoa(id), 1))
 		want = append(want, forge.Review{ID: int64(id), State: forge.ReviewComment})
 	}
-	// Every state, and two reviews that are not submitted. They count for the
-	// whole list and then stay in the driver.
+	// Every state. A draft counts for the whole list and then stays in the
+	// driver.
 	for i, state := range []string{"APPROVED", "PENDING", "REQUEST_CHANGES", "REQUEST_REVIEW"} {
 		row := strings.Replace(reviewRow, `"id":1`, `"id":`+strconv.Itoa(61+i), 1)
 		rows = append(rows, strings.Replace(row, "COMMENT", state, 1))
 	}
-	want = append(want, forge.Review{ID: 61, State: forge.ReviewApproved},
-		forge.Review{ID: 63, State: forge.ReviewChangesRequested})
+	// A user, a deleted user and a team.
+	rows[60] = strings.Replace(rows[60], `{`, `{"user":{"id":5},`, 1)
+	rows[62] = strings.Replace(rows[62], `{`, `{"user":{"id":-1},`, 1)
+	rows[63] = strings.Replace(rows[63], `{`, `{"user":null,`, 1)
+	want = append(want, forge.Review{ID: 61, State: forge.ReviewApproved, Author: 5},
+		forge.Review{ID: 63, State: forge.ReviewChangesRequested},
+		forge.Review{ID: 64, State: forge.ReviewRequested})
 	body, count = "["+strings.Join(rows, ",")+"]", "64"
 	got, err := c.Reviews(t.Context(), "o/r", 7)
 	if err != nil || !reflect.DeepEqual(got, want) {
@@ -355,11 +399,11 @@ func TestCapturedReviews(t *testing.T) {
 		if err := json.Unmarshal(reply.Body, &sent); err != nil {
 			t.Fatal(err)
 		}
-		submitted := 0
+		kept := 0
 		for _, row := range sent {
 			row["body"], row["comments_count"] = "", 0
-			if row["state"] != "REQUEST_REVIEW" && row["state"] != "PENDING" {
-				submitted++
+			if row["state"] != "PENDING" {
+				kept++
 			}
 		}
 		body, err := json.Marshal(sent)
@@ -371,7 +415,7 @@ func TestCapturedReviews(t *testing.T) {
 			w.Write(body)
 		})
 		got, err := c.Reviews(t.Context(), "o/r", 11)
-		if err != nil || len(got) != submitted {
+		if err != nil || len(got) != kept {
 			t.Fatalf("%s: %d rows, %v", reply.Request, len(got), err)
 		}
 		lists++
