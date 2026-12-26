@@ -24,6 +24,12 @@ const (
 	apiVersion   = "2026-03-10"
 	requestLimit = 20 * time.Second
 	maxBody      = 16 << 20 // a check run holds up to 64 KiB of text of its app
+	maxRows      = 10000
+	pageSize     = 100
+	maxReads     = 3
+	// GitHub cuts the check runs of a commit after this many check suites, and a
+	// search of workflow runs after this many runs. Each run has its own suite.
+	searchLimit = 1000
 )
 
 var token = regexp.MustCompile(`^[!-~]+$`)

@@ -17,10 +17,11 @@ import (
 // run.
 func TestPushCallers(t *testing.T) {
 	want := map[string]int{
-		`internal/gitcmd/gitcmd.go "push"`:  1, // The list of subcommands.
-		`internal/gitcmd/process.go "push"`: 1, // It may use the network.
-		`internal/publish/push.go "push"`:   1, // Push itself.
-		`internal/publish/push.go Push`:     1, // Its declaration.
+		`internal/gitcmd/gitcmd.go "push"`:       1, // The list of subcommands.
+		`internal/gitcmd/process.go "push"`:      1, // It may use the network.
+		`internal/forge/github/checks.go "push"`: 1, // The name of a GitHub event.
+		`internal/publish/push.go "push"`:        1, // Push itself.
+		`internal/publish/push.go Push`:          1, // Its declaration.
 		// The test backend, which the program does not import.
 		`internal/sandbox/forge/forge.go Push`: 1, // Its own method.
 		`internal/sandbox/publish.go "push"`:   2,

@@ -65,10 +65,11 @@ see its stderr:
 
 ## Built-in backend
 
-`--config FILE` selects the built-in backend. **It is experimental.** It reads a
-Forgejo server that its [configuration file](#configuration-file) names, with `GET`
-requests only. It needs Forgejo 17 or later. It has no other forge and no write
-operation yet. The plan is in
+`--config FILE` selects the built-in backend. **It is experimental.** It reads the
+Forgejo server or [github.com](#github), as its
+[configuration file](#configuration-file) says, with `GET` requests only. It needs
+Forgejo 17 or later. GitHub Enterprise Server is not supported, and nothing writes to
+GitHub yet. The plan is in
 [#106](https://github.com/mikomiel/pr-guard/issues/106).
 
 ```sh
@@ -109,7 +110,7 @@ All operations but `lanes` need [`[forge]`](#forge), and each request reads the 
 | `not_found`, field `repository` | No entry has the alias. |
 | `invalid_request` with `missing_field`, field `repository` | The request names no repository, and the file does not have exactly one. |
 | `not_found`, field `pull_request` | The forge finds no pull request with this number, or the number is an issue. A forge also answers so for a repository that the token cannot see. |
-| `backend_unavailable` | No `[forge]`, no token, a rejected token, a forge that cannot be reached, an answer that is not valid, or more than 4 minutes for the request. |
+| `backend_unavailable` | No `[forge]`, no token, a rejected token or a missing permission, a rate limit, a renamed repository on GitHub, a forge that cannot be reached, an answer that is not valid, or more than 4 minutes for the request. No request is sent again after a rate limit. |
 
 This option is supported on Linux and macOS. `FILE` must be the absolute path of a
 regular file, otherwise the command fails before it reads any input. Each backend
@@ -149,14 +150,17 @@ replaces a review text of more than 64 KiB, and one with terminal codes other th
 colors.
 
 `findings` is absent if pr-guard cannot read all reviews. This is also so while another
-user has a review that is not submitted: Forgejo counts it but does not send it.
+user has a review that is not submitted: Forgejo counts it but does not send it. On
+GitHub, `findings` is always absent: pr-guard does not read its reviews yet.
 
 ### Required checks
 
-`status` and `ci_status` read every commit status of the head and use these rules:
+`status` and `ci_status` read the results of the head. The first and the last rule
+below hold for both forges. The others are about Forgejo, where the results are the
+commit statuses. For GitHub, also read [its rules](#results-on-github).
 
 - Only the required checks decide `status`. Each one matches by its exact name, and
-  its newest entry counts. A required name without an entry is `pending`. Without any
+  its newest entry counts (for GitHub, see below). A required name without an entry is `pending`. Without any
   required check, `status` is never `success`: it stays `pending`, so do not wait for it.
 - A required name must belong to one workflow job only. Workflows that share the name
   write one result, and the last one to report can hide a failure.
@@ -166,6 +170,32 @@ user has a review that is not submitted: Forgejo counts it but does not send it.
 - A commit status names neither the pull request nor its base. A result of the same
   commit can come from another pull request.
 - Anyone who may write statuses can set a required name, also to `success`.
+
+### Results on GitHub
+
+The results of a commit are its check runs, its commit statuses and its workflow runs.
+They give one result for each name:
+
+- GitHub numbers these separately, so of the current results of one name the worst one
+  counts: `failure`, `canceled`, `pending`, `success`, `skipped`, in this order. Two
+  jobs with one name, or a check run and a status with one name, must both pass.
+- A later run of a workflow for the same event, branch and head repository replaces an
+  earlier one and its jobs. A job that the later run skipped keeps its earlier result.
+  A skipped run replaces nothing. While a run is tried again, its finished jobs are
+  `pending`.
+- A run that failed or waits, and has no job that shows it, is an entry with the name
+  of the workflow.
+- `neutral` and `skipped` are `skipped`, so a required check with such a result does
+  not pass, although GitHub lets it pass. `stale` is `canceled`. `action_required` is
+  `pending`. `timed_out`, `startup_failure` and a value that pr-guard does not know are
+  `failure`.
+- A workflow that GitHub did not start, for example because of a path filter, has no
+  entry: a required name of it stays `pending`.
+- A result of the same commit can come from another pull request. A later run of
+  another pull request from the same branch also replaces an earlier one, also a
+  failed one.
+- A commit with 1000 check suites or workflow runs or more is refused, because GitHub
+  cuts these lists.
 
 ## Configuration file
 
@@ -186,7 +216,7 @@ alias = "sample"
 | `forge` | The table [`[forge]`](#forge). It can be absent. |
 | `repositories` | A list of tables, one for each repository. It can be absent. |
 | `repositories.alias` | Required. An [alias](contract.md#repositories) that no other entry has. |
-| `repositories.repository` | Required with `[forge]`, otherwise an error. `owner/name` on the forge: each part has letters, digits, `.`, `_` or `-` and is not `.` or `..`. No two entries can have the same one, also in another case. |
+| `repositories.repository` | Required with `[forge]`, otherwise an error. `owner/name` on the forge: each part has letters, digits, `.`, `_` or `-` and is not `.` or `..`. A GitHub owner has no `.` and starts with a letter or digit. No two entries can have the same one, also in another case. |
 | `repositories.required_checks` | Only with `[forge]`. It can be absent. 1 to 50 different check names, not empty, without space at the start or end. |
 | `checks` | A list of [`[[checks]]`](#checks) tables, one for each command. It can be absent. |
 | `repositories.checks` | Only with `[forge]`. Names from `[[checks]]`, each once, in the order in which they run. It can be absent. |
@@ -203,9 +233,10 @@ and the permissions are not checked at all.
 
 ### Forge
 
-The built-in backend reads the Forgejo server of this table. The token must be able to
-read the configured repositories and their pull requests. The tested scope is
-`read:repository`. No operation writes yet: only `config check` reads the write token.
+The built-in backend reads the forge of this table. The token must be able to
+read the configured repositories and their pull requests. On Forgejo, the tested scope
+is `read:repository`. For GitHub, see [below](#github). No operation writes yet: only
+`config check` reads the write token.
 pr-guard uses no proxy from the environment.
 
 ```toml
@@ -226,8 +257,8 @@ With `[forge]`, `kind`, `url` and `token` are required.
 
 | Key | Meaning |
 | --- | --- |
-| `forge.kind` | `"forgejo"`. No other forge is supported. |
-| `forge.url` | An `https` URL without user, query or fragment. `http` is accepted only for `localhost` or a loopback address. |
+| `forge.kind` | `"forgejo"` or `"github"`. One file has one forge. |
+| `forge.url` | The web address: an `https` URL without user, query or fragment. `http` is accepted only for `localhost` or a loopback address. For `"github"` it must be `https://github.com`. |
 | `forge.token` | Where the token is, with exactly one of `file` and `command`. The configuration file never holds the token. |
 | `forge.token.file` | The absolute path of a file with the token. Your account or root must own it, and its group and others must have no access (`chmod go= FILE`). |
 | `forge.token.command` | A list of arguments that prints the token. The first one is the absolute path of the program. No shell runs it. |
@@ -244,6 +275,52 @@ The token is one line of printable ASCII without spaces, of at most 4 KiB; one n
 its end is removed. The command starts in `/` with `PATH=/usr/local/bin:/usr/bin:/bin`
 and nothing else of your environment. To set more, use a wrapper script. Its stderr is
 discarded. Reading a token works on Linux and macOS only.
+
+#### GitHub
+
+```toml
+version = 1
+
+[forge]
+kind = "github"
+url = "https://github.com"
+token = { file = "/etc/pr-guard/github-token" }
+
+[[repositories]]
+alias = "sample"
+repository = "owner/name"
+required_checks = ["checks"]
+```
+
+A required name is the name of a check run, as the pull request page shows it without
+the workflow name, or the context of a commit status.
+As on the pull request page, the jobs of a workflow run count only if `push`,
+`pull_request`, `pull_request_review`, `pull_request_target`, `deployment`,
+`deployment_status` or GitHub itself (`dynamic`) started it. A manual or scheduled run
+does not count.
+
+To use the login of `gh`, give a `command` instead of the file. The command gets no
+`HOME`, so point it at a script of two lines, with your home directory:
+
+```shell
+#!/bin/sh
+HOME=/home/you exec /usr/bin/gh auth token
+```
+
+pr-guard reads check runs with GitHub's Checks API. A fine-grained personal access token
+[cannot call it](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#fine-grained-personal-access-tokens-limitations):
+it has no "Checks" permission. GitHub documents that public results can be read without
+that permission.
+
+| Repository | Token |
+| --- | --- |
+| Public | A fine-grained token with read access to the repository, or a classic token. |
+| Private | A classic token with the scope `repo`, or a GitHub App installation token with read access to "Pull requests", "Checks", "Commit statuses" and "Actions". |
+
+A classic token with `repo` can also write, so protect it. If a token cannot read one of
+the lists, GitHub answers with an error and pr-guard refuses the read. This was not
+measured with a fine-grained token on a private repository. pr-guard never takes such an
+error for an empty list.
 
 ### Checks
 
