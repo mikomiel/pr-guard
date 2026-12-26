@@ -284,6 +284,18 @@ func TestSettleWorkspace(t *testing.T) {
 	if got, p, err := f.settle(); got != Unproven || p == nil || err != nil {
 		t.Errorf("dropped: %v %v %v", got, p, err)
 	}
+	// The remote decides first: here it cannot be read, and then it has the
+	// commit below a newer one.
+	f.down.Store(true)
+	if got, p, err := f.settle(); got != Unreadable || p == nil || err != nil {
+		t.Errorf("dropped, no remote: %v %v %v", got, p, err)
+	}
+	f.down.Store(false)
+	recorded := f.git(work, "rev-parse", "HEAD@{2}")
+	f.git(work, "push", "--quiet", f.server, f.git(work, "commit-tree", "-m", "newer", "-p", recorded, recorded+"^{tree}")+":refs/heads/topic")
+	if got, p, err := f.settle(); got != Pushed || p == nil || p.Commit != recorded || err != nil {
+		t.Errorf("dropped, pushed: %v %v %v", got, p, err)
+	}
 
 	// A later publication that made no commit gives way to the one below it.
 	f = committedOnly(t)

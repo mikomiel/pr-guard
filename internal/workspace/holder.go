@@ -34,7 +34,7 @@ func load(records *store.Dir, handle string) (record, error) {
 		return record{}, errDamaged
 	}
 	for p := entry.Publication; p != nil; p = p.Previous {
-		if p.Request.Snapshot == "" || p.Request.ExpectedTip == "" || (p.Commit == "") != (p.Parent == "") {
+		if p.Request.Snapshot == "" || p.Request.ExpectedTip == "" || (p.Commit != "" || p.Parent != "") && !(contract.IsCommit(p.Commit) && contract.IsCommit(p.Parent)) {
 			return record{}, errDamaged
 		}
 	}

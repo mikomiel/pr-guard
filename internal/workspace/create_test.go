@@ -487,7 +487,8 @@ func TestDamagedPublication(t *testing.T) {
 	for name, change := range map[string][2]string{
 		"no snapshot":           {`"snapshot":"s"`, `"snapshot":""`},
 		"no expected tip":       {`"expected_tip":"absent"`, `"expected_tip":""`},
-		"commit without parent": {`"publication":{`, `"publication":{"commit":"c",`},
+		"commit without parent": {`"publication":{`, `"publication":{"commit":"` + entry.Base + `",`},
+		"names, not commits":    {`"publication":{`, `"publication":{"commit":"HEAD","parent":"HEAD",`},
 		"damaged below":         {`"publication":{`, `"publication":{"previous":{"request":{}},`},
 		"unknown field":         {`"publication":{`, `"publication":{"x":1,`},
 	} {

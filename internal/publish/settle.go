@@ -32,7 +32,7 @@ const (
 	Unproven   Outcome = iota // Writes are refused.
 	Unreadable                // The remote cannot be read. Writes are refused.
 	Local                     // The commit is only in the workspace.
-	Pushed                    // The remote branch has the commit. The record is closed.
+	Pushed                    // The remote branch has the commit. The caller closes the record.
 	NoCommit                  // No commit was made.
 )
 
@@ -57,7 +57,7 @@ func Start(req contract.PublishRequest, below *workspace.Pending) *workspace.Pen
 //
 // It pushes nothing, makes no commit and writes no file of the work tree. It
 // updates the index if a crash left it behind HEAD, and returns the record to
-// store, which is nil if nothing is left. Unresolved stays set for Unproven,
+// store, which is nil if no commit is left. Unresolved stays set for Unproven,
 // Unreadable and Local of p itself; a record below p is closed. With an error,
 // the outcome is Unproven.
 func Settle(ctx context.Context, repo gitcmd.Repo, d Delivery, p *workspace.Pending, tip string) (Outcome, *workspace.Pending, error) {
@@ -73,32 +73,21 @@ func Settle(ctx context.Context, repo gitcmd.Repo, d Delivery, p *workspace.Pend
 		return Unproven, p, workspace.Hide(ctx, errSettle, err)
 	}
 	head := strings.TrimSpace(out)
-	// A commit that is the remote tip was made, wherever HEAD is now.
-	for p != nil && (p.Commit == "" || p.Parent == head && p.Commit != tip) {
-		// HEAD can be the parent again after a push. Only the remote can tell.
-		if p.Commit != "" && tip != contract.TipAbsent {
-			if !fullID(tip) {
-				return Unreadable, p, nil
-			}
-			switch found, err := d.below(ctx, p.Commit, tip); {
-			case err != nil:
-				return Unreadable, p, nil
-			case found:
-				return Pushed, p, nil
-			}
+	// Only the remote can tell whether a commit arrived there. The workspace can
+	// have dropped it since.
+	found := NoCommit
+	for ; p != nil; p = p.Previous {
+		if p.Commit == "" {
+			continue
 		}
-		p = p.Previous
+		if found = d.look(ctx, p.Commit, tip); found != Local || p.Parent != head {
+			break
+		}
 	}
 	if p == nil {
 		return NoCommit, nil, nil
 	}
 	switch {
-	case head != p.Commit && tip != p.Commit:
-		if found, err := d.contains(ctx, p.Commit, head); err != nil {
-			return Unproven, p, workspace.Hide(ctx, errSettle, err)
-		} else if !found {
-			return Unproven, p, nil
-		}
 	case head == p.Commit && p.Before != nil:
 		if err := w.finish(ctx, p); errors.Is(err, gitcmd.ErrIndexLocked) {
 			return Unproven, p, gitcmd.ErrIndexLocked
@@ -110,22 +99,34 @@ func Settle(ctx context.Context, repo gitcmd.Repo, d Delivery, p *workspace.Pend
 		done := *p
 		done.Before = nil // Later changes of the index are of the user.
 		p = &done
+	case head != p.Commit && found == Local:
+		if below, err := d.contains(ctx, p.Commit, head); err != nil {
+			return Unproven, p, workspace.Hide(ctx, errSettle, err)
+		} else if !below {
+			return Unproven, p, nil
+		}
 	}
+	return found, p, nil
+}
+
+// look says where the remote branch has the commit: Pushed, Unreadable, or Local
+// if it does not have it.
+func (d Delivery) look(ctx context.Context, commit, tip string) Outcome {
 	switch {
-	case tip == p.Commit:
-		return Pushed, p, nil
+	case tip == commit:
+		return Pushed
 	case tip == contract.TipAbsent:
-		return Local, p, nil
+		return Local
 	case !fullID(tip):
-		return Unreadable, p, nil
+		return Unreadable
 	}
-	switch found, err := d.below(ctx, p.Commit, tip); {
+	switch found, err := d.below(ctx, commit, tip); {
 	case err != nil:
-		return Unreadable, p, nil
+		return Unreadable
 	case found:
-		return Pushed, p, nil
+		return Pushed
 	}
-	return Local, p, nil
+	return Local
 }
 
 // finish is the end of Commit after HEAD has moved. It records the commit in the
