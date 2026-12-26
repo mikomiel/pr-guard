@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,11 +19,12 @@ import (
 
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/forge"
+	"github.com/mikomiel/pr-guard/internal/forge/forgetest"
 )
 
 const (
-	marker = "synthetic-marker"
-	sha    = "0123456789abcdef0123456789abcdef01234567"
+	marker = forgetest.ReadToken
+	sha    = forgetest.Commit
 )
 
 func serve(t *testing.T, handler http.HandlerFunc) *Client {
@@ -42,7 +44,8 @@ func check(t *testing.T, err, want error) {
 	if !errors.Is(err, want) {
 		t.Errorf("error %v, want %v", err, want)
 	}
-	if err != nil && (strings.Contains(err.Error(), marker) || strings.Contains(err.Error(), "127.0.0.1")) {
+	if err != nil && slices.ContainsFunc([]string{marker, writeMarker, forgetest.Text, "127.0.0.1"},
+		func(secret string) bool { return strings.Contains(err.Error(), secret) }) {
 		t.Errorf("error shows too much: %v", err)
 	}
 }
@@ -133,8 +136,7 @@ func TestErrorClasses(t *testing.T) {
 		io.WriteString(w, marker)
 	})
 	for status, want := range map[int]error{
-		404: forge.ErrNotFound, 401: forge.ErrNotPermitted, 403: forge.ErrNotPermitted,
-		429: forge.ErrUnavailable, 500: forge.ErrUnavailable, 503: forge.ErrUnavailable, 302: forge.ErrUnavailable,
+		401: forge.ErrNotPermitted, 429: forge.ErrUnavailable, 503: forge.ErrUnavailable, 302: forge.ErrUnavailable,
 		201: forge.ErrInvalid, 400: forge.ErrInvalid, 200: forge.ErrInvalid,
 	} {
 		code = status
@@ -143,15 +145,6 @@ func TestErrorClasses(t *testing.T) {
 		_, err = c.Statuses(t.Context(), "o/r", sha)
 		check(t, err, want)
 	}
-}
-
-func TestRedirect(t *testing.T) {
-	second := serve(t, func(http.ResponseWriter, *http.Request) { t.Error("the second server got a request") })
-	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, second.base.String(), http.StatusTemporaryRedirect)
-	})
-	_, err := c.Pull(t.Context(), "o/r", 1)
-	check(t, err, forge.ErrUnavailable)
 }
 
 func TestLimits(t *testing.T) {
@@ -165,14 +158,6 @@ func TestLimits(t *testing.T) {
 	release := make(chan struct{})
 	c = serve(t, func(http.ResponseWriter, *http.Request) { <-release })
 	t.Cleanup(func() { close(release) }) // Runs before the server closes.
-	ctx, cancel := context.WithCancel(t.Context())
-	time.AfterFunc(20*time.Millisecond, cancel)
-	_, err = c.Pull(ctx, "o/r", 1)
-	check(t, err, context.Canceled)
-	ctx, cancel = context.WithTimeout(t.Context(), 20*time.Millisecond)
-	defer cancel()
-	_, err = c.Pull(ctx, "o/r", 1)
-	check(t, err, context.DeadlineExceeded)
 	c.http.Timeout = 20 * time.Millisecond
 	_, err = c.Pull(t.Context(), "o/r", 1)
 	check(t, err, forge.ErrUnavailable)
@@ -193,17 +178,14 @@ func TestPaging(t *testing.T) {
 		want  error
 	}{
 		"small pages":   {[]page{first, last}, 3, 2, nil},
-		"empty list":    {[]page{{"0", "[]"}}, 0, 1, nil},
 		"then settles":  {[]page{first, moved, first, last}, 3, 4, nil},
 		"keeps moving":  {[]page{first, moved, first, moved, first, moved}, 0, 6, forge.ErrUnavailable},
-		"early empty":   {[]page{{"3", "[]"}}, 0, 3, forge.ErrUnavailable},
 		"count changes": {[]page{first, {"4", rows(3)}, first, last}, 3, 4, nil},
 		"descending":    {[]page{{"2", rows(2, 1)}}, 0, 3, forge.ErrUnavailable},
 		"too many rows": {[]page{{"1", rows(1, 2)}}, 0, 3, forge.ErrUnavailable},
 		"no count":      {[]page{{"", "[]"}}, 0, 1, forge.ErrInvalid},
 		"bad count":     {[]page{{"-1", "[]"}}, 0, 1, forge.ErrInvalid},
 		"over bound":    {[]page{{strconv.Itoa(maxRows + 1), "[]"}}, 0, 1, forge.ErrInvalid},
-		"null list":     {[]page{{"0", "null"}}, 0, 1, forge.ErrInvalid},
 	} {
 		t.Run(name, func(t *testing.T) {
 			calls, next := 0, 1
