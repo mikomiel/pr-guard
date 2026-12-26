@@ -42,49 +42,13 @@ func Commit(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, req contr
 
 // record moves HEAD to the commit and updates the index of the workspace.
 func (w writer) record(ctx context.Context, d draft) (string, error) {
-	nextIndex := filepath.Join(w.temp, "next")
 	step("lock")
-	// From here, no other Git command can change the index, switch the branch or
-	// start a merge.
-	index := filepath.Join(w.repo.GitDir, "index")
-	lock, err := os.OpenFile(index+".lock", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
-	if errors.Is(err, fs.ErrExist) {
-		return "", gitcmd.ErrIndexLocked
-	}
+	lock, err := w.lockIndex()
 	if err != nil {
 		return "", err
 	}
-	replaced := false
-	defer func() {
-		lock.Close()
-		if !replaced {
-			os.Remove(index + ".lock")
-		}
-	}()
-	for _, name := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"} {
-		if _, err := os.Lstat(filepath.Join(w.repo.GitDir, name)); !errors.Is(err, fs.ErrNotExist) {
-			return "", refuse("a merge, cherry-pick or revert is not finished")
-		}
-	}
-	// Git refuses the index of the workspace while the lock exists, so it works
-	// on a copy.
-	// The copy keeps the time of the index, by which Git finds file status that is
-	// too new to be trusted.
-	written, err := os.Stat(index)
-	if err != nil {
-		return "", err
-	}
-	data, err := os.ReadFile(index)
-	if err == nil {
-		err = os.WriteFile(nextIndex, data, 0o600)
-	}
-	if err == nil {
-		err = os.Chtimes(nextIndex, written.ModTime(), written.ModTime())
-	}
-	if err != nil {
-		return "", err
-	}
-	now, err := w.entries(ctx, nextIndex)
+	defer lock.close()
+	now, err := w.entries(ctx, lock.next)
 	if err != nil {
 		return "", err
 	}
@@ -92,7 +56,7 @@ func (w writer) record(ctx context.Context, d draft) (string, error) {
 		return "", ErrStale
 	}
 	// The compare and swap below sees only the commit, not the branch.
-	branch, err := w.run(ctx, nextIndex, nil, "rev-parse", "--symbolic-full-name", "HEAD")
+	branch, err := w.run(ctx, lock.next, nil, "rev-parse", "--symbolic-full-name", "HEAD")
 	if err != nil {
 		return "", err
 	}
@@ -100,23 +64,17 @@ func (w writer) record(ctx context.Context, d draft) (string, error) {
 		return "", ErrStale
 	}
 	// Only named paths differ from the commit. The others keep their entries.
-	if _, err := w.run(ctx, nextIndex, d.info, "update-index", "-z", "--index-info"); err != nil {
+	if _, err := w.run(ctx, lock.next, d.info, "update-index", "-z", "--index-info"); err != nil {
 		return "", err
 	}
-	if data, err = os.ReadFile(nextIndex); err == nil {
-		_, err = lock.Write(data)
-	}
-	if err == nil {
-		err = lock.Close()
-	}
-	if err != nil {
+	if err := lock.fill(); err != nil {
 		return "", err
 	}
 
 	step("ref")
-	if _, err := w.run(ctx, nextIndex, nil, "update-ref", "HEAD", d.commit, d.head); err != nil {
+	if _, err := w.run(ctx, lock.next, nil, "update-ref", "HEAD", d.commit, d.head); err != nil {
 		// Git can fail or be stopped after the move, so look.
-		tip, readErr := w.run(context.WithoutCancel(ctx), nextIndex, nil, "rev-parse", "--verify", "HEAD")
+		tip, readErr := w.run(context.WithoutCancel(ctx), lock.next, nil, "rev-parse", "--verify", "HEAD")
 		switch {
 		case readErr != nil:
 			return d.commit, errors.Join(err, readErr)
@@ -126,9 +84,83 @@ func (w writer) record(ctx context.Context, d draft) (string, error) {
 			return "", ErrStale
 		}
 	}
-	if err := os.Rename(index+".lock", index); err != nil {
+	if err := lock.replace(); err != nil {
 		return d.commit, err
 	}
-	replaced = true
 	return d.commit, nil
+}
+
+// indexLock is index.lock of the workspace with a copy of the index. From
+// lockIndex to close, no other Git command can change the index, switch the
+// branch or start a merge.
+type indexLock struct {
+	index, next string // The index and the copy that Git can change.
+	file        *os.File
+	replaced    bool
+}
+
+func (w writer) lockIndex() (_ *indexLock, err error) {
+	l := &indexLock{index: filepath.Join(w.repo.GitDir, "index"), next: filepath.Join(w.temp, "next")}
+	l.file, err = os.OpenFile(l.index+".lock", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
+	if errors.Is(err, fs.ErrExist) {
+		return nil, gitcmd.ErrIndexLocked
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			l.close()
+		}
+	}()
+	for _, name := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"} {
+		if _, err := os.Lstat(filepath.Join(w.repo.GitDir, name)); !errors.Is(err, fs.ErrNotExist) {
+			return nil, refuse("a merge, cherry-pick or revert is not finished")
+		}
+	}
+	// Git refuses the index of the workspace while the lock exists, so it works
+	// on a copy.
+	// The copy keeps the time of the index, by which Git finds file status that is
+	// too new to be trusted.
+	written, err := os.Stat(l.index)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(l.index)
+	if err == nil {
+		err = os.WriteFile(l.next, data, 0o600)
+	}
+	if err == nil {
+		err = os.Chtimes(l.next, written.ModTime(), written.ModTime())
+	}
+	if err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+// fill writes the copy into the lock file.
+func (l *indexLock) fill() error {
+	data, err := os.ReadFile(l.next)
+	if err == nil {
+		_, err = l.file.Write(data)
+	}
+	if err == nil {
+		err = l.file.Close()
+	}
+	return err
+}
+
+// replace makes the filled lock file the index.
+func (l *indexLock) replace() error {
+	err := os.Rename(l.index+".lock", l.index)
+	l.replaced = err == nil
+	return err
+}
+
+func (l *indexLock) close() {
+	l.file.Close()
+	if !l.replaced {
+		os.Remove(l.index + ".lock")
+	}
 }

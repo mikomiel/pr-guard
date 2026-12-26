@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -41,7 +40,9 @@ var (
 
 // Delivery is one commit and the branch that it is for.
 type Delivery struct {
-	Hooks  hook.Runner      // Git, the private clone and the directory of the checks.
+	// Git, the private clone and the directory of the checks. The checks and the
+	// push hold its lock file open.
+	Hooks  hook.Runner
 	Remote workspace.Remote // With the write token. Its branch is the target branch.
 	Branch string           // Without "refs/heads/". Never the target branch.
 	Commit string           // A full commit ID.
@@ -49,8 +50,7 @@ type Delivery struct {
 	// contract.TipAbsent. Target is the tip of the target branch.
 	Expected, Target string
 	Checks           []hook.Check
-	NoChecks         bool     // The operator has none. It must say so.
-	Keep             *os.File // A lock file that the push holds open.
+	NoChecks         bool // The operator has none. It must say so.
 }
 
 // Push runs the checks on every commit that is new and pushes the commit, once
@@ -110,7 +110,7 @@ func Push(ctx context.Context, d Delivery) (string, error) {
 	env := append(d.Remote.Env(), "GIT_CONFIG_COUNT=4",
 		"GIT_CONFIG_KEY_2=http."+d.Remote.URL+".extraHeader", "GIT_CONFIG_VALUE_2=Connection: close",
 		"GIT_CONFIG_KEY_3=http.version", "GIT_CONFIG_VALUE_3=HTTP/1.1")
-	d.git(ctx, gitcmd.Command{Env: env, Limit: pushLimit, Keep: d.Keep,
+	d.git(ctx, gitcmd.Command{Env: env, Limit: pushLimit, Keep: d.Hooks.Keep,
 		// Git takes a local ref that is named like the ID before the commit. No
 		// ref name has a "^".
 		Args: []string{"push", "--quiet", d.Remote.URL, d.Commit + "^{commit}:" + d.ref()}})
