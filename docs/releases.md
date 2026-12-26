@@ -37,7 +37,17 @@ that `TestConformance` and `TestBuiltWorkflow` build.
 The inputs of a release build are the tagged commit, the Go version, the modules in
 `go.mod` with their checksums in `go.sum`, and the flags in
 [scripts/build_release.sh](../scripts/build_release.sh).
-Replace `X.Y.Z` with the release, and check the checksums and the provenance:
+
+`gh` must be logged in (`gh auth login`), and the `gh attestation verify` command
+below needs GitHub CLI 2.68.0 or later. Without them, download the archive and
+`SHA256SUMS` from the [release page](https://github.com/mikomiel/pr-guard/releases/latest)
+and check only the checksums. They do not prove who built the archive. The macOS programs
+are not notarized by Apple, so macOS can block a copy that you download with a browser.
+Use `gh` there.
+
+Replace `X.Y.Z` with the release and `linux_amd64` with your platform. Check the
+checksums and the provenance, and stop if a check fails. The last two commands need Go
+and Git:
 
 ```sh
 gh release download vX.Y.Z --repo mikomiel/pr-guard
@@ -49,6 +59,8 @@ tar -xzf pr-guard_X.Y.Z_linux_amd64.tar.gz
 go version -m pr-guard_X.Y.Z_linux_amd64/pr-guard
 git ls-remote https://github.com/mikomiel/pr-guard refs/tags/vX.Y.Z
 ```
+
+The program is `pr-guard_X.Y.Z_linux_amd64/pr-guard`.
 
 `go version -m` shows the Go version in its first line, the release in the `mod`
 line and each module with its checksum in a `dep` line. In the `build` lines,
