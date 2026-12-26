@@ -62,14 +62,7 @@ func ProveLanded(ctx context.Context, run *gitcmd.Runner, dir string, c Commits)
 		}
 	}
 
-	ancestor := func(old, tip string) (bool, error) {
-		_, err := git("", "merge-base", "--is-ancestor", old, tip)
-		// Not errors.As: a refusal of the clone can wrap an exit status 1.
-		if exit, ok := err.(*gitcmd.ExitError); ok && exit.Code == 1 {
-			return false, nil
-		}
-		return err == nil, err
-	}
+	ancestor := func(old, tip string) (bool, error) { return IsAncestor(ctx, run, dir, old, tip) }
 	landed, err := ancestor(c.Head, c.Target)
 	if err != nil {
 		return Unknown, err
@@ -138,6 +131,16 @@ func ProveLanded(ctx context.Context, run *gitcmd.Runner, dir string, c Commits)
 		}
 	}
 	return SameResult, nil
+}
+
+// IsAncestor reports whether the history of tip has old, in the clone in dir.
+func IsAncestor(ctx context.Context, run *gitcmd.Runner, dir, old, tip string) (bool, error) {
+	_, err := run.Run(ctx, gitcmd.Command{Repo: gitcmd.Repo{Dir: dir}, Args: []string{"merge-base", "--is-ancestor", old, tip}})
+	// Not errors.As: a refusal of the clone can wrap an exit status 1.
+	if exit, ok := err.(*gitcmd.ExitError); ok && exit.Code == 1 {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // parents yields every directory above a path of a tree.
