@@ -1,7 +1,6 @@
 package github
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,10 +11,11 @@ import (
 	"testing"
 
 	"github.com/mikomiel/pr-guard/internal/forge"
+	"github.com/mikomiel/pr-guard/internal/forge/forgetest"
 )
 
 const (
-	head   = "0123456789abcdef0123456789abcdef01234567"
+	head   = forgetest.Commit
 	repo   = "owner/name"
 	secret = "synthetic-token"
 	root   = "/repos/" + repo
@@ -125,10 +125,6 @@ func TestPull(t *testing.T) {
 	if pull, err := read(body); err != nil || pull != want {
 		t.Fatalf("%+v, %v", pull, err)
 	}
-	merged := strings.NewReplacer(`"state": "open"`, `"state": "closed"`, `"merged": false`, `"merged": true`).Replace(body)
-	if pull, err := read(merged); err != nil || pull.State != "merged" {
-		t.Errorf("merged: %+v, %v", pull, err)
-	}
 	sha256 := strings.Repeat("a", 64)
 	if pull, err := read(strings.Replace(body, head, sha256, 1)); err != nil || pull.Head != sha256 {
 		t.Errorf("SHA-256: %+v, %v", pull, err)
@@ -165,12 +161,9 @@ func TestReplies(t *testing.T) {
 		answer answer
 		want   error
 	}{
-		"not found":      {answer{code: 404}, forge.ErrNotFound},
 		"bad token":      {answer{code: 401}, forge.ErrNotPermitted},
 		"forbidden":      {answer{code: 403, header: map[string]string{"X-RateLimit-Remaining": "4999"}}, forge.ErrNotPermitted},
 		"too many":       {answer{code: 429}, forge.ErrUnavailable},
-		"server":         {answer{code: 502}, forge.ErrUnavailable},
-		"renamed":        {answer{code: 301, header: map[string]string{"Location": "/elsewhere"}}, forge.ErrUnavailable},
 		"old version":    {answer{code: 410}, forge.ErrInvalid},
 		"not JSON":       {answer{body: "<" + text}, forge.ErrInvalid},
 		"accepted":       {answer{code: 202, body: "{}"}, forge.ErrInvalid},
@@ -185,15 +178,10 @@ func TestReplies(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 			continue
 		}
-		for _, hidden := range []string{text, secret, "owner", "127.0.0.1", "elsewhere"} {
+		for _, hidden := range []string{text, secret, "owner", "127.0.0.1"} {
 			if strings.Contains(err.Error(), hidden) {
 				t.Errorf("%s: the error holds %q: %v", name, hidden, err)
 			}
 		}
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if _, err := serve(t, nil).Pull(ctx, repo, 7); !errors.Is(err, context.Canceled) {
-		t.Errorf("canceled: %v", err)
 	}
 }

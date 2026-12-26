@@ -1,6 +1,7 @@
 package forgejo
 
 import (
+	"cmp"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -30,6 +31,15 @@ var states = map[string][2]string{
 	contract.ConclusionSkipped:  {"skipped", ""},
 }
 
+// reviewWords is how Forgejo says each state of a review.
+var reviewWords = map[string]string{
+	forge.ReviewApproved:         "APPROVED",
+	forge.ReviewComment:          "COMMENT",
+	forge.ReviewChangesRequested: "REQUEST_CHANGES",
+	forgetest.NotSubmitted:       "PENDING",
+	forgetest.UnknownState:       "LATER",
+}
+
 func suiteReader(t *testing.T, c forgetest.Case) (forge.Reader, forgetest.Server) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if c.Stall != nil {
@@ -53,7 +63,25 @@ func suiteReader(t *testing.T, c forgetest.Case) (forge.Reader, forgetest.Server
 			w.Header().Set("X-Total-Count", "0")
 			io.WriteString(w, "null")
 		case r.URL.Path == "/api/v1/repos/o/r/pulls/7":
-			io.WriteString(w, `{"number":7,"state":"open","merged":false,"draft":true,"head":{"sha":"`+forgetest.Commit+`"},"base":{"ref":"main"}}`)
+			state := cmp.Or(c.State, contract.StateOpen)
+			if state == contract.StateMerged {
+				state = contract.StateClosed
+			}
+			fmt.Fprintf(w, `{"number":7,"state":"%s","merged":%t,"draft":%t,"head":{"sha":"%s"},"base":{"ref":"main"}}`,
+				state, c.State == contract.StateMerged, !c.Ready, forgetest.Commit)
+		case r.URL.Path == "/api/v1/repos/o/r/pulls/7/reviews":
+			var list []string
+			for i, review := range c.Reviews {
+				body, _ := json.Marshal(review.Body)
+				list = append(list, fmt.Sprintf(`{"id":%d,"state":"%s","commit_id":"%s","dismissed":%t,"body":%s,"comments_count":%d}`,
+					i+1, reviewWords[review.State], review.Commit, review.Dismissed, body, review.LineComments))
+			}
+			w.Header().Set("X-Total-Count", strconv.Itoa(len(list)))
+			// The driver sends no page, so the answer is the whole list.
+			if fault == forgetest.MissingPage {
+				list = list[:min(2, len(list))]
+			}
+			io.WriteString(w, "["+strings.Join(list, ",")+"]")
 		case r.URL.Path != "/api/v1/repos/o/r/statuses/"+forgetest.Commit:
 			w.WriteHeader(http.StatusNotFound)
 		default:
@@ -82,7 +110,9 @@ func suiteReader(t *testing.T, c forgetest.Case) (forge.Reader, forgetest.Server
 	if err != nil {
 		t.Fatal(err)
 	}
-	return client, forgetest.Server{Address: server.URL}
+	// The reviews come with one request, and their line comments as a count.
+	whole := c.Fault != forgetest.MissingPage || len(c.Reviews) <= 2
+	return client, forgetest.Server{Address: server.URL, Whole: whole}
 }
 
 func suiteWriter(t *testing.T, c forgetest.Case) (forge.Writer, forgetest.Server) {

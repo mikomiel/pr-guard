@@ -48,12 +48,12 @@ type NewPull struct{ Head, Base, Title, Body string }
 // repo is a repository name in the form of the kind of the forge.
 type Reader interface {
 	Pull(ctx context.Context, repo string, number int64) (Pull, error)
-	// Statuses returns the entries that count for the commit, those of one name
-	// oldest first. A driver can leave out an entry that a later one replaces, and
-	// can give one entry for a name that has several, if its forge does not say
-	// which is newer. An entry does not repeat the commit. A driver gives the
-	// conclusion of the entry itself, so a failed entry is a failure if its name is required, even if the
-	// forge lets it fail.
+	// Statuses returns the entries that count for the commit, in any order. A
+	// driver can leave out an entry that a later one replaces, and can give one
+	// entry for a name that has several, if its forge does not say which is
+	// newer. An entry does not repeat the commit. A driver gives the conclusion
+	// of the entry itself, so a failed entry is a failure if its name is
+	// required, even if the forge lets it fail.
 	Statuses(ctx context.Context, repo, commit string) ([]Status, error)
 	// Reviews returns every submitted review of a pull request and every request
 	// for one that has no answer. A review that is not submitted never leaves
@@ -98,18 +98,18 @@ const (
 type Review struct {
 	ID     int64  // the newest review has the largest
 	State  string // a Review constant
-	Commit string // the commit ID that was reviewed
+	Commit string // the commit ID that was reviewed, or empty
 	// Author is equal for two reviews of one user. 0: not known, also for a
 	// request to a team. A client never sees it.
 	Author       int64
-	Dismissed    bool
+	Dismissed    bool // State then need not be what the review was
 	Body         string
 	LineComments int64 // comments on lines, which Body does not have
 }
 
 // Status is one entry of the check results of a commit.
 type Status struct {
-	ID         int64 // of the entries of a name, the newest has the largest
+	ID         int64 // positive and of one entry; the newest of a name has the largest
 	Name       string
 	Conclusion string // a contract.Conclusion constant
 	// Link names the job that wrote the entry, in a form that only the driver

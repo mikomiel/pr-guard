@@ -98,31 +98,24 @@ func TestPull(t *testing.T) {
 		}
 		io.WriteString(w, body)
 	})
-	for _, test := range []struct{ old, new, state string }{
-		{"", "", "open"},
-		{`"open"`, `"closed"`, "closed"},
-		{`"open","merged":false`, `"closed","merged":true`, "merged"},
-		{`"merged":false`, `"merged":true`, ""},
-		{`"open"`, `"other"`, ""},
-		{`"number":7`, `"number":8`, ""},
-		{`"merged":false,`, ``, ""},
-		{`"merged":false`, `"merged":null`, ""},
-		{`"draft":true,`, ``, ""},
-		{`"draft":true`, `"draft":null`, ""},
-		{`"merged":false`, `"merged":"false"`, ""},
-		{`"number":7`, `"number":7,"number":7`, ""},
-		{sha, sha[:39], ""},
-		{`"main"`, `""`, ""},
-		{good, `null`, ""},
-		{`"more":1}`, `"more":1}x`, ""},
+	for _, change := range [][2]string{
+		{`"merged":false`, `"merged":true`},
+		{`"open"`, `"other"`},
+		{`"number":7`, `"number":8`},
+		{`"merged":false,`, ``},
+		{`"merged":false`, `"merged":null`},
+		{`"draft":true,`, ``},
+		{`"draft":true`, `"draft":null`},
+		{`"merged":false`, `"merged":"false"`},
+		{`"number":7`, `"number":7,"number":7`},
+		{sha, sha[:39]},
+		{`"main"`, `""`},
+		{good, `null`},
+		{`"more":1}`, `"more":1}x`},
 	} {
-		body = strings.Replace(good, test.old, test.new, 1)
-		got, err := c.Pull(t.Context(), "o/r.x", 7)
-		if test.state == "" {
-			check(t, err, forge.ErrInvalid)
-		} else if want := (forge.Pull{Number: 7, Head: sha, Base: "main", State: test.state, Draft: true}); err != nil || got != want {
-			t.Errorf("%s: %+v, %v", body, got, err)
-		}
+		body = strings.Replace(good, change[0], change[1], 1)
+		_, err := c.Pull(t.Context(), "o/r.x", 7)
+		check(t, err, forge.ErrInvalid)
 	}
 	// Only true says that there is no conflict.
 	for value, want := range map[string]string{"true": forge.ConflictNone, "false": forge.ConflictUnknown, "null": forge.ConflictUnknown} {
@@ -221,7 +214,6 @@ func TestPaging(t *testing.T) {
 		calls int
 		want  error
 	}{
-		"small pages":   {[]page{first, last}, 3, 2, nil},
 		"then settles":  {[]page{first, moved, first, last}, 3, 4, nil},
 		"keeps moving":  {[]page{first, moved, first, moved, first, moved}, 0, 6, forge.ErrUnavailable},
 		"count changes": {[]page{first, {"4", rows(3)}, first, last}, 3, 4, nil},
@@ -361,9 +353,7 @@ func TestReviews(t *testing.T) {
 		t.Errorf("%+v, %v", got, err)
 	}
 	for name, test := range map[string]struct{ body, count string }{
-		"a missing row":  {"[" + reviewRow + "]", "2"},
 		"a row too many": {"[" + reviewRow + "]", "0"},
-		"null":           {"null", "0"},
 		"no count":       {"[]", ""},
 	} {
 		body, count = test.body, test.count
@@ -374,7 +364,7 @@ func TestReviews(t *testing.T) {
 		}
 	}
 	for _, change := range [][2]string{
-		{`"id":1,`, ``}, {`"state":"COMMENT",`, ``}, {`"COMMENT"`, `"OTHER"`}, {`"commit_id":"",`, ``},
+		{`"id":1,`, ``}, {`"state":"COMMENT",`, ``}, {`"commit_id":"",`, ``},
 		{`"dismissed":false,`, ``}, {`"body":"",`, ``}, {`,"comments_count":0`, ``}, {`:0}`, `:-1}`},
 	} {
 		body, count = "["+strings.Replace(reviewRow, change[0], change[1], 1)+"]", "1"

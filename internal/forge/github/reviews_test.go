@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -74,27 +73,6 @@ func lineRow(id, review int) string {
 	return fmt.Sprintf(`{"id":%d,"pull_request_review_id":%d}`, id, review)
 }
 
-func TestReviews(t *testing.T) {
-	client := sheets(t, map[string][]sheet{
-		reviewList: {{body: rowsOf(reviewRow(1, "APPROVED", ""), reviewRow(2, "CHANGES_REQUESTED", "no"),
-			reviewRow(3, "COMMENTED", ""), reviewRow(4, "DISMISSED", "old"), reviewRow(5, "PENDING", "draft"),
-			`{"id":6,"state":"COMMENTED","commit_id":null,"body":"gone"}`)}},
-		commentList: {{body: rowsOf(lineRow(10, 3), lineRow(11, 3), lineRow(12, 5), lineRow(13, 2),
-			`{"id":14,"pull_request_review_id":null}`)}},
-	})
-	got, err := client.Reviews(t.Context(), repo, 7)
-	want := []forge.Review{
-		{ID: 1, State: forge.ReviewApproved, Commit: head},
-		{ID: 2, State: forge.ReviewChangesRequested, Commit: head, Body: "no", LineComments: 1},
-		{ID: 3, State: forge.ReviewComment, Commit: head, LineComments: 2},
-		{ID: 4, State: forge.ReviewComment, Commit: head, Dismissed: true, Body: "old"},
-		{ID: 6, State: forge.ReviewComment, Body: "gone"},
-	}
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Errorf("%+v, %v", got, err)
-	}
-}
-
 // Every list is read whole, or the answer is an error: never a shorter list.
 func TestReviewsErrors(t *testing.T) {
 	good := rowsOf(reviewRow(1, "COMMENTED", ""))
@@ -102,16 +80,12 @@ func TestReviewsErrors(t *testing.T) {
 		reviews, comments sheet
 		want              error
 	}{
-		"reviews forbidden":     {sheet{code: 403}, sheet{body: "[]"}, forge.ErrNotPermitted},
-		"comments forbidden":    {sheet{body: good}, sheet{code: 403}, forge.ErrNotPermitted},
-		"no list":               {sheet{body: "null"}, sheet{body: "[]"}, forge.ErrInvalid},
-		"no comment list":       {sheet{body: good}, sheet{body: "null"}, forge.ErrInvalid},
-		"an empty page of more": {sheet{body: "[]", more: true}, sheet{body: "[]"}, forge.ErrInvalid},
-		"no ID":                 {sheet{body: rowsOf(reviewRow(0, "COMMENTED", ""))}, sheet{body: "[]"}, forge.ErrInvalid},
-		"an unknown state":      {sheet{body: rowsOf(reviewRow(1, "LATER", ""))}, sheet{body: "[]"}, forge.ErrInvalid},
-		"no commit":             {sheet{body: `[{"id":1,"state":"COMMENTED","body":""}]`}, sheet{body: "[]"}, forge.ErrInvalid},
-		"no body":               {sheet{body: `[{"id":1,"state":"COMMENTED","commit_id":null}]`}, sheet{body: "[]"}, forge.ErrInvalid},
-		"a comment of no key":   {sheet{body: good}, sheet{body: `[{"id":1}]`}, forge.ErrInvalid},
+		"comments forbidden":  {sheet{body: good}, sheet{code: 403}, forge.ErrNotPermitted},
+		"no comment list":     {sheet{body: good}, sheet{body: "null"}, forge.ErrInvalid},
+		"no ID":               {sheet{body: rowsOf(reviewRow(0, "COMMENTED", ""))}, sheet{body: "[]"}, forge.ErrInvalid},
+		"no commit":           {sheet{body: `[{"id":1,"state":"COMMENTED","body":""}]`}, sheet{body: "[]"}, forge.ErrInvalid},
+		"no body":             {sheet{body: `[{"id":1,"state":"COMMENTED","commit_id":null}]`}, sheet{body: "[]"}, forge.ErrInvalid},
+		"a comment of no key": {sheet{body: good}, sheet{body: `[{"id":1}]`}, forge.ErrInvalid},
 	} {
 		client := sheets(t, map[string][]sheet{reviewList: {test.reviews}, commentList: {test.comments}})
 		if got, err := client.Reviews(t.Context(), repo, 7); !errors.Is(err, test.want) || got != nil {

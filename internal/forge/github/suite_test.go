@@ -1,0 +1,158 @@
+package github
+
+import (
+	"cmp"
+	"encoding/json/v2"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/forge"
+	"github.com/mikomiel/pr-guard/internal/forge/forgetest"
+)
+
+func TestSuite(t *testing.T) { forgetest.TestReader(t, suiteReader) }
+
+// checkWords is how GitHub says each conclusion: status and conclusion.
+var checkWords = map[string][2]string{
+	contract.ConclusionPending:  {"queued", ""},
+	contract.ConclusionSuccess:  {"completed", "success"},
+	contract.ConclusionFailure:  {"completed", "failure"},
+	contract.ConclusionCanceled: {"completed", "cancelled"},
+	contract.ConclusionSkipped:  {"completed", "skipped"},
+}
+
+// reviewWords is how GitHub says each state of a review.
+var reviewWords = map[string]string{
+	forge.ReviewApproved:         "APPROVED",
+	forge.ReviewComment:          "COMMENTED",
+	forge.ReviewChangesRequested: "CHANGES_REQUESTED",
+	forgetest.NotSubmitted:       "PENDING",
+	forgetest.UnknownState:       "LATER",
+}
+
+// checkRows has a check run and its workflow run for each entry. The entries of
+// one name are runs of one workflow, so a later one replaces the earlier ones.
+func checkRows(entries []forge.Status) (checkRuns, workflows []string) {
+	var names []string
+	for i, entry := range entries {
+		if !slices.Contains(names, entry.Name) {
+			names = append(names, entry.Name)
+		}
+		id, state := i+1, checkWords[entry.Conclusion]
+		checkRuns = append(checkRuns, job(id, entry.Name, state[0], state[1], id))
+		row := strings.Replace(run(id, state[0], state[1]), `"workflow_id":1`,
+			fmt.Sprintf(`"workflow_id":%d`, slices.Index(names, entry.Name)+1), 1)
+		workflows = append(workflows, row)
+	}
+	return checkRuns, workflows
+}
+
+func reviewRows(reviews []forge.Review) (rows, lines []string) {
+	lines = []string{`{"id":1,"pull_request_review_id":null}`}
+	for i, review := range reviews {
+		state, commit := reviewWords[review.State], "null"
+		if review.Dismissed {
+			state = "DISMISSED"
+		}
+		if review.Commit != "" {
+			commit = `"` + review.Commit + `"`
+		}
+		body, _ := json.Marshal(review.Body)
+		rows = append(rows, fmt.Sprintf(`{"id":%d,"state":"%s","commit_id":%s,"body":%s}`, i+1, state, commit, body))
+		for range review.LineComments {
+			lines = append(lines, lineRow(len(lines)+1, i+1))
+		}
+	}
+	return rows, lines
+}
+
+func suiteReader(t *testing.T, c forgetest.Case) (forge.Reader, forgetest.Server) {
+	const path = "/repos/" + forgetest.Repo
+	checkRuns, workflows := checkRows(c.Entries)
+	reviews, comments := reviewRows(c.Reviews)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if c.Stall != nil {
+			c.Stall()
+		}
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		fault := c.Fault
+		if page > 1 && fault == forgetest.FailedPage {
+			fault = forgetest.ServerError
+		}
+		// rows is the page of a list, and more says that another one follows.
+		rows := func(all []string) (string, int, bool) {
+			total, from, more := len(all), 2*(page-1), 2*page < len(all)
+			switch {
+			case page > 1 && fault == forgetest.MissingPage:
+				from, more = total, true
+			case page > 1 && fault == forgetest.RepeatedPage:
+				from = 0
+			case page > 1 && fault == forgetest.MovingTotal:
+				total = min(2*page, total)
+			}
+			return "[" + strings.Join(all[min(from, len(all)):min(from+2, len(all))], ",") + "]", total, more
+		}
+		counted := func(key string, all []string) {
+			list, total, _ := rows(all)
+			fmt.Fprintf(w, `{"sha":"%s","total_count":%d,"%s":%s}`, forgetest.Commit, total, key, list)
+		}
+		linked := func(all []string) {
+			list, _, more := rows(all)
+			if more {
+				w.Header().Set("Link", `<https://elsewhere.invalid/?page=9>; rel="next"`)
+			}
+			io.WriteString(w, list)
+		}
+		code := map[forgetest.Fault]int{forgetest.Missing: 404, forgetest.Denied: 403, forgetest.ServerError: 500}[fault]
+		switch {
+		case code != 0:
+			w.WriteHeader(code)
+			io.WriteString(w, forgetest.Text)
+		case fault == forgetest.LostRequest:
+			panic(http.ErrAbortHandler)
+		case fault == forgetest.Redirect:
+			http.Redirect(w, r, c.Redirect, http.StatusTemporaryRedirect)
+		case fault == forgetest.NoData:
+			io.WriteString(w, "null")
+		case r.URL.Path == path+"/pulls/7":
+			state := cmp.Or(c.State, contract.StateOpen)
+			if state == contract.StateMerged {
+				state = contract.StateClosed
+			}
+			fmt.Fprintf(w, `{"number":7,"state":"%s","merged":%t,"draft":%t,"head":{"sha":"%s"},"base":{"ref":"main","repo":{"full_name":"%s"}}}`,
+				state, c.State == contract.StateMerged, !c.Ready, forgetest.Commit, forgetest.Repo)
+		case r.URL.Path == path+"/pulls/7/reviews":
+			linked(reviews)
+		case r.URL.Path == path+"/pulls/7/comments":
+			linked(comments)
+		case r.URL.Path == path+"/commits/"+forgetest.Commit+"/check-suites":
+			fmt.Fprintf(w, `{"total_count":%d}`, len(checkRuns))
+		case r.URL.Path == path+"/commits/"+forgetest.Commit+"/check-runs":
+			counted("check_runs", checkRuns)
+		case r.URL.Path == path+"/commits/"+forgetest.Commit+"/status":
+			counted("statuses", nil)
+		case r.URL.Path == path+"/actions/runs":
+			counted("workflow_runs", workflows)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client, err := New("https://github.com", forgetest.ReadToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.base, err = url.Parse(server.URL); err != nil {
+		t.Fatal(err)
+	}
+	// The lists of reviews and of line comments have no total.
+	return client, forgetest.Server{Address: server.URL, Whole: c.Fault == forgetest.MovingTotal}
+}
