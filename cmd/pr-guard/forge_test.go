@@ -51,6 +51,16 @@ func TestConfigCheckToken(t *testing.T) {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q", want, code, out, diag)
 		}
 	}
+	write := command("echo "+value) + "\nwrite_token = { file = \"" + token + "x\" }"
+	if code, _, diag := check(t.Context(), write); code != 3 || diag != "pr-guard: key forge.write_token: the token file does not exist\n" {
+		t.Errorf("write token: exit %d, stderr %q", code, diag)
+	}
+	for other, want := range map[string]string{value: "keys forge.token and forge.write_token must not give the same token", value + "x": ""} {
+		write = command("echo "+value) + "\nwrite_token = " + command("echo "+other+";:")
+		if _, _, diag := check(t.Context(), write); want == "" && diag != "" || want != "" && diag != "pr-guard: "+want+"\n" {
+			t.Errorf("two tokens: stderr %q", diag)
+		}
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if code, out, diag := check(ctx, command("echo "+value)); code != 130 || out != "{\"outcome\":\"canceled\"}\n" || diag != "pr-guard: canceled\n" {

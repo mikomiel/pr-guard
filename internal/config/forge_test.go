@@ -130,3 +130,24 @@ func TestForgeErrors(t *testing.T) {
 			"key required_checks in entry 1 of repositories must be a list of 1 to 50 different check names without space at the start or end")
 	}
 }
+
+func TestForgeWriteToken(t *testing.T) {
+	cfg, err := Load(write(t, head+kind+at+token+"write_token = { file = \"/synthetic/write\" }"))
+	if err != nil || !reflect.DeepEqual(cfg.Forge.WriteToken, &secret.Source{File: "/synthetic/write"}) {
+		t.Fatalf("%+v, %v", cfg, err)
+	}
+	const same = "keys forge.token and forge.write_token must not name the same token"
+	for _, test := range []struct{ read, write, want string }{
+		{`{ file = "/synthetic/token" }`, `{ file = "/synthetic//token" }`, same},
+		{`{ command = ["/p", "a"] }`, `{ command = ["/p", "a"], timeout_seconds = 1 }`, same},
+		{`{ command = ["/p", "read"] }`, `{ command = ["/p", "write"] }`, ""},
+		{`{ file = "/synthetic/token" }`, `"marker"`, "key forge.write_token must be a table with file or command"},
+		{`{ file = "/synthetic/token" }`, `{ file = "marker" }`, "key forge.write_token.file must be an absolute path"},
+		{`{ file = "/synthetic/token" }`, `{ marker = 1 }`, "unknown key marker in forge.write_token"},
+	} {
+		_, err := Load(write(t, head+kind+at+"token = "+test.read+"\nwrite_token = "+test.write))
+		if got := fmt.Sprint(err); test.want == "" && err != nil || test.want != "" && got != test.want {
+			t.Errorf("%s: %v", test.write, err)
+		}
+	}
+}
