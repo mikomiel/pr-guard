@@ -1,0 +1,819 @@
+[
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/statuses/fcd33974268a28c22668dd09cc5134dd46a4d253?sort=highestindex (queued, no runner yet)",
+  "status": 200,
+  "body": [
+   {
+    "id": 1,
+    "status": "pending",
+    "context": "Case / queued (pull_request)",
+    "description": "Waiting to run",
+    "target_url": "/example/widget/actions/runs/1/jobs/0",
+    "created_at": "2026-12-26T03:28:58+01:00",
+    "creator": null
+   }
+  ]
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/fcd33974268a28c22668dd09cc5134dd46a4d253/status (queued, no runner yet)",
+  "status": 200,
+  "body": {
+   "state": "pending",
+   "sha": "fcd33974268a28c22668dd09cc5134dd46a4d253",
+   "total_count": 1,
+   "statuses": [
+    {
+     "id": 1,
+     "status": "pending",
+     "context": "Case / queued (pull_request)",
+     "description": "Waiting to run",
+     "target_url": "/example/widget/actions/runs/1/jobs/0",
+     "created_at": "2026-12-26T03:28:58+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/statuses/2c8e255d97c47e517067f002a2b5ef086e6b816f?sort=highestindex (running)",
+  "status": 200,
+  "body": [
+   {
+    "id": 1,
+    "status": "pending",
+    "context": "Case / running (pull_request)",
+    "description": "Waiting to run",
+    "target_url": "/example/widget/actions/runs/2/jobs/0",
+    "created_at": "2026-12-26T03:29:09+01:00",
+    "creator": null
+   },
+   {
+    "id": 2,
+    "status": "pending",
+    "context": "Case / running (pull_request)",
+    "description": "Has started running",
+    "target_url": "/example/widget/actions/runs/2/jobs/0",
+    "created_at": "2026-12-26T03:29:09+01:00",
+    "creator": null
+   }
+  ]
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/2c8e255d97c47e517067f002a2b5ef086e6b816f/status (running)",
+  "status": 200,
+  "body": {
+   "state": "pending",
+   "sha": "2c8e255d97c47e517067f002a2b5ef086e6b816f",
+   "total_count": 1,
+   "statuses": [
+    {
+     "id": 2,
+     "status": "pending",
+     "context": "Case / running (pull_request)",
+     "description": "Has started running",
+     "target_url": "/example/widget/actions/runs/2/jobs/0",
+     "created_at": "2026-12-26T03:29:09+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/statuses/9399c5cabd83f2bf356ea8d1fd89513b2a57bd2e?sort=highestindex (second waits for first)",
+  "status": 200,
+  "body": [
+   {
+    "id": 1,
+    "status": "pending",
+    "context": "Case / first (pull_request)",
+    "description": "Waiting to run",
+    "target_url": "/example/widget/actions/runs/3/jobs/0",
+    "created_at": "2026-12-26T03:29:36+01:00",
+    "creator": null
+   },
+   {
+    "id": 2,
+    "status": "pending",
+    "context": "Case / second (pull_request)",
+    "description": "Blocked by required conditions",
+    "target_url": "/example/widget/actions/runs/3/jobs/1",
+    "created_at": "2026-12-26T03:29:36+01:00",
+    "creator": null
+   },
+   {
+    "id": 3,
+    "status": "pending",
+    "context": "Case / first (pull_request)",
+    "description": "Has started running",
+    "target_url": "/example/widget/actions/runs/3/jobs/0",
+    "created_at": "2026-12-26T03:29:37+01:00",
+    "creator": null
+   }
+  ]
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/9399c5cabd83f2bf356ea8d1fd89513b2a57bd2e/status (second waits for first)",
+  "status": 200,
+  "body": {
+   "state": "pending",
+   "sha": "9399c5cabd83f2bf356ea8d1fd89513b2a57bd2e",
+   "total_count": 2,
+   "statuses": [
+    {
+     "id": 2,
+     "status": "pending",
+     "context": "Case / second (pull_request)",
+     "description": "Blocked by required conditions",
+     "target_url": "/example/widget/actions/runs/3/jobs/1",
+     "created_at": "2026-12-26T03:29:36+01:00"
+    },
+    {
+     "id": 3,
+     "status": "pending",
+     "context": "Case / first (pull_request)",
+     "description": "Has started running",
+     "target_url": "/example/widget/actions/runs/3/jobs/0",
+     "created_at": "2026-12-26T03:29:37+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/statuses/9a35de1e57d561280e99106e75da9c41396e382f?sort=highestindex (passed)",
+  "status": 200,
+  "body": [
+   {
+    "id": 1,
+    "status": "pending",
+    "context": "Case / passed (pull_request)",
+    "description": "Waiting to run",
+    "target_url": "/example/widget/actions/runs/4/jobs/0",
+    "created_at": "2026-12-26T03:30:06+01:00",
+    "creator": null
+   },
+   {
+    "id": 2,
+    "status": "pending",
+    "context": "Case / passed (pull_request)",
+    "description": "Has started running",
+    "target_url": "/example/widget/actions/runs/4/jobs/0",
+    "created_at": "2026-12-26T03:30:07+01:00",
+    "creator": null
+   },
+   {
+    "id": 3,
+    "status": "success",
+    "context": "Case / passed (pull_request)",
+    "description": "Successful in 0s",
+    "target_url": "/example/widget/actions/runs/4/jobs/0",
+    "created_at": "2026-12-26T03:30:07+01:00",
+    "creator": null
+   }
+  ]
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/9a35de1e57d561280e99106e75da9c41396e382f/status (passed)",
+  "status": 200,
+  "body": {
+   "state": "success",
+   "sha": "9a35de1e57d561280e99106e75da9c41396e382f",
+   "total_count": 1,
+   "statuses": [
+    {
+     "id": 3,
+     "status": "success",
+     "context": "Case / passed (pull_request)",
+     "description": "Successful in 0s",
+     "target_url": "/example/widget/actions/runs/4/jobs/0",
+     "created_at": "2026-12-26T03:30:07+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/statuses/cbe322a5d907898d79eeafbb0efa71c7c0d2e372?sort=highestindex (failed)",
+  "status": 200,
+  "body": [
+   {
+    "id": 1,
+    "status": "pending",
+    "context": "Case / failed (pull_request)",
+    "description": "Waiting to run",
+    "target_url": "/example/widget/actions/runs/5/jobs/0",
+    "created_at": "2026-12-26T03:30:14+01:00",
+    "creator": null
+   },
+   {
+    "id": 2,
+    "status": "pending",
+    "context": "Case / failed (pull_request)",
+    "description": "Has started running",
+    "target_url": "/example/widget/actions/runs/5/jobs/0",
+    "created_at": "2026-12-26T03:30:15+01:00",
+    "creator": null
+   },
+   {
+    "id": 3,
+    "status": "failure",
+    "context": "Case / failed (pull_request)",
+    "description": "Failing after 0s",
+    "target_url": "/example/widget/actions/runs/5/jobs/0",
+    "created_at": "2026-12-26T03:30:15+01:00",
+    "creator": null
+   }
+  ]
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/cbe322a5d907898d79eeafbb0efa71c7c0d2e372/status (failed)",
+  "status": 200,
+  "body": {
+   "state": "failure",
+   "sha": "cbe322a5d907898d79eeafbb0efa71c7c0d2e372",
+   "total_count": 1,
+   "statuses": [
+    {
+     "id": 3,
+     "status": "failure",
+     "context": "Case / failed (pull_request)",
+     "description": "Failing after 0s",
+     "target_url": "/example/widget/actions/runs/5/jobs/0",
+     "created_at": "2026-12-26T03:30:15+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/statuses/7888f9d8a4a13b8e315ad95a5ac2ff0ced4c0eeb?sort=highestindex (skipped)",
+  "status": 200,
+  "body": [
+   {
+    "id": 1,
+    "status": "pending",
+    "context": "Case / skipped (pull_request)",
+    "description": "Waiting to run",
+    "target_url": "/example/widget/actions/runs/6/jobs/0",
+    "created_at": "2026-12-26T03:30:22+01:00",
+    "creator": null
+   },
+   {
+    "id": 2,
+    "status": "pending",
+    "context": "Case / skipped (pull_request)",
+    "description": "Has started running",
+    "target_url": "/example/widget/actions/runs/6/jobs/0",
+    "created_at": "2026-12-26T03:30:23+01:00",
+    "creator": null
+   },
+   {
+    "id": 3,
+    "status": "success",
+    "context": "Case / skipped (pull_request)",
+    "description": "Has been skipped",
+    "target_url": "/example/widget/actions/runs/6/jobs/0",
+    "created_at": "2026-12-26T03:30:23+01:00",
+    "creator": null
+   }
+  ]
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/7888f9d8a4a13b8e315ad95a5ac2ff0ced4c0eeb/status (skipped)",
+  "status": 200,
+  "body": {
+   "state": "success",
+   "sha": "7888f9d8a4a13b8e315ad95a5ac2ff0ced4c0eeb",
+   "total_count": 1,
+   "statuses": [
+    {
+     "id": 3,
+     "status": "success",
+     "context": "Case / skipped (pull_request)",
+     "description": "Has been skipped",
+     "target_url": "/example/widget/actions/runs/6/jobs/0",
+     "created_at": "2026-12-26T03:30:23+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/statuses/cbe322a5d907898d79eeafbb0efa71c7c0d2e372?sort=highestindex (after another program posts success with the name of the failed job)",
+  "status": 200,
+  "body": [
+   {
+    "id": 1,
+    "status": "pending",
+    "context": "Case / failed (pull_request)",
+    "description": "Waiting to run",
+    "target_url": "/example/widget/actions/runs/5/jobs/0",
+    "created_at": "2026-12-26T03:30:14+01:00",
+    "creator": null
+   },
+   {
+    "id": 2,
+    "status": "pending",
+    "context": "Case / failed (pull_request)",
+    "description": "Has started running",
+    "target_url": "/example/widget/actions/runs/5/jobs/0",
+    "created_at": "2026-12-26T03:30:15+01:00",
+    "creator": null
+   },
+   {
+    "id": 3,
+    "status": "failure",
+    "context": "Case / failed (pull_request)",
+    "description": "Failing after 0s",
+    "target_url": "/example/widget/actions/runs/5/jobs/0",
+    "created_at": "2026-12-26T03:30:15+01:00",
+    "creator": null
+   },
+   {
+    "id": 4,
+    "status": "success",
+    "context": "Case / failed (pull_request)",
+    "description": "posted by another program",
+    "target_url": "",
+    "created_at": "2026-12-26T03:30:30+01:00",
+    "creator": {
+     "login": "example"
+    }
+   }
+  ]
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/cbe322a5d907898d79eeafbb0efa71c7c0d2e372/status (after another program posts success with the name of the failed job)",
+  "status": 200,
+  "body": {
+   "state": "success",
+   "sha": "cbe322a5d907898d79eeafbb0efa71c7c0d2e372",
+   "total_count": 1,
+   "statuses": [
+    {
+     "id": 4,
+     "status": "success",
+     "context": "Case / failed (pull_request)",
+     "description": "posted by another program",
+     "target_url": "",
+     "created_at": "2026-12-26T03:30:30+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/statuses/cddf1580eb5047763428b2272c9d6992a27234c9?sort=highestindex (old head after a newer push)",
+  "status": 200,
+  "body": [
+   {
+    "id": 1,
+    "status": "pending",
+    "context": "Case / canceled (pull_request)",
+    "description": "Waiting to run",
+    "target_url": "/example/widget/actions/runs/7/jobs/0",
+    "created_at": "2026-12-26T03:30:31+01:00",
+    "creator": null
+   },
+   {
+    "id": 2,
+    "status": "pending",
+    "context": "Case / canceled (pull_request)",
+    "description": "Has started running",
+    "target_url": "/example/widget/actions/runs/7/jobs/0",
+    "created_at": "2026-12-26T03:30:31+01:00",
+    "creator": null
+   },
+   {
+    "id": 3,
+    "status": "failure",
+    "context": "Case / canceled (pull_request)",
+    "description": "Has been cancelled",
+    "target_url": "/example/widget/actions/runs/7/jobs/0",
+    "created_at": "2026-12-26T03:30:34+01:00",
+    "creator": null
+   }
+  ]
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/cddf1580eb5047763428b2272c9d6992a27234c9/status (old head after a newer push)",
+  "status": 200,
+  "body": {
+   "state": "failure",
+   "sha": "cddf1580eb5047763428b2272c9d6992a27234c9",
+   "total_count": 1,
+   "statuses": [
+    {
+     "id": 3,
+     "status": "failure",
+     "context": "Case / canceled (pull_request)",
+     "description": "Has been cancelled",
+     "target_url": "/example/widget/actions/runs/7/jobs/0",
+     "created_at": "2026-12-26T03:30:34+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/statuses/623b68f55453af738f3d06dbb55753a2a964a059?sort=highestindex (before the rerun)",
+  "status": 200,
+  "body": [
+   {
+    "id": 1,
+    "status": "pending",
+    "context": "Case / rerun (pull_request)",
+    "description": "Waiting to run",
+    "target_url": "/example/widget/actions/runs/9/jobs/0",
+    "created_at": "2026-12-26T03:30:47+01:00",
+    "creator": null
+   },
+   {
+    "id": 2,
+    "status": "pending",
+    "context": "Case / rerun (pull_request)",
+    "description": "Has started running",
+    "target_url": "/example/widget/actions/runs/9/jobs/0",
+    "created_at": "2026-12-26T03:30:47+01:00",
+    "creator": null
+   },
+   {
+    "id": 3,
+    "status": "failure",
+    "context": "Case / rerun (pull_request)",
+    "description": "Failing after 0s",
+    "target_url": "/example/widget/actions/runs/9/jobs/0",
+    "created_at": "2026-12-26T03:30:47+01:00",
+    "creator": null
+   }
+  ]
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/623b68f55453af738f3d06dbb55753a2a964a059/status (before the rerun)",
+  "status": 200,
+  "body": {
+   "state": "failure",
+   "sha": "623b68f55453af738f3d06dbb55753a2a964a059",
+   "total_count": 1,
+   "statuses": [
+    {
+     "id": 3,
+     "status": "failure",
+     "context": "Case / rerun (pull_request)",
+     "description": "Failing after 0s",
+     "target_url": "/example/widget/actions/runs/9/jobs/0",
+     "created_at": "2026-12-26T03:30:47+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/statuses/623b68f55453af738f3d06dbb55753a2a964a059?sort=highestindex (after a rerun by web page)",
+  "status": 200,
+  "body": [
+   {
+    "id": 1,
+    "status": "pending",
+    "context": "Case / rerun (pull_request)",
+    "description": "Waiting to run",
+    "target_url": "/example/widget/actions/runs/9/jobs/0",
+    "created_at": "2026-12-26T03:30:47+01:00",
+    "creator": null
+   },
+   {
+    "id": 2,
+    "status": "pending",
+    "context": "Case / rerun (pull_request)",
+    "description": "Has started running",
+    "target_url": "/example/widget/actions/runs/9/jobs/0",
+    "created_at": "2026-12-26T03:30:47+01:00",
+    "creator": null
+   },
+   {
+    "id": 3,
+    "status": "failure",
+    "context": "Case / rerun (pull_request)",
+    "description": "Failing after 0s",
+    "target_url": "/example/widget/actions/runs/9/jobs/0",
+    "created_at": "2026-12-26T03:30:47+01:00",
+    "creator": null
+   },
+   {
+    "id": 4,
+    "status": "pending",
+    "context": "Case / rerun (pull_request)",
+    "description": "Waiting to run",
+    "target_url": "/example/widget/actions/runs/9/jobs/0",
+    "created_at": "2026-12-26T03:30:54+01:00",
+    "creator": null
+   },
+   {
+    "id": 5,
+    "status": "pending",
+    "context": "Case / rerun (pull_request)",
+    "description": "Has started running",
+    "target_url": "/example/widget/actions/runs/9/jobs/0",
+    "created_at": "2026-12-26T03:30:55+01:00",
+    "creator": null
+   },
+   {
+    "id": 6,
+    "status": "success",
+    "context": "Case / rerun (pull_request)",
+    "description": "Successful in 0s",
+    "target_url": "/example/widget/actions/runs/9/jobs/0",
+    "created_at": "2026-12-26T03:30:55+01:00",
+    "creator": null
+   }
+  ]
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/623b68f55453af738f3d06dbb55753a2a964a059/status (after a rerun by web page)",
+  "status": 200,
+  "body": {
+   "state": "success",
+   "sha": "623b68f55453af738f3d06dbb55753a2a964a059",
+   "total_count": 1,
+   "statuses": [
+    {
+     "id": 6,
+     "status": "success",
+     "context": "Case / rerun (pull_request)",
+     "description": "Successful in 0s",
+     "target_url": "/example/widget/actions/runs/9/jobs/0",
+     "created_at": "2026-12-26T03:30:55+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/actions/runs/9",
+  "status": 200,
+  "body": {
+   "id": 9,
+   "index_in_repo": 9,
+   "workflow_id": "case.yml",
+   "prettyref": "#8",
+   "commit_sha": "623b68f55453af738f3d06dbb55753a2a964a059",
+   "event": "pull_request",
+   "trigger_event": "pull_request",
+   "status": "success",
+   "need_approval": false,
+   "is_fork_pull_request": false,
+   "created": "2026-12-26T03:30:47+01:00",
+   "updated": "2026-12-26T03:30:55+01:00",
+   "event_payload": "{\"action\": \"opened\", \"number\": 8}"
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/statuses/55ed44e5f3bddde9bd17da20d42ad488d74c7189?sort=highestindex (fork pull request, waits for approval)",
+  "status": 200,
+  "body": [
+   {
+    "id": 1,
+    "status": "pending",
+    "context": "Case / approval (pull_request)",
+    "description": "Blocked by required conditions",
+    "target_url": "/example/widget/actions/runs/10/jobs/0",
+    "created_at": "2026-12-26T03:31:03+01:00",
+    "creator": null
+   }
+  ]
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/55ed44e5f3bddde9bd17da20d42ad488d74c7189/status (fork pull request, waits for approval)",
+  "status": 200,
+  "body": {
+   "state": "pending",
+   "sha": "55ed44e5f3bddde9bd17da20d42ad488d74c7189",
+   "total_count": 1,
+   "statuses": [
+    {
+     "id": 1,
+     "status": "pending",
+     "context": "Case / approval (pull_request)",
+     "description": "Blocked by required conditions",
+     "target_url": "/example/widget/actions/runs/10/jobs/0",
+     "created_at": "2026-12-26T03:31:03+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/actions/runs/10",
+  "status": 200,
+  "body": {
+   "id": 10,
+   "index_in_repo": 10,
+   "workflow_id": "case.yml",
+   "prettyref": "#9",
+   "commit_sha": "55ed44e5f3bddde9bd17da20d42ad488d74c7189",
+   "event": "pull_request",
+   "trigger_event": "pull_request",
+   "status": "waiting",
+   "need_approval": true,
+   "is_fork_pull_request": true,
+   "created": "2026-12-26T03:31:03+01:00",
+   "updated": "2026-12-26T03:31:03+01:00",
+   "event_payload": "{\"action\": \"opened\", \"number\": 9}"
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/statuses/b7b01061b44275673e90e8a8be7c20cc2eadd109?sort=highestindex (runner killed)",
+  "status": 200,
+  "body": [
+   {
+    "id": 1,
+    "status": "pending",
+    "context": "Case / hang (pull_request)",
+    "description": "Waiting to run",
+    "target_url": "/example/widget/actions/runs/20/jobs/0",
+    "created_at": "2026-12-26T03:33:53+01:00",
+    "creator": null
+   },
+   {
+    "id": 2,
+    "status": "pending",
+    "context": "Case / after-hang (pull_request)",
+    "description": "Blocked by required conditions",
+    "target_url": "/example/widget/actions/runs/20/jobs/1",
+    "created_at": "2026-12-26T03:33:53+01:00",
+    "creator": null
+   },
+   {
+    "id": 3,
+    "status": "pending",
+    "context": "Case / hang (pull_request)",
+    "description": "Has started running",
+    "target_url": "/example/widget/actions/runs/20/jobs/0",
+    "created_at": "2026-12-26T03:33:53+01:00",
+    "creator": null
+   },
+   {
+    "id": 4,
+    "status": "failure",
+    "context": "Case / hang (pull_request)",
+    "description": "Failing after 13m48s",
+    "target_url": "/example/widget/actions/runs/20/jobs/0",
+    "created_at": "2026-12-26T03:47:41+01:00",
+    "creator": null
+   }
+  ]
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/b7b01061b44275673e90e8a8be7c20cc2eadd109/status (runner killed)",
+  "status": 200,
+  "body": {
+   "state": "failure",
+   "sha": "b7b01061b44275673e90e8a8be7c20cc2eadd109",
+   "total_count": 2,
+   "statuses": [
+    {
+     "id": 2,
+     "status": "pending",
+     "context": "Case / after-hang (pull_request)",
+     "description": "Blocked by required conditions",
+     "target_url": "/example/widget/actions/runs/20/jobs/1",
+     "created_at": "2026-12-26T03:33:53+01:00"
+    },
+    {
+     "id": 4,
+     "status": "failure",
+     "context": "Case / hang (pull_request)",
+     "description": "Failing after 13m48s",
+     "target_url": "/example/widget/actions/runs/20/jobs/0",
+     "created_at": "2026-12-26T03:47:41+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/actions/runs/20",
+  "status": 200,
+  "body": {
+   "id": 20,
+   "index_in_repo": 20,
+   "workflow_id": "case.yml",
+   "prettyref": "#12",
+   "commit_sha": "b7b01061b44275673e90e8a8be7c20cc2eadd109",
+   "event": "pull_request",
+   "trigger_event": "pull_request",
+   "status": "failure",
+   "need_approval": false,
+   "is_fork_pull_request": false,
+   "created": "2026-12-26T03:33:53+01:00",
+   "updated": "2026-12-26T03:47:41+01:00",
+   "event_payload": "{\"action\": \"opened\", \"number\": 12}"
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/statuses/b7b01061b44275673e90e8a8be7c20cc2eadd109?sort=highestindex (90 seconds after the runner came back)",
+  "status": 200,
+  "body": [
+   {
+    "id": 1,
+    "status": "pending",
+    "context": "Case / hang (pull_request)",
+    "description": "Waiting to run",
+    "target_url": "/example/widget/actions/runs/20/jobs/0",
+    "created_at": "2026-12-26T03:33:53+01:00",
+    "creator": null
+   },
+   {
+    "id": 2,
+    "status": "pending",
+    "context": "Case / after-hang (pull_request)",
+    "description": "Blocked by required conditions",
+    "target_url": "/example/widget/actions/runs/20/jobs/1",
+    "created_at": "2026-12-26T03:33:53+01:00",
+    "creator": null
+   },
+   {
+    "id": 3,
+    "status": "pending",
+    "context": "Case / hang (pull_request)",
+    "description": "Has started running",
+    "target_url": "/example/widget/actions/runs/20/jobs/0",
+    "created_at": "2026-12-26T03:33:53+01:00",
+    "creator": null
+   },
+   {
+    "id": 4,
+    "status": "failure",
+    "context": "Case / hang (pull_request)",
+    "description": "Failing after 13m48s",
+    "target_url": "/example/widget/actions/runs/20/jobs/0",
+    "created_at": "2026-12-26T03:47:41+01:00",
+    "creator": null
+   }
+  ]
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/b7b01061b44275673e90e8a8be7c20cc2eadd109/status (90 seconds after the runner came back)",
+  "status": 200,
+  "body": {
+   "state": "failure",
+   "sha": "b7b01061b44275673e90e8a8be7c20cc2eadd109",
+   "total_count": 2,
+   "statuses": [
+    {
+     "id": 2,
+     "status": "pending",
+     "context": "Case / after-hang (pull_request)",
+     "description": "Blocked by required conditions",
+     "target_url": "/example/widget/actions/runs/20/jobs/1",
+     "created_at": "2026-12-26T03:33:53+01:00"
+    },
+    {
+     "id": 4,
+     "status": "failure",
+     "context": "Case / hang (pull_request)",
+     "description": "Failing after 13m48s",
+     "target_url": "/example/widget/actions/runs/20/jobs/0",
+     "created_at": "2026-12-26T03:47:41+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/actions/runs/20",
+  "status": 200,
+  "body": {
+   "id": 20,
+   "index_in_repo": 20,
+   "workflow_id": "case.yml",
+   "prettyref": "#12",
+   "commit_sha": "b7b01061b44275673e90e8a8be7c20cc2eadd109",
+   "event": "pull_request",
+   "trigger_event": "pull_request",
+   "status": "failure",
+   "need_approval": false,
+   "is_fork_pull_request": false,
+   "created": "2026-12-26T03:33:53+01:00",
+   "updated": "2026-12-26T03:47:41+01:00",
+   "event_payload": "{\"action\": \"opened\", \"number\": 12}"
+  }
+ }
+]
