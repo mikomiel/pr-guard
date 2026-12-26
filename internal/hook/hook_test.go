@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -17,6 +18,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/mikomiel/pr-guard/internal/store"
 )
 
 const passed = `echo '{"version":1,"result":"passed"}'`
@@ -115,6 +118,106 @@ func TestEnvironmentAndErrors(t *testing.T) {
 	if dir := f.read("pwd"); !strings.HasPrefix(dir, f.Dir+"/run-") {
 		t.Errorf("pwd = %q", dir)
 	}
+}
+
+// A scan writes what it found. None of it gets out.
+func TestScanWritesStayInside(t *testing.T) {
+	f := newFixture(t)
+	stderr := &bytes.Buffer{}
+	f.Stderr = stderr
+	c := script(`echo synthetic-diagnostic >&2; echo '{"version":1,"result":"refused","text":"synthetic-value"}'`)
+	c.Scan = true
+	res, err := f.Run(t.Context(), c, f.ids("base"))
+	if err != nil || res != (Result{}) || stderr.Len() != 0 {
+		t.Errorf("res = %+v, err = %v, stderr = %q", res, err, stderr)
+	}
+}
+
+func TestTexts(t *testing.T) {
+	f := newFixture(t)
+	c := script(`cat >"$OUT/stdin"; cp -R . "$OUT/copy"; ` + passed)
+	texts := []Text{{"title", "a title\x00"}, {"body", "one\ntwo"}}
+	if res, err := f.Texts(t.Context(), c, texts); err != nil || !res.Passed {
+		t.Fatal(res, err)
+	}
+	var req request
+	if err := json.Unmarshal([]byte(f.read("stdin")), &req); err != nil {
+		t.Fatal(err)
+	}
+	want := []text{{"title", "files/title"}, {"body", "files/body"}}
+	if req.Commits == nil || len(req.Commits) != 0 || !slices.Equal(req.Texts, want) ||
+		f.read("copy/files/title") != "a title\x00" || f.read("copy/files/body") != "one\ntwo" {
+		t.Errorf("%+v", req)
+	}
+	for name, texts := range map[string][]Text{
+		"none":       nil,
+		"a path":     {{"../x", "a"}},
+		"other name": {{"notes", "a"}},
+		"repeated":   {{"title", "a"}, {"title", "b"}},
+	} {
+		if res, err := f.Texts(t.Context(), script(passed), texts); err == nil || res.Passed {
+			t.Errorf("%s: %+v, %v", name, res, err)
+		}
+	}
+}
+
+// TestBackend is pr-guard in TestCheckHoldsTheLock. It does nothing by itself.
+func TestBackend(t *testing.T) {
+	dir := os.Getenv("HOOK_BACKEND")
+	if dir == "" {
+		t.Skip("a helper of another test")
+	}
+	records, err := store.Open(dir, "things")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := records.Lock("one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Runner{Repo: dir, Dir: filepath.Join(dir, "checks"), Keep: l.File()}
+	c := Check{Name: "slow", Args: []string{"/bin/sh", "-c",
+		`echo $$ >"$0/new"; mv "$0/new" "$0/pid"; sleep 60`, dir}, Limit: time.Minute}
+	r.Texts(context.Background(), c, []Text{{"title", "a"}})
+}
+
+func TestCheckHoldsTheLock(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := exec.Command(os.Args[0], "-test.run=^TestBackend$")
+	backend.Env = append(os.Environ(), "HOOK_BACKEND="+dir)
+	if err := backend.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { backend.Process.Kill(); backend.Wait() }()
+	var pid int
+	waitFor(t, func() bool {
+		text, _ := os.ReadFile(filepath.Join(dir, "pid"))
+		pid, err = strconv.Atoi(strings.TrimSpace(string(text)))
+		return err == nil
+	})
+	group := -pid // The check leads its own group.
+	defer syscall.Kill(group, syscall.SIGKILL)
+	backend.Process.Kill()
+	backend.Wait()
+	records, err := store.Open(dir, "things")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer records.Close()
+	if _, err := records.Lock("one"); !errors.Is(err, store.ErrBusy) {
+		t.Fatalf("while the check lives: %v", err)
+	}
+	syscall.Kill(group, syscall.SIGKILL)
+	waitFor(t, func() bool {
+		l, err := records.Lock("one")
+		if err == nil {
+			l.Close()
+		}
+		return err == nil
+	})
 }
 
 func TestStopEndsTheGroup(t *testing.T) {

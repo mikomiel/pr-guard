@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,10 +33,96 @@ var (
 	errCommits  = errors.New("cannot read the commits of the push")
 )
 
+// noTime is ErrNoTime with the step that used the time.
+func noTime(step string) error {
+	return timeError{workspace.Refusal(fmt.Sprintf("%s: %s used it", ErrNoTime, step))}
+}
+
+type timeError struct{ workspace.Refusal }
+
+// errors.As gets the whole text, and errors.Is finds ErrNoTime.
+func (e timeError) Unwrap() []error { return []error{e.Refusal, ErrNoTime} }
+
+// short reports whether less than need is left of the time of ctx.
+func short(ctx context.Context, need time.Duration) bool {
+	end, ok := ctx.Deadline()
+	return ok && time.Until(end) < need
+}
+
+// timed runs one check until reserve before the end of ctx. Its own limit holds
+// too. It refuses if the check could not run or left less than reserve.
+func timed(ctx context.Context, name string, reserve time.Duration,
+	run func(context.Context) (hook.Result, error)) (hook.Result, error) {
+	bounded := ctx
+	if end, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		bounded, cancel = context.WithDeadline(ctx, end.Add(-reserve))
+		defer cancel()
+	}
+	result, err := run(bounded)
+	// A refusal is more useful than the time.
+	if (err != nil || result.Passed) && ctx.Err() == nil && short(ctx, reserve) {
+		return hook.Result{}, noTime("check " + name)
+	}
+	if err != nil {
+		// The cause can name a path of the directory of the checks.
+		return hook.Result{}, workspace.Hide(ctx, fmt.Errorf("check %s could not run", name), err)
+	}
+	return result, nil
+}
+
+// Texts are what a publication writes to the forge. An empty one is not there.
+type Texts struct{ Title, Body string }
+
+func (t Texts) list() []hook.Text {
+	var texts []hook.Text
+	for _, text := range []hook.Text{{Field: "title", Content: t.Title}, {Field: "body", Content: t.Body}} {
+		if text.Content != "" {
+			texts = append(texts, text)
+		}
+	}
+	return texts
+}
+
+// ScanTexts runs the secret scan of the repository on the texts. Call it before
+// any of them is written. all and repository come from one loaded Config. A scan
+// that is off runs nothing. A refusal names the fields that the scan got, never
+// what the command wrote. The scan leaves the time of a push.
+func ScanTexts(ctx context.Context, runner hook.Runner, all []config.Check, repository config.Repository, t Texts) error {
+	checks, _, err := hook.Configured(all, repository)
+	if err != nil {
+		return err
+	}
+	at := slices.IndexFunc(checks, func(c hook.Check) bool { return c.Scan })
+	if at < 0 {
+		return nil
+	}
+	texts := t.list()
+	if len(texts) == 0 {
+		return nil
+	}
+	reserve := pushLimit + 2*readLimit
+	if short(ctx, reserve) {
+		return noTime("an earlier step")
+	}
+	check := checks[at]
+	result, err := timed(ctx, check.Name, reserve, func(ctx context.Context) (hook.Result, error) {
+		return runner.Texts(ctx, check, texts)
+	})
+	if err == nil && !result.Passed {
+		var fields []string
+		for _, text := range texts {
+			fields = append(fields, text.Field)
+		}
+		err = refuse("check %s, the secret scan, refused %s", check.Name, strings.Join(fields, ", "))
+	}
+	return err
+}
+
 // Tests shorten these.
 var (
-	pushLimit = 5 * time.Minute
-	readLimit = 30 * time.Second // Of one read of the remote branch.
+	pushLimit = config.PushLimit
+	readLimit = config.ReadLimit // Of one read of the remote branch.
 )
 
 // Delivery is one commit and the branch that it is for.
@@ -81,25 +168,25 @@ func Push(ctx context.Context, d Delivery) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	step := "an earlier step"
 	// Without a new commit, every one is on the server already.
 	if len(commits) > 0 {
-		for _, check := range d.Checks {
-			result, err := d.Hooks.Run(ctx, check, commits)
-			if err != nil {
-				// The cause can name a path of the directory of the checks.
-				return "", workspace.Hide(ctx, fmt.Errorf("check %s could not run", check.Name), err)
-			}
-			if !result.Passed {
-				return "", refuse("check %s refused: %s", check.Name, result.Text)
-			}
+		// A read before the push and one after it.
+		reserve := pushLimit + 2*readLimit
+		if short(ctx, reserve) {
+			return "", noTime(step)
+		}
+		if err := d.judge(ctx, commits, reserve); err != nil {
+			return "", err
 		}
 		// The checks take time, and the branch can move or go while they run.
 		if err := d.unmoved(ctx); err != nil {
 			return "", err
 		}
+		step = "the read of the remote branch"
 	}
-	if end, ok := ctx.Deadline(); ok && time.Until(end) < pushLimit+readLimit {
-		return "", ErrNoTime
+	if short(ctx, pushLimit+readLimit) {
+		return "", noTime(step)
 	}
 	// The exit status of Git proves nothing in either direction, so only the
 	// read decides. Without "+" and without an option to force, the server takes
@@ -119,6 +206,45 @@ func Push(ctx context.Context, d Delivery) (string, error) {
 
 func fullID(id string) bool {
 	return len(id) == 40 && strings.Trim(id, "0123456789abcdef") == "" && id != zeroID
+}
+
+// Judge runs the checks of Push on the commits that a push of d would add, so
+// that a refusal can come before HEAD names the commit. It sends nothing.
+func Judge(ctx context.Context, d Delivery) error {
+	// The clone may not have the tip, and newCommits must compare with it.
+	if d.Expected != contract.TipAbsent {
+		if _, err := d.below(ctx, d.Commit, d.Expected); err != nil {
+			return workspace.Hide(ctx, errRead, err)
+		}
+	}
+	commits, err := d.newCommits(ctx)
+	if err != nil {
+		return err
+	}
+	reserve := pushLimit + 2*readLimit
+	if short(ctx, reserve) {
+		return noTime("an earlier step")
+	}
+	return d.judge(ctx, commits, reserve)
+}
+
+// judge runs each check once on the commits, and leaves reserve of ctx.
+func (d Delivery) judge(ctx context.Context, commits []string, reserve time.Duration) error {
+	for _, check := range d.Checks {
+		result, err := timed(ctx, check.Name, reserve, func(ctx context.Context) (hook.Result, error) {
+			return d.Hooks.Run(ctx, check, commits)
+		})
+		switch {
+		case err != nil:
+			return err
+		case result.Passed:
+		case check.Scan:
+			return refuse("check %s, the secret scan, refused a new commit or a file of one", check.Name)
+		default:
+			return refuse("check %s refused: %s", check.Name, result.Text)
+		}
+	}
+	return nil
 }
 
 func (d Delivery) ref() string { return "refs/heads/" + d.Branch }

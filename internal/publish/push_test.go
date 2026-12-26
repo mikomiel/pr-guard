@@ -20,7 +20,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/gitcmd"
 	"github.com/mikomiel/pr-guard/internal/hook"
@@ -348,6 +350,20 @@ func TestPushOnceToAServerWithHTTP2(t *testing.T) {
 	}
 }
 
+// The contract drops a problem of more than 500 characters.
+func TestPushRefusalFitsAProblem(t *testing.T) {
+	f := newPush(t)
+	f.d.Commit = f.commit("b", "two\n")
+	f.fetch()
+	f.check(`printf '{"version":1,"result":"refused","text":"%0600d"}' 0`)
+	f.d.Checks[0].Name = strings.Repeat("n", config.MaxCheckName)
+	err := f.nothing(t.Context())
+	var refusal workspace.Refusal
+	if !errors.As(err, &refusal) || utf8.RuneCountInString(err.Error()) != 500 {
+		t.Errorf("%v", err)
+	}
+}
+
 // The second of three commits adds a secret and the third removes it.
 func TestPushChecksEveryCommit(t *testing.T) {
 	f := newPush(t)
@@ -495,6 +511,161 @@ func TestPushStoppedBefore(t *testing.T) {
 	defer cancel()
 	if err := f.nothing(ctx); !errors.Is(err, ErrNoTime) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// configured makes script the only check of a repository, which is its scan.
+func (f *pushFixture) configured(script string) ([]config.Check, config.Repository) {
+	return []config.Check{{Name: "scan", Limit: time.Minute,
+			Command: []string{"/bin/sh", "-c", "OUT='" + f.out + "'; " + script}}},
+		config.Repository{Checks: []string{"scan"}, SecretScan: "scan"}
+}
+
+// The command of these tests finds the word "secret" and then repeats it.
+const textScan = `cat >"$OUT/request"; if grep -rq secret commits files; then
+echo '{"version":1,"result":"refused","text":"synthetic-secret"}'; else ` + passed + `; fi`
+
+func TestScanTexts(t *testing.T) {
+	f := newPush(t)
+	all, repository := f.configured(textScan)
+	ran := func() bool {
+		err := os.Remove(filepath.Join(f.out, "request"))
+		return err == nil
+	}
+	scan := func(repository config.Repository, texts Texts) error {
+		return ScanTexts(t.Context(), f.d.Hooks, all, repository, texts)
+	}
+	if err := scan(repository, Texts{Title: "a title", Body: "b"}); err != nil || !ran() {
+		t.Errorf("clean: %v", err)
+	}
+
+	const value = "synthetic-secret"
+	for field, texts := range map[string]Texts{
+		"title":       {Title: value},
+		"body":        {Body: value},
+		"title, body": {Title: value, Body: "b"},
+	} {
+		err := scan(repository, texts)
+		var refusal workspace.Refusal
+		if !errors.As(err, &refusal) || err.Error() != "check scan, the secret scan, refused "+field || !ran() {
+			t.Errorf("%s: %v", field, err)
+		}
+	}
+
+	off := config.Repository{Checks: []string{"scan"}, SecretScan: config.SecretScanOff}
+	if err := scan(off, Texts{Title: value}); err != nil || ran() {
+		t.Errorf("off: %v", err)
+	}
+	none := config.Repository{Checks: []string{"scan"}}
+	if err := scan(none, Texts{Title: "a"}); !errors.Is(err, hook.ErrNoScanChoice) || ran() {
+		t.Errorf("no choice: %v", err)
+	}
+	all, _ = f.configured("echo synthetic-secret >&2; exit 1")
+	err := scan(repository, Texts{Title: "a"})
+	if err == nil || err.Error() != "check scan could not run" {
+		t.Errorf("cannot run: %v", err)
+	}
+	all[0].Command = []string{"/bin/sh", "-c", "sleep 60"}
+	all[0].Limit = 100 * time.Millisecond
+	if err := scan(repository, Texts{Title: "a"}); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrNoTime) {
+		t.Errorf("its own limit: %v", err)
+	}
+}
+
+func TestScanTextsLeavesTheTimeOfAPush(t *testing.T) {
+	f := newPush(t)
+	all, repository := f.configured("sleep 60")
+	reserve := pushLimit + 2*readLimit
+	for name, test := range map[string]struct {
+		left  time.Duration
+		texts Texts
+		want  string
+	}{
+		"before": {reserve - time.Second, Texts{Title: "a"}, "an earlier step used it"},
+		"during": {reserve + 200*time.Millisecond, Texts{Title: "a"}, "check scan used it"},
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), test.left)
+		err := ScanTexts(ctx, f.d.Hooks, all, repository, test.texts)
+		cancel()
+		if !errors.Is(err, ErrNoTime) || !strings.HasSuffix(err.Error(), ": "+test.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestPushScanRefusalHasNoText(t *testing.T) {
+	f := newPush(t)
+	f.d.Commit = f.commit("key", "secret\n")
+	f.fetch()
+	f.check(textScan)
+	f.d.Checks[0].Scan = true
+	err := f.nothing(t.Context())
+	var refusal workspace.Refusal
+	if !errors.As(err, &refusal) || err.Error() != "check scan, the secret scan, refused a new commit or a file of one" {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// Judge refuses as Push does, also above a tip that the clone does not have, and
+// sends nothing.
+func TestJudge(t *testing.T) {
+	f := newPush(t)
+	tip := f.commit("b", "two\n")
+	f.publish(tip, "topic")
+	f.d.Expected = tip
+	f.d.Commit = f.commit("key", "secret\n")
+	f.git(f.clone, "fetch", "--quiet", f.seed, f.d.Commit)
+	f.check(textScan)
+	before := f.git(f.server, "for-each-ref")
+	var refusal workspace.Refusal
+	if err := Judge(t.Context(), f.d); !errors.As(err, &refusal) || !strings.HasPrefix(err.Error(), "check scan refused:") {
+		t.Errorf("err = %v", err)
+	}
+	f.check(passed)
+	if err := Judge(t.Context(), f.d); err != nil {
+		t.Error(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), pushLimit)
+	defer cancel()
+	if err := Judge(ctx, f.d); !errors.Is(err, ErrNoTime) {
+		t.Errorf("no time: %v", err)
+	}
+	if after := f.git(f.server, "for-each-ref"); after != before {
+		t.Error("a ref moved:", after)
+	}
+}
+
+func TestPushNamesTheStepThatUsedTheTime(t *testing.T) {
+	f := newPush(t)
+	f.d.Commit = f.commit("b", "two\n")
+	f.fetch()
+	reserve := pushLimit + 2*readLimit
+	expect := func(left time.Duration, want string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), left)
+		defer cancel()
+		err := f.nothing(ctx)
+		var refusal workspace.Refusal
+		if !errors.As(err, &refusal) || refusal.Error() != string(ErrNoTime)+": "+want+" used it" {
+			t.Errorf("%s: %v", want, err)
+		}
+	}
+	f.check(`touch "$OUT/ran"; ` + passed)
+	expect(reserve-time.Second, "an earlier step")
+	if _, err := os.Stat(filepath.Join(f.out, "ran")); err == nil {
+		t.Error("a check ran without time")
+	}
+	// Without a check, the reads before this one did not use the time either.
+	checks := f.d.Checks
+	f.d.Checks, f.d.NoChecks = nil, true
+	expect(reserve-time.Second, "an earlier step")
+	f.d.Checks, f.d.NoChecks = checks, false
+	// The check is cut before the reserve, long before its own limit.
+	f.check("sleep 60")
+	start := time.Now()
+	expect(reserve+3*time.Second, "check scan")
+	if time.Since(start) > 30*time.Second {
+		t.Error("the check got the time of the push")
 	}
 }
 

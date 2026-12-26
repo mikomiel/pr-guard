@@ -20,6 +20,12 @@
 //	   {"path":"a.txt","mode":"100644","id":"<id>","file":"files/<id>"},
 //	   {"path":"old.txt","mode":"000000"}]}]}
 //
+// The secret scan also judges the texts of a publication. They are files below
+// files/ with the name of their field, and no commit is listed:
+//
+//	{"version":1,"check":"scan","stage":"check","repository":"/path/clone.git",
+//	 "commits":[],"texts":[{"field":"title","file":"files/title"}]}
+//
 // Mode 000000 means removed. A merge lists only what differs from every parent;
 // the rest is in a parent. repository is the private clone, for a command that
 // needs more than the changes. Read it with git cat-file and git ls-tree: other
@@ -64,6 +70,9 @@ type Check struct {
 	Name  string
 	Stage string
 	Args  []string // The absolute path of the program first.
+	// Scan says that this is the secret scan. What it writes can hold the
+	// secret, so Result has no text and its stderr is discarded.
+	Scan bool
 	// Limit is the time of the command only. The context of Run bounds the
 	// whole run, but not the short wait while another run removes leftovers.
 	Limit time.Duration
@@ -80,14 +89,23 @@ type Result struct {
 // that the check could not run, which is never a pass. It holds nothing that the
 // command wrote and none of its environment. Run only reads the clone.
 func (r *Runner) Run(ctx context.Context, c Check, commits []string) (Result, error) {
-	res, err := r.run(ctx, c, commits)
+	return r.run(ctx, c, func(dir string, req *request) error { return r.fill(ctx, dir, commits, req) })
+}
+
+// Texts is Run for the texts of a publication, at least one and each field once.
+func (r *Runner) Texts(ctx context.Context, c Check, texts []Text) (Result, error) {
+	return r.run(ctx, c, func(dir string, req *request) error { return writeTexts(dir, texts, req) })
+}
+
+func (r *Runner) run(ctx context.Context, c Check, fill func(string, *request) error) (Result, error) {
+	res, err := r.start(ctx, c, fill)
 	if err != nil {
 		return Result{}, fmt.Errorf("check %s could not run: %w", c.Name, err)
 	}
 	return res, nil
 }
 
-func (r *Runner) run(ctx context.Context, c Check, commits []string) (Result, error) {
+func (r *Runner) start(ctx context.Context, c Check, fill func(string, *request) error) (Result, error) {
 	if len(c.Args) == 0 || !filepath.IsAbs(c.Args[0]) || !filepath.IsAbs(r.Dir) || c.Limit <= 0 {
 		return Result{}, errors.New("it needs an absolute program, an absolute directory and a time limit")
 	}
@@ -111,8 +129,8 @@ func (r *Runner) run(ctx context.Context, c Check, commits []string) (Result, er
 		return Result{}, err
 	}
 	defer remove(dir)
-	req := request{1, c.Name, c.Stage, r.Repo, []commit{}}
-	if err := r.fill(ctx, dir, commits, &req); err != nil {
+	req := request{Version: 1, Check: c.Name, Stage: c.Stage, Repository: r.Repo, Commits: []commit{}}
+	if err := fill(dir, &req); err != nil {
 		return Result{}, err
 	}
 	stdin, err := json.Marshal(req)
@@ -126,7 +144,7 @@ func (r *Runner) run(ctx context.Context, c Check, commits []string) (Result, er
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "GIT_NO_REPLACE_OBJECTS=1"}
 	out, diagnostics := &capped{}, &capped{}
 	cmd.Dir, cmd.Stdin, cmd.Stdout = dir, bytes.NewReader(stdin), out
-	if r.Stderr != nil {
+	if r.Stderr != nil && !c.Scan {
 		cmd.Stderr = diagnostics
 	}
 	if r.Keep != nil {
@@ -144,7 +162,11 @@ func (r *Runner) run(ctx context.Context, c Check, commits []string) (Result, er
 	case err != nil:
 		return Result{}, err // The exit status, or why it did not start.
 	}
-	return parse(out.buf.Bytes())
+	res, err := parse(out.buf.Bytes())
+	if c.Scan {
+		res.Text = ""
+	}
+	return res, err
 }
 
 // capped keeps the first bytes and takes the rest, so that a command never
