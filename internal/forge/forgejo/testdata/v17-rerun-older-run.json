@@ -1,0 +1,234 @@
+[
+ {
+  "forgejo": "17.0.5",
+  "request": "GET /api/v1/repos/example/widget/statuses/619964768f30f742d228ee0ae5c38676f1b47be2 (default order, filtered to one name)",
+  "status": 200,
+  "body": [
+   {
+    "id": 50,
+    "status": "pending",
+    "context": "CI / fail (pull_request)",
+    "description": "Has started running",
+    "target_url": "/example/widget/actions/runs/14/jobs/1",
+    "created_at": "2026-12-26T03:32:31+01:00"
+   },
+   {
+    "id": 51,
+    "status": "failure",
+    "context": "CI / fail (pull_request)",
+    "description": "Failing after 0s",
+    "target_url": "/example/widget/actions/runs/14/jobs/1",
+    "created_at": "2026-12-26T03:32:31+01:00"
+   },
+   {
+    "id": 44,
+    "status": "pending",
+    "context": "CI / fail (pull_request)",
+    "description": "Waiting to run",
+    "target_url": "/example/widget/actions/runs/14/jobs/1",
+    "created_at": "2026-12-26T03:32:27+01:00"
+   },
+   {
+    "id": 38,
+    "status": "pending",
+    "context": "CI / fail (pull_request)",
+    "description": "Has started running",
+    "target_url": "/example/widget/actions/runs/19/jobs/1",
+    "created_at": "2026-12-26T03:32:07+01:00"
+   },
+   {
+    "id": 39,
+    "status": "failure",
+    "context": "CI / fail (pull_request)",
+    "description": "Failing after 0s",
+    "target_url": "/example/widget/actions/runs/19/jobs/1",
+    "created_at": "2026-12-26T03:32:07+01:00"
+   },
+   {
+    "id": 27,
+    "status": "pending",
+    "context": "CI / fail (pull_request)",
+    "description": "Waiting to run",
+    "target_url": "/example/widget/actions/runs/19/jobs/1",
+    "created_at": "2026-12-26T03:31:57+01:00"
+   },
+   {
+    "id": 22,
+    "status": "skipped",
+    "context": "CI / fail (pull_request)",
+    "description": "Has been skipped",
+    "target_url": "/example/widget/actions/runs/15/jobs/1",
+    "created_at": "2026-12-26T03:31:42+01:00"
+   },
+   {
+    "id": 16,
+    "status": "pending",
+    "context": "CI / fail (pull_request)",
+    "description": "Has started running",
+    "target_url": "/example/widget/actions/runs/14/jobs/1",
+    "created_at": "2026-12-26T03:31:21+01:00"
+   },
+   {
+    "id": 17,
+    "status": "failure",
+    "context": "CI / fail (pull_request)",
+    "description": "Failing after 0s",
+    "target_url": "/example/widget/actions/runs/14/jobs/1",
+    "created_at": "2026-12-26T03:31:21+01:00"
+   },
+   {
+    "id": 4,
+    "status": "pending",
+    "context": "CI / fail (pull_request)",
+    "description": "Waiting to run",
+    "target_url": "/example/widget/actions/runs/14/jobs/1",
+    "created_at": "2026-12-26T03:31:12+01:00"
+   }
+  ]
+ },
+ {
+  "forgejo": "17.0.5",
+  "request": "GET /api/v1/repos/example/widget/actions/runs?head_sha=619964768f30f742d228ee0ae5c38676f1b47be2",
+  "status": 200,
+  "body": {
+   "total_count": 9,
+   "workflow_runs": [
+    {
+     "id": 19,
+     "index_in_repo": 19,
+     "workflow_id": "ci.yml",
+     "prettyref": "#10",
+     "commit_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "event": "pull_request",
+     "trigger_event": "pull_request",
+     "status": "failure",
+     "need_approval": false,
+     "is_fork_pull_request": false,
+     "created": "2026-12-26T03:31:57+01:00",
+     "updated": "2026-12-26T03:32:17+01:00",
+     "event_payload": "{\"action\": \"reopened\", \"number\": 10}"
+    },
+    {
+     "id": 18,
+     "index_in_repo": 18,
+     "workflow_id": "c.yml",
+     "prettyref": "#10",
+     "commit_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "event": "pull_request",
+     "trigger_event": "pull_request",
+     "status": "failure",
+     "need_approval": false,
+     "is_fork_pull_request": false,
+     "created": "2026-12-26T03:31:57+01:00",
+     "updated": "2026-12-26T03:32:03+01:00",
+     "event_payload": "{\"action\": \"reopened\", \"number\": 10}"
+    },
+    {
+     "id": 17,
+     "index_in_repo": 17,
+     "workflow_id": "b.yml",
+     "prettyref": "#10",
+     "commit_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "event": "pull_request",
+     "trigger_event": "pull_request",
+     "status": "success",
+     "need_approval": false,
+     "is_fork_pull_request": false,
+     "created": "2026-12-26T03:31:57+01:00",
+     "updated": "2026-12-26T03:32:01+01:00",
+     "event_payload": "{\"action\": \"reopened\", \"number\": 10}"
+    },
+    {
+     "id": 16,
+     "index_in_repo": 16,
+     "workflow_id": "a.yml",
+     "prettyref": "#10",
+     "commit_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "event": "pull_request",
+     "trigger_event": "pull_request",
+     "status": "success",
+     "need_approval": false,
+     "is_fork_pull_request": false,
+     "created": "2026-12-26T03:31:57+01:00",
+     "updated": "2026-12-26T03:31:59+01:00",
+     "event_payload": "{\"action\": \"reopened\", \"number\": 10}"
+    },
+    {
+     "id": 15,
+     "index_in_repo": 15,
+     "workflow_id": "ci.yml",
+     "prettyref": "#10",
+     "commit_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "event": "pull_request",
+     "trigger_event": "pull_request",
+     "status": "skipped",
+     "need_approval": false,
+     "is_fork_pull_request": false,
+     "created": "2026-12-26T03:31:42+01:00",
+     "updated": "2026-12-26T03:31:42+01:00",
+     "event_payload": "{\"action\": \"closed\", \"number\": 10}"
+    },
+    {
+     "id": 14,
+     "index_in_repo": 14,
+     "workflow_id": "ci.yml",
+     "prettyref": "#10",
+     "commit_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "event": "pull_request",
+     "trigger_event": "pull_request",
+     "status": "failure",
+     "need_approval": false,
+     "is_fork_pull_request": false,
+     "created": "2026-12-26T03:31:12+01:00",
+     "updated": "2026-12-26T03:32:43+01:00",
+     "event_payload": "{\"action\": \"opened\", \"number\": 10}"
+    },
+    {
+     "id": 13,
+     "index_in_repo": 13,
+     "workflow_id": "c.yml",
+     "prettyref": "#10",
+     "commit_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "event": "pull_request",
+     "trigger_event": "pull_request",
+     "status": "failure",
+     "need_approval": false,
+     "is_fork_pull_request": false,
+     "created": "2026-12-26T03:31:12+01:00",
+     "updated": "2026-12-26T03:31:17+01:00",
+     "event_payload": "{\"action\": \"opened\", \"number\": 10}"
+    },
+    {
+     "id": 12,
+     "index_in_repo": 12,
+     "workflow_id": "b.yml",
+     "prettyref": "#10",
+     "commit_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "event": "pull_request",
+     "trigger_event": "pull_request",
+     "status": "success",
+     "need_approval": false,
+     "is_fork_pull_request": false,
+     "created": "2026-12-26T03:31:12+01:00",
+     "updated": "2026-12-26T03:31:15+01:00",
+     "event_payload": "{\"action\": \"opened\", \"number\": 10}"
+    },
+    {
+     "id": 11,
+     "index_in_repo": 11,
+     "workflow_id": "a.yml",
+     "prettyref": "#10",
+     "commit_sha": "619964768f30f742d228ee0ae5c38676f1b47be2",
+     "event": "pull_request",
+     "trigger_event": "pull_request",
+     "status": "success",
+     "need_approval": false,
+     "is_fork_pull_request": false,
+     "created": "2026-12-26T03:31:12+01:00",
+     "updated": "2026-12-26T03:31:13+01:00",
+     "event_payload": "{\"action\": \"opened\", \"number\": 10}"
+    }
+   ]
+  }
+ }
+]
