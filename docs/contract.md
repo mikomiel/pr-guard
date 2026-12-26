@@ -565,7 +565,8 @@ above. `problems` says what to do.
 | --- | --- |
 | `prepare`: the repository has as many workspaces as the backend allows. Parallel requests count too. | `refused`, `requirements_not_met`. A problem with the `field` `repository` names the limit. Retire a workspace or ask the operator. |
 | The target branch was rewritten: its new tip does not contain a tip that the backend has seen. Each operation that needs the current target branch refuses, before it compares `base` or another commit ID with the tip. The backend never forces its old ref forward. | `refused`, `requirements_not_met`. A problem names the branch. The operator must deal with it. |
-| A check command or a scan could not run: a crash, a time limit or an invalid answer. A refusal by a command that did run is `requirements_not_met`. | `preview`: `ok`, and the requirement is `missing`. A write: `refused`, `backend_unavailable`, and a problem names the check. It never passes. |
+| A check command or a scan could not run: a crash, a time limit or an invalid answer. | `preview`: `ok`, and the requirement is `missing`. A write: `refused`, `backend_unavailable`, and a problem names the check. It never passes. |
+| A check command or a scan ran and refused the change. | `preview`: `ok`, and the requirement is `failed`. A write: `refused`, `requirements_not_met`, and a problem has its text. |
 | `publish`, `refresh` and `resolve`: the backend requires a secret scan choice for each repository, and the operator has made none. | `refused`, `backend_unavailable`. A problem names the repository. |
 | `retire` with `discard`, and the backend cannot discard yet. | `invalid_request`, `invalid_value` for `discard`, for every snapshot. |
 | A merge, fast-forward, checkout or `abort` would overwrite or remove an ignored or untracked file. | Nothing changes. `refused`, `local_changes`, and a problem names the file. See the one [exception](#files-in-the-way). |
@@ -641,8 +642,9 @@ repository alias, not a path, and accepts a `base`, for example:
 Without `base`, the workspace starts from the current authorized tip. No read
 returns that tip. `base` is a full lowercase commit ID (40 or 64 hex digits). If the
 tip is another commit, the backend refuses the request with `stale_revision` and the
-`field` `base`. If the repository does not exist or the caller may not know that it
-does, the refusal is `not_found` with the `field` `repository`.
+`field` `base`. A [rewritten target branch](#one-reason-for-one-problem) comes first.
+If the repository does not exist or the caller may not know that it does, the refusal is
+`not_found` with the `field` `repository`.
 
 The backend checks the session's access before reserving a new workspace. On
 success it returns `repository`, the `base` that it used and a backend-assigned
@@ -1023,7 +1025,7 @@ After the [conditions for every write](#workspace-operations), the backend check
 | `refresh`: a merge is held, the target branch has moved, and the backend cannot move the merge to the new tip. Abort, then refresh again. | `requirements_not_met` |
 | `resolve`: a file outside the merge has changed. | `local_changes` |
 | `complete`: a conflict is not resolved, or `keep` names a file that is not in conflict or still has markers. | `requirements_not_met`. `problems` names the file. |
-| `complete`: the target branch has moved. | `stale_revision`. Call `refresh`. |
+| `complete`: the target branch has moved, and it was not [rewritten](#one-reason-for-one-problem). | `stale_revision`. Call `refresh`. |
 
 A refused request changes nothing. In three cases, a repeat alone does not help:
 
@@ -1050,6 +1052,11 @@ names the file. The same holds for a file where the merge needs a directory, or 
 opposite. There is one exception: if `refresh` answers `conflicted` for local changes in
 this workspace, it does so for such a file too, with the file in `paths`. Move or delete
 the file, then repeat. A held merge stays held after a refusal.
+
+Git does not lock the files. If another program creates or edits a file between the check
+and the write, that content can still be lost. A move of files that is interrupted can
+leave some of the new files in the workspace. A repeat then refuses them as untracked:
+move them away first.
 
 #### Conflicts without markers
 

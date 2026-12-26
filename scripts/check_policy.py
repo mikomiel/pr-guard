@@ -37,7 +37,7 @@ for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/re
              "internal/adapter/program_test.go", "internal/adapter/new.go", "internal/adapter/AGENTS.md",
              "cmd/pr-guard/main.go", "cmd/pr-guard/backend.go", "cmd/pr-guard/main_test.go",
              "internal/backend/backend.go", "internal/backend/backend_test.go", "internal/config/config.go",
-             "internal/contract/AGENTS.md", "internal/contract/testdata/fuzz/FuzzRead/1",
+             "internal/store/store.go", "internal/contract/AGENTS.md", "internal/contract/testdata/fuzz/FuzzRead/1",
              "internal/sandbox/AGENTS.md", "internal/sandbox/other/x.go",
              "docs/usage/AGENTS.md", "docs/usage/SECURITY.md", "docs/usage/CLAUDE.md", "docs/usage/LICENSE.md",
              "cmd/pr-guard-bench/security_bench.go", "cmd/pr-guard-bench/permissions_bench.go",
@@ -53,7 +53,7 @@ for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/re
 assert {p.rsplit("/", 1)[0] for p in rules.ordinary_paths if p.startswith(("cmd", "internal", "*"))} == {
     "cmd/pr-guard-bench", "internal/adapter", "internal/contract", "internal/sandbox", "internal/sandbox/forge"}
 for package in ("internal/backend", "internal/checks", "internal/config", "internal/forge",
-                "internal/forge/forgejo", "internal/gitcmd", "internal/hook", "internal/publish",
+                "internal/forge/forgejo", "internal/gitcmd", "internal/hook", "internal/procgroup", "internal/publish",
                 "internal/redact", "internal/secret", "internal/store", "internal/workspace",
                 "cmd/pr-guard"):
     for name in ("x.go", "x_test.go", "testdata/x.json"):
@@ -61,7 +61,7 @@ for package in ("internal/backend", "internal/checks", "internal/config", "inter
 
 # The sandbox can change without a person only while it is test code. Its own
 # import test is in the same directory, so check it here too.
-program = [path for root in ("cmd", "internal/adapter", "internal/backend", "internal/config", "internal/contract") for path in Path(root).rglob("*.go")
+program = [path for root in ("cmd", "internal/adapter", "internal/backend", "internal/config", "internal/contract", "internal/store") for path in Path(root).rglob("*.go")
            if not path.name.endswith("_test.go")]
 assert Path("internal/adapter/server.go") in program and Path("internal/backend/backend.go") in program
 assert Path("internal/config/config.go") in program

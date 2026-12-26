@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,15 +17,26 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/forge"
 )
 
 const maxSize = 64 << 10
 
 // Config is the content of a valid file.
-type Config struct{ Repositories []Repository }
+type Config struct {
+	// StateDir is a clean absolute path, or empty if the file does not set it.
+	StateDir     string
+	Forge        *Forge // nil without [forge]
+	Repositories []Repository
+}
 
 // Repository is one entry of [[repositories]].
-type Repository struct{ Alias string }
+type Repository struct {
+	Alias string
+	// Set only with [forge]: Repository is owner/name, RequiredChecks can be empty.
+	Repository     string
+	RequiredChecks []string
+}
 
 // A key from the file is shown only in this form. Another one could be a
 // misplaced secret.
@@ -72,23 +84,37 @@ func parse(raw []byte) (*Config, error) {
 	case version != int64(1):
 		return nil, errors.New("key version must be the number 1")
 	}
-	if err := knownKeys(doc, "", "version", "repositories"); err != nil {
+	if err := knownKeys(doc, "", "version", "state_dir", "forge", "repositories"); err != nil {
 		return nil, err
 	}
 	cfg := &Config{}
+	if value, found := doc["state_dir"]; found {
+		dir, ok := value.(string)
+		if !ok || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || strings.ContainsRune(dir, 0) {
+			return nil, errors.New("key state_dir must be an absolute path without . or .. parts and without a trailing separator")
+		}
+		cfg.StateDir = dir
+	}
+	if value, found := doc["forge"]; found {
+		parsed, err := parseForge(value)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Forge = parsed
+	}
 	value, found := doc["repositories"]
 	list, isList := value.([]any)
 	if found && !isList {
 		return nil, errors.New("key repositories must be a list of [[repositories]] tables")
 	}
-	seen := map[string]bool{}
+	seen, repositories := map[string]bool{}, map[string]bool{}
 	for i, item := range list {
 		entry, ok := item.(map[string]any)
 		if !ok {
 			return nil, errors.New("key repositories must be a list of [[repositories]] tables")
 		}
 		where := fmt.Sprintf(" in entry %d of repositories", i+1)
-		if err := knownKeys(entry, where, "alias"); err != nil {
+		if err := knownKeys(entry, where, "alias", "repository", "required_checks"); err != nil {
 			return nil, err
 		}
 		alias, ok := entry["alias"].(string)
@@ -101,7 +127,35 @@ func parse(raw []byte) (*Config, error) {
 			return nil, errors.New("key alias" + where + " repeats an earlier alias")
 		}
 		seen[alias] = true
-		cfg.Repositories = append(cfg.Repositories, Repository{Alias: alias})
+		next := Repository{Alias: alias}
+		if cfg.Forge == nil {
+			for _, key := range []string{"repository", "required_checks"} {
+				if _, found := entry[key]; found {
+					return nil, errors.New("key " + key + where + " needs a [forge] table")
+				}
+			}
+		} else {
+			name, ok := entry["repository"].(string)
+			// Forgejo ignores the case of owner and name.
+			switch {
+			case entry["repository"] == nil:
+				return nil, errors.New("key repository is missing" + where)
+			case !ok || !forge.IsRepository(name):
+				return nil, errors.New("key repository" + where + " is not owner/name")
+			case repositories[strings.ToLower(name)]:
+				return nil, errors.New("key repository" + where + " repeats an earlier repository")
+			}
+			repositories[strings.ToLower(name)] = true
+			next.Repository = name
+			if value, found := entry["required_checks"]; found {
+				names, ok := texts(value)
+				if !ok || !isCheckList(names) {
+					return nil, errors.New("key required_checks" + where + " must be a list of 1 to 50 different check names without space at the start or end")
+				}
+				next.RequiredChecks = names
+			}
+		}
+		cfg.Repositories = append(cfg.Repositories, next)
 	}
 	return cfg, nil
 }
