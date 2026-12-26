@@ -133,7 +133,7 @@ func (d *Dir) open(name string, flag int) (*os.File, error) {
 	case err != nil && !errors.Is(err, fs.ErrNotExist):
 		return nil, errIO
 	}
-	f, err := d.root.OpenFile(name, flag, 0o600)
+	f, err := d.openFile(name, flag)
 	switch {
 	case errors.Is(err, fs.ErrNotExist) && flag&os.O_CREATE == 0: // Removed since Lstat.
 		return nil, fs.ErrNotExist
@@ -145,6 +145,19 @@ func (d *Dir) open(name string, flag int) (*os.File, error) {
 		return nil, errUnsafe
 	}
 	return f, nil
+}
+
+// openFile never gives os.Root O_CREATE without O_EXCL: on macOS that open can
+// fail with ENOENT while another call makes the same file.
+func (d *Dir) openFile(name string, flag int) (*os.File, error) {
+	if flag&os.O_CREATE != 0 {
+		f, err := d.root.OpenFile(name, flag|os.O_EXCL, 0o600)
+		if !errors.Is(err, fs.ErrExist) {
+			return f, err
+		}
+		flag &^= os.O_CREATE
+	}
+	return d.root.OpenFile(name, flag, 0o600)
 }
 
 // Read decodes the record name into v, a pointer to a new zero struct. A field
