@@ -233,7 +233,7 @@ func (w writer) build(ctx context.Context, req contract.PublishRequest) (draft, 
 	if err != nil {
 		return draft{}, err
 	}
-	return draft{state.Head, strings.TrimSpace(commit), branch, before, info}, nil
+	return draft{state.Head, strings.TrimSpace(commit), strings.TrimSpace(branch), before, info}, nil
 }
 
 // sameNames compares two sorted lists. It names the first path that only one has.

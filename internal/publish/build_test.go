@@ -194,6 +194,13 @@ func TestBuild(t *testing.T) {
 			if f.state() != before {
 				t.Error("the index or HEAD changed")
 			}
+			branch := "HEAD"
+			if strings.Contains(name, "on a branch") {
+				branch = "refs/heads/work"
+			}
+			if d.branch != branch || d.head != strings.TrimSpace(f.run("rev-parse", "HEAD")) {
+				t.Errorf("branch %q, head %q", d.branch, d.head)
+			}
 			diff := strings.Fields(f.run("diff", "--no-renames", "--name-status", "HEAD", d.commit))
 			if got := strings.Join(diff, " "); got != test.tree {
 				t.Errorf("tree %q, want %q", got, test.tree)
@@ -217,6 +224,10 @@ func TestBuildRefused(t *testing.T) {
 			late: func(f *fixture, _ *contract.PublishRequest) { f.write("a", "later") }},
 		"another remote tip": {change: edit, paths: "a", want: ErrStale.Error(),
 			late: func(_ *fixture, req *contract.PublishRequest) { req.ExpectedTip = strings.Repeat("1", 40) }},
+		"no paths": {change: edit, paths: "a", want: "needs paths",
+			late: func(_ *fixture, req *contract.PublishRequest) { req.Paths = nil }},
+		"no title": {change: edit, paths: "a", want: "a title",
+			late: func(_ *fixture, req *contract.PublishRequest) { req.Title = "" }},
 		"hidden behind a staged change": {change: func(f *fixture) {
 			f.write("a", "staged\n")
 			f.run("add", "a")
