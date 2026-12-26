@@ -136,6 +136,10 @@ func (w writer) build(ctx context.Context, req contract.PublishRequest) (draft, 
 	if _, err := w.run(ctx, treeIndex, nil, "read-tree", state.Head); err != nil {
 		return draft{}, err
 	}
+	head, err := w.entries(ctx, treeIndex)
+	if err != nil {
+		return draft{}, err
+	}
 	step("hash")
 	var lines strings.Builder
 	want := map[string]string{}
@@ -163,6 +167,15 @@ func (w writer) build(ctx context.Context, req contract.PublishRequest) (draft, 
 			return draft{}, err
 		}
 		id = strings.TrimSpace(id)
+		if mode != "120000" {
+			left, err := w.leftMarkers(ctx, treeIndex, content, name, named, head, before[name])
+			if err != nil {
+				return draft{}, err
+			}
+			if left {
+				return draft{}, refuse("conflict markers are left in %.200q; indent an example of a conflict", name)
+			}
+		}
 		fmt.Fprintf(&lines, "%s %s\t%s\x00", mode, id, name)
 		want[name] = "H " + mode + " " + id + " 0\n"
 	}
@@ -200,6 +213,37 @@ func (w writer) build(ctx context.Context, req contract.PublishRequest) (draft, 
 		return draft{}, err
 	}
 	return draft{state.Head, strings.TrimSpace(commit), strings.TrimSpace(branch), before, info}, nil
+}
+
+// leftMarkers reports if a file has a conflict that the commit does not have at a
+// named path. Such a conflict is documentation, also in a file that moved. In a
+// file that the index has in conflict, a single new marker line is enough.
+func (w writer) leftMarkers(ctx context.Context, index string, content []byte, name string, named []string, head map[string]string, entry string) (bool, error) {
+	found := findMarkers(content)
+	info := strings.Fields(entry) // flag mode id stage
+	unmerged := len(info) > 3 && info[3] != "0"
+	if len(found.conflicts) == 0 && (!unmerged || len(found.lines) == 0) {
+		return false, nil
+	}
+	old, own := map[string]int{}, map[string]int{}
+	for _, path := range named {
+		info := strings.Fields(head[path])
+		if len(info) != 4 || info[1] == "160000" {
+			continue
+		}
+		blob, err := w.run(ctx, index, nil, "cat-file", "blob", info[2])
+		if err != nil {
+			return false, err
+		}
+		had := findMarkers([]byte(blob))
+		for text, n := range had.conflicts {
+			old[text] = max(old[text], n)
+		}
+		if path == name {
+			own = had.lines
+		}
+	}
+	return more(found.conflicts, old) || unmerged && more(found.lines, own), nil
 }
 
 // sameNames compares two sorted lists. It names the first path that only one has.
