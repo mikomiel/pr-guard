@@ -463,3 +463,40 @@ func TestCloneURL(t *testing.T) {
 		}
 	}
 }
+
+// A damaged record of a publication refuses writes and is not overwritten.
+func TestDamagedPublication(t *testing.T) {
+	f := newCreate(t)
+	handle, err := f.create(t.Context(), "")
+	f.do(err)
+	entry := f.record(handle)
+	records, err := store.Open(f.state, recordKind)
+	f.do(err)
+	defer records.Close()
+	lock, err := records.Lock(handle)
+	f.do(err)
+	entry.Publication = &Pending{Request: contract.PublishRequest{ExpectedTip: "absent", Snapshot: "s"}}
+	f.do(lock.Write(recordVersion, entry))
+	f.do(lock.Close())
+	if _, err := Claim(f.state, "agent", testLabel, handle); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(f.state, "workspaces", handle+".json")
+	good, err := os.ReadFile(file)
+	f.do(err)
+	for name, change := range map[string][2]string{
+		"no snapshot":           {`"snapshot":"s"`, `"snapshot":""`},
+		"no expected tip":       {`"expected_tip":"absent"`, `"expected_tip":""`},
+		"commit without parent": {`"publication":{`, `"publication":{"commit":"` + entry.Base + `",`},
+		"names, not commits":    {`"publication":{`, `"publication":{"commit":"HEAD","parent":"HEAD",`},
+		"damaged below":         {`"publication":{`, `"publication":{"previous":{"request":{}},`},
+		"unknown field":         {`"publication":{`, `"publication":{"x":1,`},
+	} {
+		damaged := strings.Replace(string(good), change[0], change[1], 1)
+		f.do(os.WriteFile(file, []byte(damaged), 0o600))
+		_, err := Claim(f.state, "agent", testLabel, handle)
+		if after, _ := os.ReadFile(file); damaged == string(good) || err == nil || string(after) != damaged {
+			t.Errorf("%s: error %v", name, err)
+		}
+	}
+}

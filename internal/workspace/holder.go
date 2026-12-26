@@ -33,6 +33,11 @@ func load(records *store.Dir, handle string) (record, error) {
 	if !contract.IsAlias(entry.Principal) || !contract.IsAlias(entry.Repository) || !contract.IsCommit(entry.Base) || entry.Created.IsZero() {
 		return record{}, errDamaged
 	}
+	for p := entry.Publication; p != nil; p = p.Previous {
+		if p.Request.Snapshot == "" || p.Request.ExpectedTip == "" || (p.Commit != "" || p.Parent != "") && !(contract.IsCommit(p.Commit) && contract.IsCommit(p.Parent)) {
+			return record{}, errDamaged
+		}
+	}
 	return entry, nil
 }
 
