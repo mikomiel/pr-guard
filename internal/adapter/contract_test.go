@@ -159,6 +159,67 @@ func describe(t reflect.Type) map[string]any {
 	}
 }
 
+type inputConstraints struct {
+	Minimum *float64
+	Maximum *float64
+	Enum    []string
+}
+
+func readInputConstraints() map[string]map[string]inputConstraints {
+	pull := inputConstraints{Minimum: new(1.0), Maximum: new(9007199254740991.0)}
+	want := map[string]map[string]inputConstraints{}
+	for _, name := range []string{"status", "publish_requirements", "workflow_status", "ci_status"} {
+		want[name] = map[string]inputConstraints{"pull_request": pull}
+	}
+	want["wait_event"] = map[string]inputConstraints{
+		"pull_request": pull,
+		"after":        {Minimum: new(0.0), Maximum: new(9007199254740991.0)},
+		"timeout_ms":   {Minimum: new(1.0), Maximum: new(7200000.0)},
+		"until":        {Enum: []string{"settled"}},
+	}
+	return want
+}
+
+func checkInputConstraints(t *testing.T, server *mcp.Server, want map[string]map[string]inputConstraints) {
+	t.Helper()
+	ctx, cs := connect(t, server)
+	list, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]map[string]inputConstraints{}
+	for _, tool := range list.Tools {
+		b, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var schema struct {
+			Properties map[string]inputConstraints
+		}
+		if err := json.Unmarshal(b, &schema); err != nil {
+			t.Fatal(err)
+		}
+		for field, bounds := range schema.Properties {
+			if bounds.Minimum == nil && bounds.Maximum == nil && len(bounds.Enum) == 0 {
+				continue
+			}
+			if got[tool.Name] == nil {
+				got[tool.Name] = map[string]inputConstraints{}
+			}
+			got[tool.Name][field] = bounds
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		gotJSON, _ := json.Marshal(got)
+		wantJSON, _ := json.Marshal(want)
+		t.Errorf("published input constraints\n%s\nwant\n%s", gotJSON, wantJSON)
+	}
+}
+
+func TestInputSchemas(t *testing.T) {
+	checkInputConstraints(t, NewServer(), readInputConstraints())
+}
+
 func TestOutputSchemas(t *testing.T) {
 	ctx, cs := connect(t, NewServer())
 	list, err := cs.ListTools(ctx, nil)

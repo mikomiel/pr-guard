@@ -26,6 +26,12 @@ env:
   GOTOOLCHAIN: local
   GOFLAGS: -mod=readonly
 
+# A new commit in a pull request stops the runs of the old one. A push to main
+# has its own group, so its run always ends.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   macos:
     # Hosted arm64 runners can stay queued for a long time.

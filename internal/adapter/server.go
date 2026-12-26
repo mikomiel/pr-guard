@@ -289,10 +289,31 @@ func apply(ctx context.Context, op operation, ss *mcp.ServerSession, req *mcp.Ca
 	return op(ctx, ss, version, args)
 }
 
-// inputSchema describes In as the SDK does, but lists are never null, because the
-// contract rejects a null list.
+// inputSchema adds the fixed limits the contract accepts, independent of any
+// lower maximum the selected backend may impose.
 func inputSchema[In any]() *jsonschema.Schema {
-	s, err := jsonschema.For[In](nil)
+	s := schemaFor[In]()
+	for name, p := range s.Properties {
+		switch name {
+		case "pull_request", "hold":
+			p.Minimum, p.Maximum = new(1.0), new(float64(contract.MaxInteger))
+		case "after":
+			p.Minimum, p.Maximum = new(0.0), new(float64(contract.MaxInteger))
+		case "timeout_ms":
+			p.Minimum, p.Maximum = new(1.0), new(float64(contract.MaxTimeoutMS))
+		case "step":
+			p.Enum = []any{contract.StepComplete, contract.StepAbort}
+		case "until":
+			p.Enum = []any{contract.UntilSettled}
+		}
+	}
+	return s
+}
+
+// schemaFor describes a type as the SDK does, but lists are never null, because
+// the contract rejects a null list.
+func schemaFor[T any]() *jsonschema.Schema {
+	s, err := jsonschema.For[T](nil)
 	if err != nil {
 		panic(err) // The types are fixed, so this is a programming error.
 	}
@@ -304,10 +325,10 @@ func inputSchema[In any]() *jsonschema.Schema {
 	return s
 }
 
-// outputSchema is inputSchema for objects that can have more fields, so that a
+// outputSchema describes objects that can have more fields, so that a
 // client with an older schema accepts a result from a newer version.
 func outputSchema[Out any]() *jsonschema.Schema {
-	s := inputSchema[Out]()
+	s := schemaFor[Out]()
 	s.AdditionalProperties = nil
 	for _, p := range s.Properties {
 		if p.Type == "array" {
