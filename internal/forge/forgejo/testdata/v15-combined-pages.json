@@ -1,0 +1,56 @@
+[
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/b1ceba8cac08e1a9945ac72bc9e00bfe4daf4c98/status?limit=2&page=1",
+  "status": 200,
+  "headers": {
+   "X-Total-Count": "121"
+  },
+  "body": {
+   "state": "success",
+   "sha": "b1ceba8cac08e1a9945ac72bc9e00bfe4daf4c98",
+   "total_count": 2,
+   "statuses": [
+    {
+     "id": 120,
+     "status": "success",
+     "context": "n120",
+     "description": "external",
+     "target_url": "https://example.invalid/x",
+     "created_at": "2026-12-26T03:28:57+01:00"
+    },
+    {
+     "id": 121,
+     "status": "success",
+     "context": "late",
+     "description": "external",
+     "target_url": "https://example.invalid/x",
+     "created_at": "2026-12-26T03:28:57+01:00"
+    }
+   ]
+  }
+ },
+ {
+  "forgejo": "15.0.15",
+  "request": "GET /api/v1/repos/example/widget/commits/b1ceba8cac08e1a9945ac72bc9e00bfe4daf4c98/status?limit=2&page=61",
+  "status": 200,
+  "headers": {
+   "X-Total-Count": "121"
+  },
+  "body": {
+   "state": "failure",
+   "sha": "b1ceba8cac08e1a9945ac72bc9e00bfe4daf4c98",
+   "total_count": 1,
+   "statuses": [
+    {
+     "id": 1,
+     "status": "failure",
+     "context": "n001",
+     "description": "external",
+     "target_url": "https://example.invalid/x",
+     "created_at": "2026-12-26T03:28:55+01:00"
+    }
+   ]
+  }
+ }
+]
