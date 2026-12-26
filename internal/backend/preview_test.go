@@ -365,6 +365,13 @@ func TestPreviewOtherHead(t *testing.T) {
 	if got := refusal(); strings.Contains(got, "git reset") || !strings.Contains(got, "HEAD is not the commit") {
 		t.Error("older:", got)
 	}
+	// The clone does not know that these commits are from the target branch.
+	write(t, filepath.Join(f.root, "seed", "a"), "upstream\n")
+	f.git("-C", "seed", "commit", "--quiet", "-am", "upstream")
+	f.git("-C", "seed", "push", "--quiet", "../owner/name.git", "main")
+	f.git("-C", dir, "fetch", "--quiet", filepath.Join(f.root, "owner", "name.git"), "main")
+	f.git("-C", dir, "checkout", "--quiet", "--detach", "FETCH_HEAD")
+	want(t, refusal(), "If it came from another branch, ask the operator. If not, ")
 	f.git("-C", dir, "checkout", "--quiet", "--detach", base)
 
 	write(t, filepath.Join(dir, "a"), "committed\n")
@@ -375,10 +382,7 @@ func TestPreviewOtherHead(t *testing.T) {
 		t.Error(got)
 	}
 
-	// Another preparation fetches a newer target branch into the shared clone.
-	write(t, filepath.Join(f.root, "seed", "a"), "upstream\n")
-	f.git("-C", "seed", "commit", "--quiet", "-am", "upstream")
-	f.git("-C", "seed", "push", "--quiet", "../owner/name.git", "main")
+	// Another preparation fetches the newer target branch into the shared clone.
 	f.prepare(cfg, "two")
 	noReset := func(name, text string) {
 		t.Helper()

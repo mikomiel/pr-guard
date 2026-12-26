@@ -133,9 +133,10 @@ func (v *View) Report(ctx context.Context, git *gitcmd.Runner, target, tip strin
 
 // otherHead refuses a HEAD that is not the base. It advises a reset only if the
 // base is all that HEAD shares with the target branch: then the commits on top
-// of it are not from that branch. After another move, the reset would give the
-// files of other commits to this workspace, or make files of the base look
-// deleted.
+// of it are not from that branch, as far as the clone knows it. After another move,
+// the reset would give the files of other commits to this workspace, or make files
+// of the base look deleted. The branch can be newer on the forge, so the text also
+// says when not to reset.
 func (v *View) otherHead(ctx context.Context, git *gitcmd.Runner, target, head string) error {
 	out, err := git.Run(ctx, gitcmd.Command{Repo: v.Clone, Args: []string{"merge-base", "--all", head, targetRefs + "/" + target}})
 	// Not errors.As: a refusal of the clone can wrap an exit status.
@@ -147,7 +148,8 @@ func (v *View) otherHead(ctx context.Context, git *gitcmd.Runner, target, head s
 	if err != nil || string(out) != v.Base+"\n" || !errors.Is(merge, fs.ErrNotExist) {
 		return Refusal("HEAD is not the commit that the workspace is based on, ask the operator")
 	}
-	return Refusal("the workspace has a commit that pr-guard did not make, " +
+	return Refusal("the workspace has a commit that pr-guard did not make. " +
+		"If it came from another branch, ask the operator. If not, " +
 		"undo it and keep its files with git reset --soft " + v.Base)
 }
 
