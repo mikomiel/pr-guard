@@ -594,9 +594,10 @@ connection can claim.
 Each accepted request of the holder that names the handle renews the lease, also
 after it has ended. The new end is the time when the request completes plus the
 length of the lease. A request is accepted if it passed all checks, also when its
-outcome is `uncertain`. A refused request does not renew. A backend cuts a
-remaining time above the length of the lease to that length, so a clock change
-cannot extend a lease.
+outcome is `uncertain`. A refused request does not renew. A `preview` can leave
+the lease as it is while something else keeps every claim out of the workspace. A
+backend cuts a remaining time above the length of the lease to that length, so a clock
+change cannot extend a lease.
 
 [Claim](../internal/contract/claim.go) version 1 takes only `{"handle":"work-1"}`
 and makes the calling connection the holder. It changes no files, commits or

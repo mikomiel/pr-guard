@@ -185,7 +185,8 @@ If this succeeds, it makes a workspace.
 
 [`preview`](contract.md#preview) needs `state_dir`, `workspace_dir` and `principal`.
 It changes nothing in the workspace, in the private clone or on the forge. A report to the
-holder renews its lease.
+holder renews its lease, except while a [`run`](#run-a-program-in-a-workspace) or a write
+uses the workspace. No other connection can claim it then.
 
 - `tip` is the commit of the forge branch that has the name of the handle, or `absent`.
   To read it, `preview` needs `[forge]` and the read token, and waits at most 30
