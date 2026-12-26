@@ -78,12 +78,14 @@ func TestConformance(t *testing.T) {
 				}
 				single = single || (tc.args == "{}" && len(data.Repositories) == 1)
 			case contract.Event: // The new cursor must be good for the next wait.
-				next := fmt.Sprintf(`%s,"after":%d,"timeout_ms":1}`, pr, data.Cursor)
+				// A program can support only one kind of wait.
+				_, rest, _ := strings.Cut(tc.args, `"timeout_ms":1`)
+				next := fmt.Sprintf(`%s,"after":%d,"timeout_ms":1%s`, pr, data.Cursor, rest)
 				if res := askRead(t, path, tc.op, next); res.Outcome != contract.OK {
 					t.Errorf("wait after cursor %d: got %+v, want ok", data.Cursor, res)
 				}
 				// A program can also limit the size of a cursor.
-				res := askRead(t, path, tc.op, pr+`,"after":9007199254740991,"timeout_ms":1}`)
+				res := askRead(t, path, tc.op, pr+`,"after":9007199254740991,"timeout_ms":1`+rest)
 				res.Problems = nil // Allowed with every refusal.
 				unknown := contract.Response{Version: 1, Outcome: contract.Refused, Reason: contract.UnknownCursor, Field: "after"}
 				if *backendPath == "" && res != unknown {

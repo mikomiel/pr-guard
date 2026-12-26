@@ -173,7 +173,7 @@ func TestErrorClasses(t *testing.T) {
 		io.WriteString(w, marker)
 	})
 	for status, want := range map[int]error{
-		401: forge.ErrNotPermitted, 429: forge.ErrUnavailable, 503: forge.ErrUnavailable, 302: forge.ErrUnavailable,
+		401: forge.ErrNotPermitted, 429: forge.ErrRateLimited, 503: forge.ErrUnavailable, 302: forge.ErrUnavailable,
 		201: forge.ErrInvalid, 400: forge.ErrInvalid, 200: forge.ErrInvalid,
 	} {
 		code = status

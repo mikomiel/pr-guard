@@ -89,6 +89,7 @@ printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
 | `publish_requirements` | The [`required_checks`](#configuration-file) of the repository. The list can be empty. |
 | `status` | The result of the [required checks](#required-checks). |
 | `ci_status` | The current result of each check of the head, and `pending` for a required name without one. On Forgejo, also [`run`, `attempt` and `excerpt`](#runs-and-log-excerpts). |
+| `wait_event` | Only with `until`: [`settled` or `timeout`](#waiting). |
 
 Every other operation, except [`prepare`, `claim`, `preview`](#workspaces) and
 [`publish`](#publish), is `refused` with `backend_unavailable` and has no effect.
@@ -101,8 +102,8 @@ printf '%s\n' '{"pull_request":7}' | ./pr-guard read --config /etc/pr-guard/conf
 {"version":1,"outcome":"ok","data":{"synthetic":false,"repository":"sample","pull_request":7,"head":"0123456789abcdef0123456789abcdef01234567","state":"open","draft":false}}
 ```
 
-Each request reads the pull request once and answers about that `head`, which can change
-right after. A `ci_status` reply over 1 MiB, which takes thousands of checks, ends as
+Each request except [`wait_event`](#waiting) reads the pull request once and answers
+about that `head`, which can change right after. A `ci_status` reply over 1 MiB, which takes thousands of checks, ends as
 `uncertain`. A pull request that the forge closed after its content landed in another
 way is `closed`, not `merged`.
 
@@ -114,7 +115,7 @@ request reads the token:
 | `not_found`, field `repository` | No entry has the alias. |
 | `invalid_request` with `missing_field`, field `repository` | The request names no repository, and the file does not have exactly one. `prepare` always needs the name. |
 | `not_found`, field `pull_request` | The forge finds no pull request with this number, or the number is an issue. A forge also answers so for a repository that the token cannot see. |
-| `backend_unavailable` | No `[forge]`, no token, a rejected token or a missing permission, a rate limit, a renamed repository on GitHub, a forge that cannot be reached, an answer that is not valid, or more than 4 minutes for a read. No request is sent again after a rate limit. |
+| `backend_unavailable` | No `[forge]`, no token, a rejected token or a missing permission, a rate limit, a renamed repository on GitHub, a forge that cannot be reached, an answer that is not valid, or more than 4 minutes for a read. No request is sent again after a rate limit, also not by a [wait](#waiting). |
 
 This option is supported on Linux and macOS. `FILE` must be the absolute path of a
 regular file, otherwise the command fails before it reads any input. Each backend
@@ -132,8 +133,8 @@ to run `backend` yourself. It is listed here because you can see it among the
 processes, and you can try it with one request on stdin.
 
 With `--config`, `mcp` offers only the [workspace tools](contract.md#workspace-operations)
-that the built-in backend implements: `prepare`, `claim`, `preview` and `publish`. `wait_event`
-is listed with the reads and is always refused. `doctor` reports `backend` as `program`. Its `ok` shows that the backend
+that the built-in backend implements: `prepare`, `claim`, `preview` and `publish`. `doctor`
+reports `backend` as `program`. Its `ok` shows that the backend
 process answers, not that a forge works.
 
 ### Workspaces
@@ -313,6 +314,23 @@ In the next commands, `state_dir` is `/var/lib/pr-guard`, `workspace_dir` is
 rm -rf /var/lib/pr-guard-work/work-example /var/lib/pr-guard/clones/sample.git/worktrees/work-example
 rm -f /var/lib/pr-guard/workspaces/work-example.json /var/lib/pr-guard/workspaces/work-example.lock
 ```
+
+### Waiting
+
+`wait_event` with [`"until":"settled"`](contract.md#waiting-until-settled) reads the
+forge until the pull request is not open, or its [`next_step`](#next-step) is known and
+is not `wait`. Without `until`, it is refused with `backend_unavailable`: there is no
+`ci_completed` yet, so the backend gives no cursor, and `after` above 0 is refused with
+`unknown_cursor`.
+
+pr-guard keeps no watch. Each wait is one backend process, which keeps nothing:
+
+- It reads at once, then every 20 seconds, and a last time at `timeout_ms`. Only this
+  last read can follow sooner, for example in a wait shorter than 20 seconds. A
+  `timeout` always comes from a read that began at `timeout_ms` or later.
+- A read that fails is tried again. It never becomes `settled`.
+- The wait is refused with `backend_unavailable` if the last read of the pull request
+  failed, and at once after a rate limit or if the forge does not permit a read.
 
 ### Review findings
 

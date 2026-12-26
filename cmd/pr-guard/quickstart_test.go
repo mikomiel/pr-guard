@@ -136,7 +136,10 @@ func TestQuickStart(t *testing.T) {
 	if !reflect.DeepEqual(value(string(got)), read) {
 		t.Errorf("MCP gave %s, the command line %v", got, read)
 	}
-	call("wait_event", "refused", map[string]any{"pull_request": 7, "after": 0, "timeout_ms": 1})
+	wait := map[string]any{"pull_request": 7, "after": 0, "timeout_ms": 1}
+	call("wait_event", "refused", wait)
+	wait["until"] = "settled"
+	call("wait_event", "ok", wait)
 
 	// The GitHub lines give a file that passes the check. It contacts no forge.
 	raw, err := os.ReadFile(config)
@@ -167,7 +170,7 @@ func TestQuickStart(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"lanes": "PASS", "status": "PASS", "publish_requirements": "PASS", "workflow_status": "PASS",
-		"ci_status": "PASS", "wait_event": "SKIP", "unknown_repository": "PASS", "unknown_pull_request": "PASS",
+		"ci_status": "PASS", "wait_event": "SKIP", "wait_event_until_settled": "PASS", "unknown_repository": "PASS", "unknown_pull_request": "PASS",
 	} {
 		if !strings.Contains(string(out), "--- "+want+": TestConformance/"+name+" ") {
 			t.Errorf("TestConformance/%s did not %s:\n%s", name, want, out)

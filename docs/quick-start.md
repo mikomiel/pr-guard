@@ -123,7 +123,7 @@ checks of your pull request with the pr-guard `ci_status` tool.
 
 ## What does not work yet
 
-`wait_event` is always refused.
+`wait_event` works only with `"until":"settled"`, see [waiting](cli.md#waiting).
 
 With this configuration the backend only reads. For a Forgejo repository it can also make
 separate working directories for agents, see [workspaces](cli.md#workspaces), and

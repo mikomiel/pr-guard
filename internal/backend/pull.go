@@ -53,11 +53,7 @@ func pullRead(result view) handler {
 		}
 		ctx, cancel := context.WithTimeout(ctx, readLimit)
 		defer cancel()
-		token, err := secret.Read(ctx, cfg.Forge.Token)
-		if err != nil {
-			return unavailable, nil
-		}
-		reader, err := open.Reader(cfg.Forge.Kind, cfg.Forge.URL, token.Reveal())
+		reader, token, err := connect(ctx, cfg)
 		if err != nil {
 			return unavailable, nil
 		}
@@ -77,6 +73,16 @@ func pullRead(result view) handler {
 	}
 }
 
+// connect reads the token and makes the reader of the forge.
+func connect(ctx context.Context, cfg *config.Config) (forge.Reader, secret.Token, error) {
+	token, err := secret.Read(ctx, cfg.Forge.Token)
+	if err != nil {
+		return nil, token, err
+	}
+	reader, err := open.Reader(cfg.Forge.Kind, cfg.Forge.URL, token.Reveal())
+	return reader, token, err
+}
+
 // find returns the entry of alias. Without an alias, there must be only one.
 func find(cfg *config.Config, alias string) (config.Repository, *contract.Response) {
 	if alias == "" {
@@ -93,21 +99,31 @@ func find(cfg *config.Config, alias string) (config.Repository, *contract.Respon
 }
 
 func workflowStatus(ctx context.Context, reader forge.Reader, repository config.Repository, pull forge.Pull, rev contract.Revision, token secret.Token) (contract.Payload, error) {
+	// A read that fails leaves its part out, so the reply is still true.
+	state, _ := pullState(ctx, reader, repository, pull, rev, token)
+	return state, nil
+}
+
+// pullState is the state with all that can be read. The error is that of a read
+// that failed.
+func pullState(ctx context.Context, reader forge.Reader, repository config.Repository, pull forge.Pull, rev contract.Revision, token secret.Token) (contract.PullState, error) {
 	state := contract.PullState{Revision: rev, State: pull.State, Draft: pull.Draft}
 	// Without all reviews, the findings and the next step are absent and the
 	// rest still holds.
 	reviews, err := reader.Reviews(ctx, repository.Repository, pull.Number)
 	if err != nil {
-		return state, nil
+		return state, err
 	}
 	state.Findings = findings(reviews, rev.Head, token.Reveal())
 	// Otherwise the step is absent for any statuses.
 	if pull.State != contract.StateOpen || pull.Conflict == forge.ConflictUnknown {
 		return state, nil
 	}
-	if statuses, err := reader.Statuses(ctx, repository.Repository, rev.Head); err == nil {
-		state.NextStep = nextstep.Decide(pull, statuses, reviews, repository, time.Now())
+	statuses, err := reader.Statuses(ctx, repository.Repository, rev.Head)
+	if err != nil {
+		return state, err
 	}
+	state.NextStep = nextstep.Decide(pull, statuses, reviews, repository, time.Now())
 	return state, nil
 }
 

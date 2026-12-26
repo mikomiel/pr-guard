@@ -41,6 +41,7 @@ var (
 		contract.PublishRequirements: pullRead(requirements),
 		contract.WorkflowStatus:      pullRead(workflowStatus),
 		contract.CIStatus:            pullRead(ciStatus),
+		contract.WaitEvent:           waitEvent,
 	}
 	// The MCP server offers a workspace tool only for an operation in this map.
 	workspaces = map[contract.Operation]handler{

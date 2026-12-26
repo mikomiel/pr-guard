@@ -172,7 +172,7 @@ func TestReplies(t *testing.T) {
 	}{
 		"bad token":      {answer{code: 401}, forge.ErrNotPermitted},
 		"forbidden":      {answer{code: 403, header: map[string]string{"X-RateLimit-Remaining": "4999"}}, forge.ErrNotPermitted},
-		"too many":       {answer{code: 429}, forge.ErrUnavailable},
+		"too many":       {answer{code: 429}, forge.ErrRateLimited},
 		"old version":    {answer{code: 410}, forge.ErrInvalid},
 		"not JSON":       {answer{body: "<" + text}, forge.ErrInvalid},
 		"accepted":       {answer{code: 202, body: "{}"}, forge.ErrInvalid},

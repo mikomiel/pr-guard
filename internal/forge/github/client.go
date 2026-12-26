@@ -157,8 +157,10 @@ func (c *Client) get(ctx context.Context, what string, target *url.URL, query st
 			class = forge.ErrNotFound
 		case code == http.StatusUnauthorized || code == http.StatusForbidden:
 			class = forge.ErrNotPermitted
+		case code == http.StatusTooManyRequests:
+			class = forge.ErrRateLimited
 		// A redirect, for example of a renamed repository, is not followed.
-		case code == http.StatusTooManyRequests || code >= 500 || code >= 300 && code < 400:
+		case code >= 500 || code >= 300 && code < 400:
 			class = forge.ErrUnavailable
 		}
 		return nil, fmt.Errorf("read %s: HTTP %d: %w", what, code, class)

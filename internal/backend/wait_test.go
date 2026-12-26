@@ -1,0 +1,244 @@
+//go:build unix
+
+package backend
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mikomiel/pr-guard/internal/config"
+)
+
+const nextHead = "89abcdef0123456789abcdef0123456789abcdef"
+
+// shortPolls makes a wait read again after a short time.
+func shortPolls(t *testing.T, interval time.Duration) {
+	t.Helper()
+	old := pollInterval
+	t.Cleanup(func() { pollInterval = old })
+	pollInterval = interval
+}
+
+// waitForge is a Forgejo with one pull request that changes during a wait.
+type waitForge struct {
+	sync.Mutex
+	head, state string
+	// required is the state of the check test of head.
+	required string
+	// code is the answer to a read whose path ends with the key.
+	code map[string]int
+	// next runs before the answer to a read of the pull request. n counts them.
+	next func(f *waitForge, n int)
+	n    int
+}
+
+func newWaitForge(t *testing.T, next func(*waitForge, int)) (*waitForge, *config.Config) {
+	t.Helper()
+	f := &waitForge{head: head, state: "open", required: "pending", code: map[string]int{}, next: next}
+	server := httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(server.Close)
+	cfg, _ := load(t, strings.Replace(forgeFile(server.URL, "%TOKEN%"), `"test", "build"`, `"test"`, 1))
+	return f, cfg
+}
+
+func (f *waitForge) serve(w http.ResponseWriter, r *http.Request) {
+	f.Lock()
+	defer f.Unlock()
+	path := strings.TrimPrefix(r.URL.Path, "/api/v1/repos/owner/name/")
+	if path == "pulls/7" {
+		f.n++
+		if f.next != nil {
+			f.next(f, f.n)
+		}
+	}
+	for suffix, code := range f.code {
+		if strings.HasSuffix(path, suffix) {
+			w.WriteHeader(code)
+			return
+		}
+	}
+	list := func(rows ...map[string]any) {
+		w.Header().Set("X-Total-Count", strconv.Itoa(len(rows)))
+		json.NewEncoder(w).Encode(append([]map[string]any{}, rows...))
+	}
+	switch path {
+	case "git/refs/pull/7/head":
+		io.WriteString(w, `[{"ref":"refs/pull/7/head","object":{"sha":"`+f.head+`"}}]`)
+	case "pulls/7":
+		json.NewEncoder(w).Encode(map[string]any{"number": 7, "state": f.state, "merged": false, "draft": false,
+			"mergeable": true, "head": map[string]any{"sha": f.head}, "base": map[string]any{"ref": "main"}})
+	case "pulls/7/reviews":
+		list()
+	case "statuses/" + f.head:
+		list(map[string]any{"id": 1, "context": "test", "status": f.required, "description": "", "target_url": "", "creator": nil})
+	default:
+		w.WriteHeader(http.StatusTeapot)
+	}
+}
+
+// waited is the reply to a wait for pull request 7. more holds more arguments.
+func waited(t *testing.T, cfg *config.Config, more string) string {
+	t.Helper()
+	return ask(t, cfg, "wait_event", `{"pull_request":7,`+more+`}`)
+}
+
+func eventReply(head, event string, cursor int64) string {
+	return `{"version":1,"outcome":"ok","data":{"synthetic":false,"repository":"sample","pull_request":7,"head":"` + head +
+		`","cursor":` + strconv.FormatInt(cursor, 10) + `,"event":"` + event + `"}}`
+}
+
+const (
+	settle    = `"after":0,"timeout_ms":10000,"until":"settled"`
+	shortly   = `"after":0,"timeout_ms":20,"until":"settled"`
+	badCursor = `{"version":1,"outcome":"refused","reason":"unknown_cursor","field":"after"}`
+	notThere  = `{"version":1,"outcome":"refused","reason":"not_found","field":"pull_request"}`
+)
+
+// answers sets the code of one read, and of no other.
+func answers(suffix string, code int) func(*waitForge, int) {
+	return func(f *waitForge, _ int) { f.code = map[string]int{suffix: code} }
+}
+
+func TestWaitUntilSettled(t *testing.T) {
+	shortPolls(t, time.Millisecond)
+	passed := func(f *waitForge, _ int) { f.required = "success" }
+	for name, test := range map[string]struct {
+		next func(*waitForge, int)
+		args string
+		want string
+		// reads is the number of reads of the pull request; 0 is any.
+		reads int
+	}{
+		"at once": {passed, settle, eventReply(head, "settled", 0), 1},
+		"closed": {func(f *waitForge, _ int) {
+			f.state = "closed"
+			f.code["reviews"] = http.StatusTeapot
+		}, settle, eventReply(head, "settled", 0), 1},
+		"later, on a new head": {func(f *waitForge, n int) {
+			switch n {
+			case 2:
+				f.head = nextHead
+			case 3:
+				f.required = "failure"
+			}
+		}, settle, eventReply(nextHead, "settled", 0), 3},
+		"after failed reads": {func(f *waitForge, n int) {
+			f.required = "success"
+			failed := map[int]string{1: "pulls/7", 2: "reviews", 3: "statuses/" + head}[n]
+			f.code = map[string]int{}
+			if failed != "" {
+				f.code[failed] = http.StatusBadGateway
+			}
+		}, settle, eventReply(head, "settled", 0), 4},
+		"not found for a time": {func(f *waitForge, n int) {
+			f.code = map[string]int{}
+			switch n {
+			case 2:
+				f.code["pulls/7"] = http.StatusNotFound
+			case 3:
+				f.required = "success"
+			}
+		}, settle, eventReply(head, "settled", 0), 3},
+		"timeout": {nil, shortly, eventReply(head, "timeout", 0), 0},
+		// Passed, but no review can be read: an absent next step never settles.
+		"no next step": {func(f *waitForge, n int) {
+			passed(f, n)
+			f.code["reviews"] = http.StatusBadGateway
+		}, shortly, eventReply(head, "timeout", 0), 0},
+		// Nobody knows the head at the end.
+		"last reads fail": {func(f *waitForge, n int) {
+			if n > 1 {
+				f.code["pulls/7"] = http.StatusBadGateway
+			}
+		}, `"after":0,"timeout_ms":1000,"until":"settled"`, refused, 0},
+		"rate limit":       {answers("pulls/7", http.StatusTooManyRequests), settle, refused, 1},
+		"rate limit later": {answers("reviews", http.StatusTooManyRequests), settle, refused, 1},
+		"not permitted":    {answers("reviews", http.StatusForbidden), settle, refused, 1},
+		"no such pull":     {answers("pulls/7", http.StatusNotFound), settle, notThere, 1},
+		"a cursor":         {nil, `"after":1,"timeout_ms":1,"until":"settled"`, badCursor, 0},
+		"without until":    {nil, `"after":0,"timeout_ms":1`, refused, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, cfg := newWaitForge(t, test.next)
+			if got := waited(t, cfg, test.args); got != test.want {
+				t.Errorf("got %s, want %s", got, test.want)
+			}
+			f.Lock()
+			defer f.Unlock()
+			if test.reads != 0 && f.n != test.reads {
+				t.Errorf("%d reads of the pull request, want %d", f.n, test.reads)
+			}
+		})
+	}
+}
+
+// Reads are pollInterval apart and the last one is at the timeout. A wait shorter
+// than the interval reads at once and at the timeout.
+func TestWaitInterval(t *testing.T) {
+	const interval = 200 * time.Millisecond
+	shortPolls(t, interval)
+	for _, test := range []struct {
+		timeout time.Duration
+		reads   int
+	}{{interval / 2, 2}, {interval * 7 / 2, 4}} {
+		var at []time.Time
+		_, cfg := newWaitForge(t, func(*waitForge, int) { at = append(at, time.Now()) })
+		start := time.Now()
+		got := waited(t, cfg, `"after":0,"until":"settled","timeout_ms":`+strconv.FormatInt(test.timeout.Milliseconds(), 10))
+		took := time.Since(start)
+		if got != eventReply(head, "timeout", 0) || took < test.timeout {
+			t.Errorf("%v: %s after %v", test.timeout, got, took)
+		}
+		// A slow machine can make fewer reads, never more.
+		if len(at) == 0 || len(at) > test.reads || at[len(at)-1].Sub(start) < test.timeout {
+			t.Fatalf("%v: %d reads at %v, start %v", test.timeout, len(at), at, start)
+		}
+		for i := 1; i < len(at) && test.timeout > interval; i++ {
+			// The times are those of the server, so with some room.
+			if gap := at[i].Sub(at[i-1]); gap < interval*9/10 {
+				t.Errorf("%v: read %d after %v", test.timeout, i+1, gap)
+			}
+		}
+	}
+}
+
+// A timeout comes from a read at the end: in a wait shorter than the interval,
+// and after a read that itself ends too late.
+func TestWaitLastRead(t *testing.T) {
+	shortPolls(t, time.Second)
+	for name, slow := range map[string]time.Duration{"short wait": 0, "slow read": 300 * time.Millisecond} {
+		_, cfg := newWaitForge(t, func(f *waitForge, n int) {
+			switch n {
+			case 1:
+				time.Sleep(slow)
+			case 2:
+				f.head = nextHead
+			}
+		})
+		got := waited(t, cfg, `"after":0,"timeout_ms":200,"until":"settled"`)
+		if want := eventReply(nextHead, "timeout", 0); got != want {
+			t.Errorf("%s: got %s, want %s", name, got, want)
+		}
+	}
+}
+
+func TestWaitArguments(t *testing.T) {
+	_, cfg := newWaitForge(t, nil)
+	for _, args := range []string{`"after":-1,"timeout_ms":1`, `"after":0,"timeout_ms":0`, `"after":0,"timeout_ms":7200001`,
+		`"after":0,"timeout_ms":1,"until":"other"`} {
+		request := `{"version":1,"operation":"wait_event","arguments":{"pull_request":7,` + args + `}}`
+		if err := Serve(cfg, strings.NewReader(request), io.Discard, watch); err == nil {
+			t.Errorf("%s: no error", args)
+		}
+	}
+	if got := ask(t, cfg, "wait_event", `{"repository":"other","pull_request":7,`+settle+`}`); !strings.Contains(got, `"field":"repository"`) {
+		t.Error(got)
+	}
+}
