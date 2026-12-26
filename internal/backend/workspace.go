@@ -22,9 +22,12 @@ var diagnostics io.Writer = os.Stderr
 
 // refuse tells the operator why, in words that must hold no value.
 func refuse(cause string) contract.Response {
-	fmt.Fprintln(diagnostics, "pr-guard: backend:", cause)
+	tell(cause)
 	return unavailable
 }
+
+// tell writes one line for the operator, which must hold no value.
+func tell(cause string) { fmt.Fprintln(diagnostics, "pr-guard: backend:", cause) }
 
 // answer maps a result of the workspace package to the contract.
 func answer(data contract.Payload, err error) contract.Response {

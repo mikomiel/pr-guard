@@ -1,6 +1,6 @@
 // Package backend is the built-in backend that --config selects. The adapter
 // starts it as a backend program, once for each request. It answers reads from a
-// forge, and it creates, lists and claims workspaces.
+// forge, and it creates, lists, claims and previews workspaces.
 package backend
 
 import (
@@ -21,7 +21,7 @@ import (
 	"github.com/mikomiel/pr-guard/internal/workspace"
 )
 
-const maxRequest = 1 << 20 // The limit of the adapter.
+const maxRequest = 1 << 20 // The limit of the adapter, also for a reply.
 
 type request struct {
 	Version   int                `json:"version"`
@@ -47,6 +47,7 @@ var (
 		contract.OpPrepare: prepare,
 		contract.OpClaim:   claim,
 		contract.OpRelease: release,
+		contract.OpPreview: preview,
 	}
 )
 

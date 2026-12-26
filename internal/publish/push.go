@@ -260,28 +260,9 @@ func (d Delivery) remote(ctx context.Context, args ...string) (string, error) {
 	return d.git(ctx, gitcmd.Command{Args: args, Env: d.Remote.Env(), Limit: readLimit})
 }
 
-// read returns the commit of the remote branch, or contract.TipAbsent. shadowed
-// says that another ref is one that Git can update when it gets the branch name.
-func (d Delivery) read(ctx context.Context) (tip string, shadowed bool, err error) {
-	ref := d.ref()
-	// Git lists every ref that ends with a pattern.
-	out, err := d.remote(ctx, "ls-remote", "--refs", d.Remote.URL, ref, "refs/remotes/"+ref+"/HEAD")
-	if err != nil {
-		return "", false, err
-	}
-	tip = contract.TipAbsent
-	for line := range strings.Lines(out) {
-		switch id, name, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "\t"); name {
-		case ref:
-			if !fullID(id) {
-				return "", false, errRead
-			}
-			tip = id
-		case "refs/" + ref, "refs/tags/" + ref, "refs/heads/" + ref, "refs/remotes/" + ref, "refs/remotes/" + ref + "/HEAD":
-			shadowed = true
-		}
-	}
-	return tip, shadowed, nil
+// read returns the tip of the branch of d, see workspace.Remote.Tip.
+func (d Delivery) read(ctx context.Context) (string, bool, error) {
+	return d.Remote.Tip(ctx, d.Hooks.Git, gitcmd.Repo{Dir: d.Hooks.Repo}, d.Branch, readLimit)
 }
 
 func (d Delivery) unmoved(ctx context.Context) error {

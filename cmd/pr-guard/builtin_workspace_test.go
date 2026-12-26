@@ -88,6 +88,9 @@ func TestBuiltInWorkspaces(t *testing.T) {
 	if got := call("claim", map[string]any{"handle": handle}); got["taken_over"] != true {
 		t.Errorf("claim: %v", got)
 	}
+	if got := call("preview", map[string]any{"handle": handle}); got["tip"] != "absent" || len(got["changes"].([]any)) != 0 {
+		t.Errorf("preview: %v", got)
+	}
 
 	// Without a principal, an empty list would hide the workspaces.
 	lost := strings.Replace(top, "principal = \"agent\"\n", "", 1) + string(raw[len("version = 1\n"):])
