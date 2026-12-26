@@ -7,7 +7,6 @@
 package publish
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -137,20 +136,6 @@ func (w writer) build(ctx context.Context, req contract.PublishRequest) (draft, 
 	if _, err := w.run(ctx, treeIndex, nil, "read-tree", state.Head); err != nil {
 		return draft{}, err
 	}
-	head, err := w.entries(ctx, treeIndex)
-	if err != nil {
-		return draft{}, err
-	}
-	headID := func(name string) string {
-		if info := strings.Fields(head[name]); len(info) == 4 { // flag mode id stage
-			return info[2]
-		}
-		return ""
-	}
-	old := map[string]bool{} // Contents that the commit has at named paths.
-	for _, name := range named {
-		old[headID(name)] = true
-	}
 	step("hash")
 	var lines strings.Builder
 	want := map[string]string{}
@@ -178,25 +163,6 @@ func (w writer) build(ctx context.Context, req contract.PublishRequest) (draft, 
 			return draft{}, err
 		}
 		id = strings.TrimSpace(id)
-		// Markers that the commit already has are documentation, also in a file
-		// that only moved.
-		entry := strings.Fields(before[name])
-		unmerged := len(entry) > 3 && entry[3] != "0"
-		if n := conflicts(content, unmerged); mode != "120000" && n != [4]int{} && !old[id] {
-			var had [4]int
-			if headID(name) != "" {
-				blob, err := w.run(ctx, treeIndex, nil, "cat-file", "blob", headID(name))
-				if err != nil {
-					return draft{}, err
-				}
-				had = conflicts([]byte(blob), unmerged)
-			}
-			for kind := range n {
-				if n[kind] > had[kind] {
-					return draft{}, refuse("conflict markers are left in %.200q; indent an example of a conflict", name)
-				}
-			}
-		}
 		fmt.Fprintf(&lines, "%s %s\t%s\x00", mode, id, name)
 		want[name] = "H " + mode + " " + id + " 0\n"
 	}
@@ -284,47 +250,4 @@ func read(root *os.Root, name string) (string, []byte, error) {
 		return "100755", content, nil
 	}
 	return "100644", content, nil
-}
-
-// conflicts counts complete conflicts in a text, in n[0]: a line that starts with
-// seven "<", later a line of seven "=", later a line that starts with seven ">".
-// After seven "<", "|" or ">" comes a space or the end of the line. Indented
-// lines do not count, and neither does a binary file. In a file that Git lists as
-// in conflict, each marker line counts by itself, one number for each kind.
-func conflicts(content []byte, unmerged bool) (n [4]int) {
-	if bytes.IndexByte(content, 0) >= 0 {
-		return n
-	}
-	marker := func(line, mark string) bool {
-		rest, ok := strings.CutPrefix(line, strings.Repeat(mark, 7))
-		return ok && (rest == "" || rest[0] == ' ')
-	}
-	found := 0 // Marker lines of the current conflict.
-	for line := range strings.Lines(string(content)) {
-		line = strings.TrimRight(line, "\r\n")
-		var kind int
-		switch {
-		case marker(line, "<"):
-			kind = 0
-		case line == "=======":
-			kind = 1
-		case marker(line, ">"):
-			kind = 2
-		case marker(line, "|"):
-			kind = 3
-		default:
-			continue
-		}
-		switch {
-		case unmerged:
-			n[kind]++
-		case kind == 0:
-			found = 1
-		case found == 1 && kind == 1:
-			found = 2
-		case found == 2 && kind == 2:
-			n[0], found = n[0]+1, 0
-		}
-	}
-	return n
 }
