@@ -1,6 +1,6 @@
 // Package backend is the built-in backend that --config selects. The adapter
 // starts it as a backend program, once for each request. It answers reads from a
-// Forgejo server and has no workspace operations yet.
+// forge and has no workspace operations yet.
 package backend
 
 import (
