@@ -3,26 +3,66 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/adapter"
+	"github.com/mikomiel/pr-guard/internal/backend"
 )
 
-// backendOption takes "--backend PATH" out of a command that supports it. This
-// is the only way to select a program.
+// backendOption takes "--backend PATH" or "--config FILE" out of a command that
+// supports it. This is the only way to select a backend.
 func backendOption(ctx context.Context, args []string) ([]string, *adapter.Program, error) {
-	i := slices.Index(args, "--backend")
-	if i < 1 || !slices.Contains([]string{"mcp", "read", "doctor", "tools"}, args[0]) {
+	if len(args) == 0 || !slices.Contains([]string{"mcp", "read", "doctor", "tools"}, args[0]) {
 		return args, nil, nil
 	}
-	if i+1 == len(args) {
-		return args, nil, errors.New("--backend needs a path")
+	rest, option, path := []string{args[0]}, "", ""
+	for i := 1; i < len(args); i++ {
+		switch args[i] {
+		case "--backend", "--config":
+			if option != "" {
+				return args, nil, errors.New("use only one --backend or --config")
+			}
+			if i+1 == len(args) {
+				return args, nil, errors.New(args[i] + " needs a path")
+			}
+			option, path = args[i], args[i+1]
+			i++
+		default:
+			rest = append(rest, args[i])
+		}
 	}
-	program, err := adapter.NewProgram(ctx, args[i+1])
-	return slices.Concat(args[:i], args[i+2:]), program, err
+	switch option {
+	case "--backend":
+		program, err := adapter.NewProgram(ctx, path)
+		return rest, program, err
+	case "--config":
+		program, err := adapter.NewBuiltIn(ctx, path)
+		return rest, program, err
+	}
+	return args, nil, nil
+}
+
+// runBackend answers one request as the built-in backend. The adapter starts it
+// for --config.
+func runBackend(args []string, in io.Reader, out, stderr io.Writer) int {
+	err := errors.New("backend needs --config FILE and nothing else")
+	if len(args) == 2 && args[0] == "--config" {
+		err = backend.CheckConfig(args[1])
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "pr-guard:", err.Error()+helpHint)
+		return 2
+	}
+	if err := backend.Serve(in, out); err != nil {
+		fmt.Fprintln(stderr, "pr-guard:", err)
+		return 4
+	}
+	return 0
 }
 
 // serveProgram ends when the client disconnects or ctx is canceled, after the

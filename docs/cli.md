@@ -11,8 +11,10 @@
 | `pr-guard tools` | Lists the available tools with their schemas, as the MCP server publishes them. |
 | `pr-guard read [--version N] NAME` | Runs one [read operation](contract.md#read-operations). |
 | `pr-guard mcp` | Serves one [MCP client](../README.md#connect-an-mcp-client) over stdio. |
+| `pr-guard backend --config FILE` | Answers one request as the [built-in backend](#built-in-backend). pr-guard starts it itself. |
 
-`mcp`, `read`, `doctor` and `tools` also accept [`--backend PATH`](#backend).
+`mcp`, `read`, `doctor` and `tools` also accept [`--backend PATH`](#backend) or
+[`--config FILE`](#built-in-backend), not both.
 
 `version` prints:
 
@@ -59,6 +61,43 @@ see its stderr:
 (cd / && printf '%s\n' '{"version":1,"operation":"status","arguments":{"pull_request":7}}' |
   env -i PATH=/usr/local/bin:/usr/bin:/bin /usr/local/bin/my-backend)
 ```
+
+## Built-in backend
+
+`--config FILE` selects the built-in backend. **It is only a skeleton.** It does not
+work with Forgejo or any other forge: it has no repository and makes no network
+request. A Forgejo backend is planned in
+[#106](https://github.com/mikomiel/pr-guard/issues/106).
+
+```sh
+printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
+```
+
+```json
+{"version":1,"outcome":"ok","data":{"synthetic":false,"repositories":[],"lanes":[]}}
+```
+
+A `lanes` request that names a repository is `refused` with `not_found`. Every other
+operation is `refused` with `backend_unavailable` and has no effect.
+
+This option is supported on Linux and macOS. `FILE` must be the absolute path of a
+regular file, otherwise the command fails before it reads any input. Nothing reads
+the content yet. Only the operator sets the option, in the command or in the
+configuration of the MCP client.
+
+For each request, pr-guard starts its own executable as
+`pr-guard backend --config FILE`. The new process is a
+[backend program](contract.md#backend-programs): the same time limits, size limits,
+environment and process group stop apply. If you replace the executable file at the
+same path, the next request starts the new one. Restart the MCP server after an
+upgrade that moves the executable or points a symlink to another file. You do not need
+to run `backend` yourself. It is listed here because you can see it among the
+processes, and you can try it with one request on stdin.
+
+With `--config`, `mcp` offers only the [workspace tools](contract.md#workspace-operations)
+that the built-in backend implements. It implements none yet, so only the read tools
+are listed. `doctor` reports `backend` as `program`. Its `ok` shows that the backend
+process answers, not that a forge works.
 
 ## Doctor
 

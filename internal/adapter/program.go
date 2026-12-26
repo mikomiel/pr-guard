@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mikomiel/pr-guard/internal/backend"
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -45,8 +46,11 @@ type Program struct {
 	// default they are discarded.
 	Failures io.Writer
 
-	failing      sync.Mutex // Keeps concurrent lines apart.
-	path         string
+	failing sync.Mutex // Keeps concurrent lines apart.
+	path    string
+	args    []string // Fixed at the start. Nothing from a request is added.
+	// offers limits the workspace tools. Nil offers all of them.
+	offers       func(contract.Operation) bool
 	stop         context.Context
 	slots, waits chan struct{}
 	replies      atomic.Int64 // Tool calls whose result is not written yet.
@@ -65,6 +69,26 @@ func NewProgram(stop context.Context, path string) (*Program, error) {
 	}
 	return &Program{path: path, stop: stop, label: sessionLabels(),
 		slots: make(chan struct{}, maxPrograms), waits: make(chan struct{}, maxWaits)}, nil
+}
+
+// NewBuiltIn starts this executable as the built-in backend, with the same
+// rules as a program. config is the file that the operator selected.
+func NewBuiltIn(stop context.Context, config string) (*Program, error) {
+	if err := backend.CheckConfig(config); err != nil {
+		return nil, err
+	}
+	path, err := os.Executable()
+	if err != nil {
+		return nil, errors.New("cannot find the path of this executable")
+	}
+	p, err := NewProgram(stop, path)
+	if err != nil {
+		return nil, err
+	}
+	p.args = []string{"backend", "--config", config}
+	implemented := backend.Workspace()
+	p.offers = func(op contract.Operation) bool { return slices.Contains(implemented, op) }
+	return p, nil
 }
 
 // NewProgramServer serves the reads of NewServer and the workspace operations
@@ -355,7 +379,7 @@ func (p *Program) run(ctx context.Context, req programRequest) contract.Response
 		p.failed(req.Operation, cause, time.Since(start))
 	}
 
-	cmd := exec.CommandContext(ctx, p.path)
+	cmd := exec.CommandContext(ctx, p.path, p.args...)
 	// The adapter's own environment and directory come from the client.
 	cmd.Env, cmd.Dir = []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, "/"
 	newGroup(cmd)
