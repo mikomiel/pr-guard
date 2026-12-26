@@ -103,7 +103,7 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 		res = readCLI(ctx, in, backend, version, op)
 		result = res
 	case len(args) > 0 && args[0] == "config":
-		outcome, err := checkFile(args)
+		outcome, err := checkFile(ctx, args)
 		if err != nil {
 			problem = err.Error()
 		}
