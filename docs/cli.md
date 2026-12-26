@@ -102,6 +102,23 @@ that the built-in backend implements. It implements none yet, so only the read t
 are listed. `doctor` reports `backend` as `program`. Its `ok` shows that the backend
 process answers, not that a forge works.
 
+### Required checks
+
+The built-in backend does not read checks yet. The rules that it will use are these:
+
+- Only the required checks decide `status`. Each one matches by its exact name, and
+  its newest entry counts. A required name without an entry is `pending`. Without any
+  required check, `status` is never `success`: it stays `pending`, so do not wait for it.
+- A required name must belong to one workflow job only. Workflows that share the name
+  write one result, and the last one to report can hide a failure.
+- An entry with the description exactly "Has been skipped" counts as `skipped`, from
+  every writer. Forgejo 15.0 reports a skipped job as `success` with this text. A
+  failure with "Has been cancelled" counts as `canceled`. Both are text matches that
+  another Forgejo version can break. They are tested with 15.0.15 and 17.0.5.
+- A commit status names neither the pull request nor its base. A result of the same
+  commit can come from another pull request.
+- Anyone who may write statuses can set a required name, also to `success`.
+
 ## Configuration file
 
 The file is [TOML](https://toml.io/):
@@ -118,8 +135,11 @@ alias = "sample"
 | --- | --- |
 | `version` | Required. The number 1. |
 | `state_dir` | The [state directory](#state-directory), as an absolute path without `.` or `..` parts and without a trailing `/`. It can be absent. |
+| `forge` | The table [`[forge]`](#forge). It can be absent. |
 | `repositories` | A list of tables, one for each repository. It can be absent. |
 | `repositories.alias` | Required. An [alias](contract.md#repositories) that no other entry has. |
+| `repositories.repository` | Required with `[forge]`, otherwise an error. `owner/name` on the forge: each part has letters, digits, `.`, `_` or `-` and is not `.` or `..`. No two entries can have the same one, also in another case. |
+| `repositories.required_checks` | Only with `[forge]`. It can be absent. 1 to 50 different check names, not empty, without space at the start or end. |
 
 Any other key, a wrong type and a key or table that is defined twice are errors. Keys
 are case-sensitive. pr-guard uses all of the file or nothing of it.
@@ -130,18 +150,65 @@ pr-guard does not check the directories that contain the file, symlinks in the p
 access control lists. Make sure that only you can change them. On Windows, the owner
 and the permissions are not checked at all.
 
+### Forge
+
+The built-in backend is planned to read a Forgejo server. No operation uses these keys
+yet: only `config check` reads the token.
+
+```toml
+version = 1
+
+[forge]
+kind = "forgejo"
+url = "https://forge.example"
+token = { file = "/etc/pr-guard/token" }
+
+[[repositories]]
+alias = "sample"
+repository = "owner/name"
+required_checks = ["CI / test (pull_request)"]
+```
+
+With `[forge]`, `kind`, `url` and `token` are required.
+
+| Key | Meaning |
+| --- | --- |
+| `forge.kind` | `"forgejo"`. No other forge is supported. |
+| `forge.url` | An `https` URL without user, query or fragment. `http` is accepted only for `localhost` or a loopback address. |
+| `forge.token` | Where the token is, with exactly one of `file` and `command`. The configuration file never holds the token. |
+| `forge.token.file` | The absolute path of a file with the token. Your account or root must own it, and its group and others must have no access (`chmod go= FILE`). |
+| `forge.token.command` | A list of arguments that prints the token. The first one is the absolute path of the program. No shell runs it. |
+| `forge.token.timeout_seconds` | Only with `command`. The time limit, from 1 to 30. The default is 10. |
+
+To use a command instead of a file:
+
+```toml
+token = { command = ["/usr/local/bin/print-token", "read"], timeout_seconds = 10 }
+```
+
+The token is one line of printable ASCII without spaces, of at most 4 KiB; one newline at
+its end is removed. The command starts in `/` with `PATH=/usr/local/bin:/usr/bin:/bin`
+and nothing else of your environment. To set more, use a wrapper script. Its stderr is
+discarded. Reading a token works on Linux and macOS only.
+
+### Check the file
+
 Test the file before an agent uses it:
 
 ```sh
 pr-guard config check --config /etc/pr-guard/config.toml
 ```
 
-It prints `{"outcome":"ok"}` and exits with 0. If it cannot use the file, it prints
+With `[forge]`, it also reads the token once, so it runs a token command. It does not
+send the token anywhere, so it cannot tell whether the forge accepts it.
+
+It prints `{"outcome":"ok"}` and exits with 0. If it cannot use the file or read the token, it prints
 `{"outcome":"refused"}`, names the problem on stderr, with the key or line if it can,
 and exits with 3. It never prints a value from the file. It shows a key name only if it
 has at most 32 lowercase letters, underscores and hyphens, because another name could
 be a misplaced secret. So an unknown key with another name has no name and no line in
-the message. `doctor --config` shows the same problem.
+the message. It never prints the token or the output of the command. `doctor --config`
+shows the same problem with the file, but does not read the token.
 
 ### State directory
 
