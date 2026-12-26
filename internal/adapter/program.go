@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mikomiel/pr-guard/internal/backend"
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -40,12 +41,16 @@ type Program struct {
 	// Stderr receives the start of the program's own diagnostics, which can hold
 	// private data. By default they are discarded.
 	Stderr io.Writer
-	// Failures receives one line for each request that fails, with no text from
-	// the program or the client. By default the lines are discarded.
+	// Failures receives one line for each request that fails and the stack of a
+	// panic in a tool call, with no text from the program or the client. By
+	// default they are discarded.
 	Failures io.Writer
 
-	failing      sync.Mutex // Keeps concurrent lines apart.
-	path         string
+	failing sync.Mutex // Keeps concurrent lines apart.
+	path    string
+	args    []string // Fixed at the start. Nothing from a request is added.
+	// offers limits the workspace tools. Nil offers all of them.
+	offers       func(contract.Operation) bool
 	stop         context.Context
 	slots, waits chan struct{}
 	replies      atomic.Int64 // Tool calls whose result is not written yet.
@@ -64,6 +69,26 @@ func NewProgram(stop context.Context, path string) (*Program, error) {
 	}
 	return &Program{path: path, stop: stop, label: sessionLabels(),
 		slots: make(chan struct{}, maxPrograms), waits: make(chan struct{}, maxWaits)}, nil
+}
+
+// NewBuiltIn starts this executable as the built-in backend, with the same
+// rules as a program. config is the file that the operator selected.
+func NewBuiltIn(stop context.Context, config string) (*Program, error) {
+	if err := backend.CheckConfig(config); err != nil {
+		return nil, err
+	}
+	path, err := os.Executable()
+	if err != nil {
+		return nil, errors.New("cannot find the path of this executable")
+	}
+	p, err := NewProgram(stop, path)
+	if err != nil {
+		return nil, err
+	}
+	p.args = []string{"backend", "--config", config}
+	implemented := backend.Workspace()
+	p.offers = func(op contract.Operation) bool { return slices.Contains(implemented, op) }
+	return p, nil
 }
 
 // NewProgramServer serves the reads of NewServer and the workspace operations
@@ -322,6 +347,16 @@ func (p *Program) failed(op contract.Operation, cause string, took time.Duration
 	fmt.Fprintf(p.Failures, "pr-guard: backend failed: operation=%s cause=%s duration_ms=%d\n", op, cause, took.Milliseconds())
 }
 
+// panicked writes the stack of a panic in a tool call to Failures.
+func (p *Program) panicked(tool string) {
+	if p.Failures == nil {
+		return
+	}
+	p.failing.Lock()
+	defer p.failing.Unlock()
+	writeStack(p.Failures, tool)
+}
+
 // run starts the program once. After a start it may have acted, so from then on
 // only its own valid reply can say that it did not. The contract checks what a
 // decoded reply claims.
@@ -344,7 +379,7 @@ func (p *Program) run(ctx context.Context, req programRequest) contract.Response
 		p.failed(req.Operation, cause, time.Since(start))
 	}
 
-	cmd := exec.CommandContext(ctx, p.path)
+	cmd := exec.CommandContext(ctx, p.path, p.args...)
 	// The adapter's own environment and directory come from the client.
 	cmd.Env, cmd.Dir = []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, "/"
 	newGroup(cmd)
