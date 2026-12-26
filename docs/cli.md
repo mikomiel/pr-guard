@@ -144,8 +144,9 @@ reviews of the current head that are submitted and not dismissed:
 
 pr-guard removes control characters, invisible characters, the read token, tokens of
 some large services, private key blocks, `Authorization` values, credentials in URLs
-and user names in home directory paths. It cannot recognize every secret. It does not
-show a review text of more than 64 KiB.
+and user names in home directory paths. It cannot recognize every secret. A short note
+replaces a review text of more than 64 KiB, and one with terminal codes other than
+colors.
 
 `findings` is absent if pr-guard cannot read all reviews. This is also so while another
 user has a review that is not submitted: Forgejo counts it but does not send it.
