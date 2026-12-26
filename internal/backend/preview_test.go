@@ -346,64 +346,39 @@ func TestPreviewMovedDuringTip(t *testing.T) {
 	}
 }
 
-// A commit by hand would hide its files from changes. A reset to the base is
-// advised only for commits on top of it that are not from the target branch.
+// A commit by hand would hide its files from changes. The refusal names no command:
+// the clone cannot tell a commit of the workspace from a newer one of the target
+// branch, and a reset would give the files of that one to the workspace.
 func TestPreviewOtherHead(t *testing.T) {
 	f, cfg, handle, argument, dir := lane(t)
 	base := reported(t, cfg, "one", argument).Base
-	refusal := func() string {
+	refused := func(name, text string) {
 		t.Helper()
 		f.setLease(handle, time.Minute)
 		got := call(t, cfg, "one", "preview", argument)
-		want(t, got, `"reason":"requirements_not_met"`)
-		if f.leaseEnd(handle).After(time.Now().Add(time.Minute)) {
-			t.Error("renewed by a refused preview")
+		if !strings.Contains(got, `"reason":"requirements_not_met"`) || !strings.Contains(got, text) || strings.Contains(got, "git ") {
+			t.Error(name, got)
 		}
-		return got
+		if f.leaseEnd(handle).After(time.Now().Add(time.Minute)) {
+			t.Error(name, "renewed by a refused preview")
+		}
 	}
+	const other = "HEAD is not the commit that the workspace is based on, ask the operator"
 	f.git("-C", dir, "checkout", "--quiet", "--detach", "HEAD~1")
-	if got := refusal(); strings.Contains(got, "git reset") || !strings.Contains(got, "HEAD is not the commit") {
-		t.Error("older:", got)
-	}
-	// The clone does not know that these commits are from the target branch.
+	refused("older:", other)
+	// The clone does not know that this commit is from the target branch.
 	write(t, filepath.Join(f.root, "seed", "a"), "upstream\n")
 	f.git("-C", "seed", "commit", "--quiet", "-am", "upstream")
 	f.git("-C", "seed", "push", "--quiet", "../owner/name.git", "main")
 	f.git("-C", dir, "fetch", "--quiet", filepath.Join(f.root, "owner", "name.git"), "main")
 	f.git("-C", dir, "checkout", "--quiet", "--detach", "FETCH_HEAD")
-	want(t, refusal(), "If it came from another branch, ask the operator. If not, ")
+	refused("upstream:", other)
 	f.git("-C", dir, "checkout", "--quiet", "--detach", base)
-
 	write(t, filepath.Join(dir, "a"), "committed\n")
 	f.git("-C", dir, "commit", "--quiet", "-am", "by hand")
-	want(t, refusal(), "git reset --soft "+base)
-	f.git("-C", dir, "reset", "--quiet", "--soft", base)
-	if got := reported(t, cfg, "one", argument).Changes; !slices.Equal(got, []contract.Change{{Status: "M ", Path: "a"}}) {
-		t.Error(got)
-	}
-
-	// Another preparation fetches the newer target branch into the shared clone.
-	f.prepare(cfg, "two")
-	noReset := func(name, text string) {
-		t.Helper()
-		if got := refusal(); strings.Contains(got, "git reset") || !strings.Contains(got, text) {
-			t.Error(name, got)
-		}
-	}
-	// Git refuses a soft reset during a merge.
-	f.git("-C", dir, "commit", "--quiet", "-m", "by hand")
-	if exec.Command("git", "-C", dir, "-c", "user.name=Example", "-c", "user.email=example@example.com",
-		"merge", "refs/pr-guard/target/main").Run() == nil {
-		t.Fatal("no conflict")
-	}
-	noReset("merging:", "HEAD is not the commit")
-	f.git("-C", dir, "merge", "--abort")
-	// A reset would give the upstream commit to this workspace.
-	f.git("-C", dir, "reset", "--quiet", "--hard", base)
-	f.git("-C", dir, "merge", "--quiet", "refs/pr-guard/target/main")
-	noReset("upstream:", "HEAD is not the commit")
+	refused("by hand:", other)
 	f.git("-C", dir, "checkout", "--quiet", "--orphan", "new")
-	noReset("orphan:", "HEAD is not a commit")
+	refused("orphan:", "HEAD is not a commit")
 }
 
 // The adapter drops a reply over its limit.

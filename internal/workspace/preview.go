@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -18,9 +17,11 @@ import (
 var ErrUnprepared = errors.New("the preparation of the workspace is unresolved")
 
 var (
-	errMoved   = Refusal("the directory of the workspace is no longer the worktree that was made, ask the operator")
-	errPreview = errors.New("cannot read the workspace")
-	errTip     = errors.New("cannot read the remote branch")
+	errMoved = Refusal("the directory of the workspace is no longer the worktree that was made, ask the operator")
+	// No command is named: the clone cannot tell where a commit comes from.
+	errOtherHead = Refusal("HEAD is not the commit that the workspace is based on, ask the operator")
+	errPreview   = errors.New("cannot read the workspace")
+	errTip       = errors.New("cannot read the remote branch")
 )
 
 // Branch is the branch of the forge for a workspace. A preview reports its tip.
@@ -97,10 +98,9 @@ func Look(stateDir, workspaceDir, principal, handle string) (*View, error) {
 		worktree: gitcmd.Repo{Dir: clone, GitDir: filepath.Join(clone, "worktrees", handle), WorkTree: filepath.Join(workspaceDir, handle)}}, nil
 }
 
-// Report reads the workspace and writes nothing. target is the target branch of
-// its repository. tip is empty if it is not known. Each name of checks is
-// reported as missing: nothing has run it.
-func (v *View) Report(ctx context.Context, git *gitcmd.Runner, target, tip string, checks []string) (contract.Report, error) {
+// Report reads the workspace and writes nothing. tip is empty if it is not known.
+// Each name of checks is reported as missing: nothing has run it.
+func (v *View) Report(ctx context.Context, git *gitcmd.Runner, tip string, checks []string) (contract.Report, error) {
 	// The directory can change after Look, also while Take reads it.
 	moved := func() bool { return location(v.workspaceDir, v.Handle, v.entry) == "" }
 	if moved() {
@@ -119,7 +119,7 @@ func (v *View) Report(ctx context.Context, git *gitcmd.Runner, target, tip strin
 		return contract.Report{}, Hide(ctx, errPreview, err)
 	// The changes are against HEAD, so they would not show what differs from the base.
 	case state.Head != v.Base:
-		return contract.Report{}, v.otherHead(ctx, git, target, state.Head)
+		return contract.Report{}, errOtherHead
 	}
 	requirements := []contract.Requirement{}
 	for _, name := range checks {
@@ -129,28 +129,6 @@ func (v *View) Report(ctx context.Context, git *gitcmd.Runner, target, tip strin
 		Workspace: contract.Workspace{Repository: v.Repository, Base: v.Base, Handle: v.Handle},
 		Tip:       tip, Snapshot: state.Snapshot, Changes: state.Changes, Requirements: requirements,
 	}, nil
-}
-
-// otherHead refuses a HEAD that is not the base. It advises a reset only if the
-// base is all that HEAD shares with the target branch: then the commits on top
-// of it are not from that branch, as far as the clone knows it. After another move,
-// the reset would give the files of other commits to this workspace, or make files
-// of the base look deleted. The branch can be newer on the forge, so the text also
-// says when not to reset.
-func (v *View) otherHead(ctx context.Context, git *gitcmd.Runner, target, head string) error {
-	out, err := git.Run(ctx, gitcmd.Command{Repo: v.Clone, Args: []string{"merge-base", "--all", head, targetRefs + "/" + target}})
-	// Not errors.As: a refusal of the clone can wrap an exit status.
-	if _, exit := err.(*gitcmd.ExitError); err != nil && !exit {
-		return Hide(ctx, errPreview, err)
-	}
-	// During a merge, Git refuses a soft reset.
-	_, merge := os.Lstat(filepath.Join(v.worktree.GitDir, "MERGE_HEAD"))
-	if err != nil || string(out) != v.Base+"\n" || !errors.Is(merge, fs.ErrNotExist) {
-		return Refusal("HEAD is not the commit that the workspace is based on, ask the operator")
-	}
-	return Refusal("the workspace has a commit that pr-guard did not make. " +
-		"If it came from another branch, ask the operator. If not, " +
-		"undo it and keep its files with git reset --soft " + v.Base)
 }
 
 // Renew renews the lease if label is the holder, after a preview was accepted.

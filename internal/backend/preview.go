@@ -50,7 +50,7 @@ func preview(ctx context.Context, cfg *config.Config, req request) (contract.Res
 	if missing != nil {
 		return refuse("the repository of the workspace is not configured"), nil
 	}
-	report, err := view.Report(ctx, git, repository.TargetBranch, remoteTip(ctx, cfg, repository, git, view), repository.Checks)
+	report, err := view.Report(ctx, git, remoteTip(ctx, cfg, repository, git, view), repository.Checks)
 	if err != nil {
 		return refusedPreview(err), nil
 	}

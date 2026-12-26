@@ -36,7 +36,7 @@ func TestPreviewMovedWhileRead(t *testing.T) {
 			f.do(os.Mkdir(dir, 0o700))
 		}
 	}
-	if _, err := view.Report(t.Context(), f.git, f.setup.Remote.Branch, "", nil); err != errMoved || reads != 2*files {
+	if _, err := view.Report(t.Context(), f.git, "", nil); err != errMoved || reads != 2*files {
 		t.Error(reads, err)
 	}
 }
@@ -53,7 +53,7 @@ func TestPreviewMovedBeforeRead(t *testing.T) {
 	reads := 0
 	defer func() { afterRead = func(string) {} }()
 	afterRead = func(string) { reads++ }
-	if _, err := view.Report(t.Context(), f.git, f.setup.Remote.Branch, "", nil); err != errMoved || reads != 0 {
+	if _, err := view.Report(t.Context(), f.git, "", nil); err != errMoved || reads != 0 {
 		t.Error(reads, err)
 	}
 }

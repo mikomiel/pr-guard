@@ -194,13 +194,9 @@ uses the workspace. No other connection can claim it then.
 - `requirements` has each name of `checks` of the repository as `missing`, because
   `preview` runs no [check](#checks). Without such names it is empty. There are no
   `inputs`. A repository that is no longer configured gives `backend_unavailable`.
-- Commit nothing by hand in a workspace: `preview` then answers `requirements_not_met`
-  until you undo the commit with the `git reset --soft` of its problem, which keeps your
-  files. Do not use this command for commits of another branch, for example after you
-  merged the target branch: ask the operator. `preview` compares with the target branch
-  as the last `prepare` fetched it, so it cannot recognize newer commits of it. If it
-  recognizes them, if `HEAD` moved to an older commit, or if a merge is not finished
-  after your commit, the problem has no command.
+- Commit nothing by hand in a workspace: `preview` then answers `requirements_not_met`,
+  also after a checkout or a merge by hand. The problem names no command that undoes it,
+  because the clone cannot tell where a commit comes from. Ask the operator.
 - A change that cannot be reported, for example a submodule or Git LFS content, refuses
   the whole preview with `requirements_not_met` and a problem. So do a report over the
   1 MiB limit of a reply and a directory that is no longer the worktree. An existing
