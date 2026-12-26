@@ -67,8 +67,8 @@ see its stderr:
 
 `--config FILE` selects the built-in backend. **It is experimental.** It reads the
 Forgejo server or [github.com](#github), as its
-[configuration file](#configuration-file) says, and it creates, lists
-and claims [workspaces](#workspaces) for Forgejo repositories. It needs Forgejo 17 or later.
+[configuration file](#configuration-file) says, and it creates, lists, claims
+and previews [workspaces](#workspaces) for Forgejo repositories. It needs Forgejo 17 or later.
 GitHub Enterprise Server is not supported. It cannot publish yet: it changes nothing on
 the forge. The plan is in
 [#106](https://github.com/mikomiel/pr-guard/issues/106). To set it up, follow the
@@ -90,7 +90,7 @@ printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
 | `status` | The result of the [required checks](#required-checks). |
 | `ci_status` | The current result of each check of the head, and `pending` for a required name without one. On Forgejo, also [`run`, `attempt` and `excerpt`](#runs-and-log-excerpts). |
 
-Every other operation, except [`prepare` and `claim`](#workspaces), is `refused` with
+Every other operation, except [`prepare`, `claim` and `preview`](#workspaces), is `refused` with
 `backend_unavailable` and has no effect.
 
 ```sh
@@ -132,7 +132,7 @@ to run `backend` yourself. It is listed here because you can see it among the
 processes, and you can try it with one request on stdin.
 
 With `--config`, `mcp` offers only the [workspace tools](contract.md#workspace-operations)
-that the built-in backend implements: `prepare` and `claim`. `wait_event` is listed with the
+that the built-in backend implements: `prepare`, `claim` and `preview`. `wait_event` is listed with the
 reads and is always refused. `doctor` reports `backend` as `program`. Its `ok` shows that the backend
 process answers, not that a forge works.
 
@@ -140,14 +140,14 @@ process answers, not that a forge works.
 
 This part is **experimental**. `prepare` makes a Git worktree below `workspace_dir`,
 detached at the tip of `target_branch`, from a private clone below `state_dir`. The
-agent can edit its files. `lanes` lists the workspaces of the `principal`, and `claim`
-makes a connection the holder of one. No operation previews, publishes or removes a
-workspace yet.
+agent can edit its files. `lanes` lists the workspaces of the `principal`, `claim`
+makes a connection the holder of one, and `preview` [reports its changes](#preview-the-changes).
+No operation publishes or removes a workspace yet.
 
 - `prepare` needs [`[forge]`](#forge) with `kind = "forgejo"`, `state_dir`,
-  `workspace_dir` and `principal`. With GitHub, `prepare` and `claim` are always refused.
-  It fetches with the read token. With `mcp`, `git` must be in `/usr/local/bin`,
-  `/usr/bin` or `/bin`.
+  `workspace_dir` and `principal`. With GitHub, `prepare`, `claim` and `preview` are
+  always refused. It fetches with the read token. With `mcp`, `git` must be in
+  `/usr/local/bin`, `/usr/bin` or `/bin`.
 - `claim` and `lanes` need `state_dir` and `principal`. Without `state_dir`, `lanes`
   lists no workspace. With `state_dir` and no `principal`, `lanes` and therefore
   [`doctor`](#doctor) are refused.
@@ -180,11 +180,35 @@ printf '%s\n' '{"version":1,"session":"by-hand","operation":"prepare","arguments
 
 If this succeeds, it makes a workspace.
 
+#### Preview the changes
+
+[`preview`](contract.md#preview) needs `state_dir`, `workspace_dir` and `principal`.
+It changes nothing in the workspace, in the private clone or on the forge. A report to the
+holder renews its lease.
+
+- `tip` is the commit of the forge branch that has the name of the handle, or `absent`.
+  To read it, `preview` needs `[forge]` and the read token, and waits at most 30
+  seconds. Without an answer, the report has no `tip`.
+- `requirements` has each name of `checks` of the repository as `missing`, because
+  `preview` runs no [check](#checks). Without such names it is empty. There are no
+  `inputs`. A repository that is no longer configured gives `backend_unavailable`.
+- Commit nothing by hand in a workspace: `preview` then answers `requirements_not_met`
+  until you undo the commit with the `git reset --soft` of its problem, which keeps your
+  files. If `HEAD` moved in another way, for example to an older commit or with a merge
+  of the target branch, or if a merge is not finished after your commit, the problem
+  has no command: ask the operator.
+- A change that cannot be reported, for example a submodule or Git LFS content, refuses
+  the whole preview with `requirements_not_met` and a problem. So do a report over the
+  1 MiB limit of a reply and a directory that is no longer the worktree. An existing
+  `index.lock` gives `busy`, and an unfinished `prepare` gives `unresolved`.
+
 #### Keep the Git configuration
 
 All workspaces of a repository share the configuration of its private clone. After a
 command that writes it, such as `git config` or `git remote add`, `prepare` refuses
-the repository with `backend_unavailable`. In a workspace, use `git -c` or environment
+the repository and `preview` each of its workspaces with `backend_unavailable`. The
+problem of `preview` names the key. A repository inside a submodule has the same
+effect on the `preview` of its workspace. In a workspace, use `git -c` or environment
 variables instead. To repair it, remove what was added, here the key `user.name` in the
 clone of `sample`:
 
@@ -446,7 +470,8 @@ error for an empty list.
 
 A check is your own command that judges new commits before they leave the machine.
 **No operation runs checks yet:** the built-in backend cannot publish. pr-guard
-only reads these keys and [checks them](#check-the-file).
+only reads these keys and [checks them](#check-the-file). [`preview`](#preview-the-changes)
+lists the names as `missing` and runs none.
 
 ```toml
 version = 1

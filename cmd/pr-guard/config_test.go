@@ -79,7 +79,8 @@ func TestBuiltInCommands(t *testing.T) {
 	var out, diag bytes.Buffer
 	if code := runCLI(t.Context(), []string{"tools", "--config", path}, nil, &out, &diag, nil); code != 0 ||
 		strings.Count(out.String(), `"name":"lanes"`) != 1 || strings.Count(out.String(), `"name":"prepare"`) != 1 ||
-		strings.Count(out.String(), `"name":"claim"`) != 1 || strings.Contains(out.String(), `"name":"publish"`) {
+		strings.Count(out.String(), `"name":"claim"`) != 1 || strings.Count(out.String(), `"name":"preview"`) != 1 ||
+		strings.Contains(out.String(), `"name":"publish"`) {
 		t.Errorf("tools: exit %d, stdout %q", code, out.String())
 	}
 }
@@ -95,11 +96,11 @@ func TestBuiltInMCP(t *testing.T) {
 	}
 	defer cs.Close()
 	list, err := cs.ListTools(ctx, nil)
-	if err != nil || len(list.Tools) != len(cases)+2 { // The reads, prepare and claim.
+	if err != nil || len(list.Tools) != len(cases)+3 { // The reads, prepare, claim and preview.
 		t.Fatalf("tools: %+v, %v", list, err)
 	}
 	for _, tool := range list.Tools {
-		if !knownRead(contract.Operation(tool.Name)) && tool.Name != "prepare" && tool.Name != "claim" {
+		if !knownRead(contract.Operation(tool.Name)) && tool.Name != "prepare" && tool.Name != "claim" && tool.Name != "preview" {
 			t.Errorf("unimplemented tool %s", tool.Name)
 		}
 	}

@@ -1,0 +1,455 @@
+//go:build linux || darwin
+
+package backend
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mikomiel/pr-guard/internal/config"
+	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/store"
+)
+
+// checked returns the reply of a preview as a client gets it.
+func checked(t *testing.T, got, argument string) contract.Response {
+	t.Helper()
+	var reply struct {
+		contract.Response
+		Data *contract.Report `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(got), &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.Data != nil {
+		reply.Response.Data = *reply.Data
+	}
+	return contract.Preview(t.Context(), func(context.Context, contract.PreviewRequest) contract.Response {
+		return reply.Response
+	}, 1, json.RawMessage(argument))
+}
+
+// reported returns the report of a preview that the contract accepts.
+func reported(t *testing.T, cfg *config.Config, session, argument string) contract.Report {
+	t.Helper()
+	got := call(t, cfg, session, "preview", argument)
+	report, ok := checked(t, got, argument).Data.(contract.Report)
+	if !ok {
+		t.Fatal("no report:", got)
+	}
+	return report
+}
+
+// lane is a prepared workspace with the files a, b and c in its base.
+func lane(t *testing.T) (f *fixture, cfg *config.Config, handle, argument, dir string) {
+	t.Helper()
+	f = newFixture(t)
+	for _, name := range []string{"a", "b", "c"} {
+		write(t, filepath.Join(f.root, "seed", name), name+"\n")
+	}
+	f.git("-C", "seed", "add", ".")
+	f.git("-C", "seed", "commit", "--quiet", "-m", "files")
+	f.git("-C", "seed", "push", "--quiet", "../owner/name.git", "main")
+	cfg = f.config("agent", "")
+	handle, argument = f.prepare(cfg, "one")
+	return f, cfg, handle, argument, filepath.Join(f.root, "work", handle)
+}
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// everything is each file of the workspace, of the private clone with its
+// worktrees and refs, and of the repository on the forge.
+func (f *fixture) everything() string {
+	f.t.Helper()
+	var all strings.Builder
+	for _, dir := range []string{"work", "state/clones", "owner"} {
+		err := filepath.WalkDir(filepath.Join(f.root, dir), func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			var content []byte
+			if info.Mode().IsRegular() {
+				if content, err = os.ReadFile(path); err != nil {
+					return err
+				}
+			}
+			fmt.Fprintln(&all, path, info.Mode(), info.ModTime().UnixNano(), sha256.Sum256(content))
+			return nil
+		})
+		if err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	return all.String()
+}
+
+func TestPreview(t *testing.T) {
+	f, cfg, handle, argument, dir := lane(t)
+	clean := reported(t, cfg, "one", argument)
+	out, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := strings.TrimSpace(string(out))
+	if clean.Repository != "sample" || clean.Handle != handle || clean.Base != head || clean.Tip != contract.TipAbsent ||
+		len(clean.Changes) != 0 || len(clean.Requirements) != 0 || clean.Inputs != nil {
+		t.Error(clean)
+	}
+
+	write(t, filepath.Join(dir, "a"), "unstaged\n")
+	write(t, filepath.Join(dir, "b"), "staged\n")
+	f.git("-C", dir, "add", "b")
+	f.git("-C", dir, "mv", "c", "d")
+	write(t, filepath.Join(dir, "new"), "new\n")
+	before := f.everything()
+	changed := reported(t, cfg, "one", argument)
+	want := []contract.Change{{Status: " M", Path: "a"}, {Status: "M ", Path: "b"},
+		{Status: "R ", Path: "d", From: "c"}, {Status: "??", Path: "new"}}
+	if !slices.Equal(changed.Changes, want) || changed.Snapshot == clean.Snapshot {
+		t.Error(changed.Changes)
+	}
+	if after := f.everything(); after != before {
+		t.Errorf("preview changed something:\n%s\nwas:\n%s", after, before)
+	}
+
+	// The branch of the publication is on the forge.
+	f.git("-C", "seed", "push", "--quiet", "../owner/name.git", "main:refs/heads/"+handle)
+	pushed := reported(t, cfg, "one", argument)
+	if pushed.Tip != head || pushed.Snapshot == changed.Snapshot || f.log.Len() != 0 {
+		t.Error(pushed.Tip, f.log.String())
+	}
+}
+
+// Without the remote branch there is no tip, never "absent", and still a report.
+func TestPreviewWithoutTip(t *testing.T) {
+	_, cfg, _, argument, _ := lane(t)
+	old := tipLimit
+	defer func() { tipLimit = old }()
+	tipLimit = 2 * time.Second
+	hung := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-hung:
+		}
+	}))
+	defer server.Close()
+	defer close(hung)
+	cases := map[string]struct {
+		change func(*config.Config)
+		line   string
+	}{
+		"down":  {func(c *config.Config) { c.Forge.URL = "http://127.0.0.1:1" }, "cannot read the remote branch"},
+		"hangs": {func(c *config.Config) { c.Forge.URL = server.URL }, "cannot read the remote branch"},
+		"token": {func(c *config.Config) { c.Forge.Token.File += "-none" }, "cannot read the token"},
+		// Its own limit is longer than tipLimit.
+		"slow token": {func(c *config.Config) {
+			c.Forge.Token.File, c.Forge.Token.Command, c.Forge.Token.Limit = "", []string{"/bin/sleep", "60"}, time.Minute
+		}, "cannot read the token"},
+		"forge": {func(c *config.Config) { c.Forge = nil }, "the forge is not configured"},
+	}
+	for name, test := range cases {
+		forge, repositories := *cfg.Forge, slices.Clone(cfg.Repositories)
+		broken := *cfg
+		broken.Forge, broken.Repositories = &forge, repositories
+		test.change(&broken)
+		var logged strings.Builder
+		diagnostics = &logged
+		start := time.Now()
+		if report := reported(t, &broken, "one", argument); report.Tip != "" || time.Since(start) > 20*time.Second {
+			t.Error(name, report.Tip, time.Since(start))
+		}
+		if logged.String() != "pr-guard: backend: "+test.line+"\n" {
+			t.Error(name, logged.String())
+		}
+	}
+}
+
+func TestPreviewHolder(t *testing.T) {
+	f, cfg, handle, argument, _ := lane(t)
+	for _, session := range []string{"two", ""} {
+		f.setLease(handle, time.Minute)
+		reported(t, cfg, session, argument)
+		if f.leaseEnd(handle).After(time.Now().Add(time.Minute)) {
+			t.Error("renewed by", session)
+		}
+	}
+	// An ended lease is renewed too.
+	f.setLease(handle, -time.Minute)
+	reported(t, cfg, "one", argument)
+	if f.leaseEnd(handle).Before(time.Now().Add(29 * time.Minute)) {
+		t.Error("not renewed")
+	}
+	f.setLease(handle, 2*time.Hour)
+	reported(t, cfg, "two", argument)
+	if f.leaseEnd(handle).After(time.Now().Add(30 * time.Minute)) {
+		t.Error("not cut")
+	}
+	for _, got := range []string{
+		call(t, f.config("second", ""), "one", "preview", argument),
+		call(t, cfg, "one", "preview", `{"handle":"work-none"}`),
+	} {
+		if got != unknown {
+			t.Error(got)
+		}
+	}
+	lost := f.config("agent", "")
+	lost.Principal = ""
+	if got := call(t, lost, "one", "preview", argument); got != refused {
+		t.Error(got)
+	}
+
+	// A running write holds the record: the report comes, the lease stays.
+	f.log.Reset()
+	records, err := store.Open(f.state, "workspaces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer records.Close()
+	f.setLease(handle, time.Minute)
+	lock, err := records.Lock(handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reported(t, cfg, "one", argument)
+	if f.leaseEnd(handle).After(time.Now().Add(time.Minute)) || f.log.Len() != 0 {
+		t.Error("renewed beside a write, or told as a failure:", f.log.String())
+	}
+	lock.Close()
+
+	// A call without a label is not the holder of a released workspace.
+	f.edit(handle, func(r map[string]any) { r["holder"] = "" })
+	f.setLease(handle, time.Minute)
+	reported(t, cfg, "", argument)
+	if f.leaseEnd(handle).After(time.Now().Add(time.Minute)) {
+		t.Error("renewed without a label")
+	}
+}
+
+func TestPreviewRefused(t *testing.T) {
+	f, cfg, handle, argument, dir := lane(t)
+	// refusal previews and expects the reply, and no renewal.
+	refusal := func(parts ...string) {
+		t.Helper()
+		f.setLease(handle, time.Minute)
+		want(t, call(t, cfg, "one", "preview", argument), append(parts, `"outcome":"refused"`)...)
+		if f.leaseEnd(handle).After(time.Now().Add(time.Minute)) {
+			t.Error("renewed by a refused preview")
+		}
+	}
+	write(t, filepath.Join(dir, "sub", ".git", "HEAD"), "x")
+	refusal(`"reason":"requirements_not_met"`, "nested repositories are not supported")
+	if err := os.RemoveAll(filepath.Join(dir, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	index := filepath.Join(f.state, "clones", "sample.git", "worktrees", handle, "index.lock")
+	write(t, index, "")
+	refusal(`"reason":"busy"`)
+	if err := os.Remove(index); err != nil {
+		t.Fatal(err)
+	}
+
+	// The reason is the one of prepare, and the problem names the key.
+	f.git("-C", dir, "config", "user.name", "x")
+	f.setLease(handle, time.Minute)
+	unsafe := checked(t, call(t, cfg, "one", "preview", argument), argument)
+	if unsafe.Reason != contract.BackendUnavailable || unsafe.Problems == nil || !strings.HasSuffix((*unsafe.Problems)[0].Message, ": user.name") {
+		t.Error(unsafe.Reason, unsafe.Problems)
+	}
+	f.git("-C", dir, "config", "--unset", "user.name")
+
+	// An unfinished preparation gives no report, and a running one is busy.
+	var inode any
+	f.edit(handle, func(r map[string]any) { inode, r["inode"], r["unresolved"] = r["inode"], 0, true })
+	refusal(`"reason":"unresolved"`)
+	records, err := store.Open(f.state, "workspaces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer records.Close()
+	lock, err := records.Lock(handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := call(t, cfg, "one", "preview", argument); got != busy {
+		t.Error(got)
+	}
+	lock.Close()
+	f.edit(handle, func(r map[string]any) { r["inode"], r["unresolved"] = inode, false })
+
+	// A directory with the same .git content is not the worktree. Git does not
+	// run in it: it would report its file.
+	link, err := os.ReadFile(filepath.Join(dir, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dir, dir+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, ".git"), string(link))
+	write(t, filepath.Join(dir, "foreign"), "x")
+	refusal(`"reason":"requirements_not_met"`, "no longer the worktree")
+	if strings.Contains(f.log.String(), f.root) {
+		t.Error("the operator line has a path:", f.log.String())
+	}
+}
+
+// The directory is swapped after its proof, while the remote branch is read.
+func TestPreviewMovedDuringTip(t *testing.T) {
+	f, cfg, handle, argument, dir := lane(t)
+	link, err := os.ReadFile(filepath.Join(dir, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var swap sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		swap.Do(func() {
+			if err := os.Rename(dir, dir+"-old"); err != nil {
+				t.Error(err)
+			}
+			write(t, filepath.Join(dir, ".git"), string(link))
+			write(t, filepath.Join(dir, "foreign"), "x")
+		})
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	cfg.Forge.URL = server.URL
+	f.setLease(handle, time.Minute)
+	want(t, call(t, cfg, "one", "preview", argument), `"reason":"requirements_not_met"`, "no longer the worktree")
+	if f.leaseEnd(handle).After(time.Now().Add(time.Minute)) {
+		t.Error("renewed by a refused preview")
+	}
+}
+
+// A commit by hand would hide its files from changes. A reset to the base is
+// advised only for commits on top of it that are not from the target branch.
+func TestPreviewOtherHead(t *testing.T) {
+	f, cfg, handle, argument, dir := lane(t)
+	base := reported(t, cfg, "one", argument).Base
+	refusal := func() string {
+		t.Helper()
+		f.setLease(handle, time.Minute)
+		got := call(t, cfg, "one", "preview", argument)
+		want(t, got, `"reason":"requirements_not_met"`)
+		if f.leaseEnd(handle).After(time.Now().Add(time.Minute)) {
+			t.Error("renewed by a refused preview")
+		}
+		return got
+	}
+	f.git("-C", dir, "checkout", "--quiet", "--detach", "HEAD~1")
+	if got := refusal(); strings.Contains(got, "git reset") || !strings.Contains(got, "HEAD is not the commit") {
+		t.Error("older:", got)
+	}
+	f.git("-C", dir, "checkout", "--quiet", "--detach", base)
+
+	write(t, filepath.Join(dir, "a"), "committed\n")
+	f.git("-C", dir, "commit", "--quiet", "-am", "by hand")
+	want(t, refusal(), "git reset --soft "+base)
+	f.git("-C", dir, "reset", "--quiet", "--soft", base)
+	if got := reported(t, cfg, "one", argument).Changes; !slices.Equal(got, []contract.Change{{Status: "M ", Path: "a"}}) {
+		t.Error(got)
+	}
+
+	// Another preparation fetches a newer target branch into the shared clone.
+	write(t, filepath.Join(f.root, "seed", "a"), "upstream\n")
+	f.git("-C", "seed", "commit", "--quiet", "-am", "upstream")
+	f.git("-C", "seed", "push", "--quiet", "../owner/name.git", "main")
+	f.prepare(cfg, "two")
+	noReset := func(name, text string) {
+		t.Helper()
+		if got := refusal(); strings.Contains(got, "git reset") || !strings.Contains(got, text) {
+			t.Error(name, got)
+		}
+	}
+	// Git refuses a soft reset during a merge.
+	f.git("-C", dir, "commit", "--quiet", "-m", "by hand")
+	if exec.Command("git", "-C", dir, "merge", "refs/pr-guard/target/main").Run() == nil {
+		t.Fatal("no conflict")
+	}
+	noReset("merging:", "HEAD is not the commit")
+	f.git("-C", dir, "merge", "--abort")
+	// A reset would give the upstream commit to this workspace.
+	f.git("-C", dir, "reset", "--quiet", "--hard", base)
+	f.git("-C", dir, "merge", "--quiet", "refs/pr-guard/target/main")
+	noReset("upstream:", "HEAD is not the commit")
+	f.git("-C", dir, "checkout", "--quiet", "--orphan", "new")
+	noReset("orphan:", "HEAD is not a commit")
+}
+
+// The adapter drops a reply over its limit.
+func TestPreviewTooLarge(t *testing.T) {
+	f, cfg, handle, argument, dir := lane(t)
+	// Short enough for the path limit of macOS.
+	deep := filepath.Join(dir, strings.Repeat("d", 200), strings.Repeat("e", 200))
+	for i := range 2400 {
+		write(t, filepath.Join(deep, fmt.Sprintf("%0100d", i)), "")
+	}
+	f.setLease(handle, time.Minute)
+	got := call(t, cfg, "one", "preview", argument)
+	if len(got) > maxRequest {
+		t.Fatal("reply of", len(got))
+	}
+	want(t, got, `"reason":"requirements_not_met"`, "too many changes")
+	if f.leaseEnd(handle).After(time.Now().Add(time.Minute)) {
+		t.Error("renewed by a refused preview")
+	}
+}
+
+// Each configured check is a gap until something runs it.
+func TestPreviewConfiguredChecks(t *testing.T) {
+	f, cfg, handle, argument, _ := lane(t)
+	cfg.Repositories[0].Checks = []string{"secrets", "test"}
+	want := []contract.Requirement{{Name: "secrets", Evidence: "missing"}, {Name: "test", Evidence: "missing"}}
+	if got := reported(t, cfg, "one", argument).Requirements; !slices.Equal(got, want) {
+		t.Error(got)
+	}
+	// Without the entry, an empty list would hide the checks.
+	cfg.Repositories[0].Alias = "renamed"
+	f.log.Reset()
+	f.setLease(handle, time.Minute)
+	if got := call(t, cfg, "one", "preview", argument); got != refused {
+		t.Error(got)
+	}
+	if f.log.String() != "pr-guard: backend: the repository of the workspace is not configured\n" {
+		t.Error(f.log.String())
+	}
+	if f.leaseEnd(handle).After(time.Now().Add(time.Minute)) {
+		t.Error("renewed by a refused preview")
+	}
+}
+
+// The contract drops a problem whose line is too long.
+func TestPreviewLongProblem(t *testing.T) {
+	_, cfg, _, argument, dir := lane(t)
+	write(t, filepath.Join(dir, strings.Repeat("\x01", 200), ".git", "HEAD"), "x")
+	got := checked(t, call(t, cfg, "one", "preview", argument), argument)
+	if got.Reason != contract.RequirementsNotMet || got.Problems == nil ||
+		!strings.HasPrefix((*got.Problems)[0].Message, "nested repositories are not supported") {
+		t.Error(got.Reason, got.Problems)
+	}
+}

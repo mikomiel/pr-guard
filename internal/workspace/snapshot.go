@@ -147,7 +147,9 @@ func observe(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, tip stri
 	defer root.Close()
 	r := &reader{ctx: ctx, git: git, repo: repo, root: root}
 	out, err := r.run(nil, "rev-parse", "--verify", "HEAD^{commit}")
-	if err != nil {
+	if _, exit := err.(*gitcmd.ExitError); exit {
+		return State{}, "", Refusal("HEAD is not a commit, ask the operator")
+	} else if err != nil {
 		return State{}, "", err
 	}
 	head := strings.TrimSpace(string(out))

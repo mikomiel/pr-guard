@@ -1,7 +1,8 @@
 # What the built-in backend protects
 
 Status: experimental. The backend reads pull requests and checks with a read token,
-and creates, lists and claims workspaces. Publication is planned in
+and creates, lists, claims and previews workspaces of a Forgejo repository. A preview
+reads one branch with that token. Publication is planned in
 [#106](https://github.com/mikomiel/pr-guard/issues/106). This page states its limits
 ([#107](https://github.com/mikomiel/pr-guard/issues/107)), so that you can decide
 before you give it a token. The issues of the epic have the details.
@@ -77,7 +78,8 @@ checks may refuse shared directories. There is no tested setup for separation.
 The configuration file never holds a token. It refers to one, with exactly one of a
 `file` or a `command`. A command is a list of arguments, run without a shell, with a
 limited environment. The tokens do not appear in process arguments, URLs, the files
-of the clone, results or errors. For logs, this is planned.
+of the clone, results or errors. pr-guard also removes its own tokens and other known
+secrets from [log excerpts](../cli.md#runs-and-log-excerpts).
 
 The read and write tokens are separate, each with its own reference.
 
