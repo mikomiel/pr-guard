@@ -27,8 +27,8 @@ const (
 	// UnknownCursor means that a wait cannot start from this cursor. It can belong
 	// to another commit.
 	UnknownCursor Reason = "unknown_cursor"
-	// RequirementsNotMet means that the content or the state of the workspace does
-	// not meet a rule of the backend. The problems say which one.
+	// RequirementsNotMet means that a rule of the backend is not met, for example
+	// by the content or the state of a workspace. The problems say which one.
 	RequirementsNotMet Reason = "requirements_not_met"
 	// AmbiguousMatch means that more than one open pull request matches. A
 	// backend must never choose one.
