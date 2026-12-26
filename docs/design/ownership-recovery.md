@@ -3,11 +3,12 @@
 Status: accepted by the maintainer on 2026-12-22 for
 [#40](https://github.com/mikomiel/pr-guard/issues/40). The
 [contract](../contract.md#workspace-operations) defines `claim`, `release` and
-leases. Only the synthetic [test backend](../../internal/sandbox/ownership.go)
-implements all of them. With a
+leases. With a
 [backend program](../contract.md#backend-programs), `claim`, `publish`, `refresh`,
-`resolve` and `retire` are tools and the adapter sends `release`. No live backend
-exists. The test backend also implements the part for #18, as
+`resolve` and `retire` are tools and the adapter sends `release`. The
+[built-in backend](../cli.md#workspaces) and the synthetic
+[test backend](../../internal/sandbox/ownership.go) implement `claim`, `release` and the
+leases. The test backend also implements the part for #18, as
 [decided on 2026-12-24](#decided-on-2026-12-24). The backend parts for #17, #19 and #20
 do not exist yet.
 
@@ -54,7 +55,7 @@ nothing in the adapter. The label only narrows what a principal may do.
 | --- | --- |
 | What proves ownership? | The principal that the backend determines for the call. A handle, label or cursor proves nothing. |
 | Who stores it? | The backend, outside the workspace: principal, holder label, lease end and a record of each [write with several steps](#interrupted-writes). It must outlive one backend process (#43). |
-| When does it expire? | The [lease](#lease) does, by default after 30 minutes. The principal's ownership does not. Time alone never deletes a workspace. |
+| When does it expire? | The [lease](#lease) does, after 30 minutes. The principal's ownership does not. Time alone never deletes a workspace. |
 | How is it revoked? | The operator removes the principal's access or clears the holder in the backend. The next call sees the change. A write that has started runs to its end. |
 | What if a principal is renamed or revoked? | A new name is a new principal and owns nothing. After either change, files and records stay until the operator assigns them again. |
 
@@ -262,7 +263,7 @@ changes for the same principal only.
    no identity option, so two principals need two backend configurations.
 3. A client of the same principal may claim without the operator once the lease
    has ended. Requiring approval would make every disconnect a manual step.
-4. The default lease is 30 minutes. This is a judgment, not a measured value. A
+4. The lease is 30 minutes. This is a judgment, not a measured value. A
    shorter lease risks two clients editing the same files. A longer one means
    more waiting after a crash, when no `release` is sent.
 

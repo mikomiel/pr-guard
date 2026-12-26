@@ -1,9 +1,8 @@
-# What a built-in Forgejo backend protects
+# What the built-in backend protects
 
-Status: experimental. The backend reads pull requests and checks with a read token
-and creates workspaces. Publication is planned in
-[#106](https://github.com/mikomiel/pr-guard/issues/106). No release includes this
-backend yet. This page states its limits
+Status: experimental. The backend reads pull requests and checks with a read token,
+and creates, lists and claims workspaces. Publication is planned in
+[#106](https://github.com/mikomiel/pr-guard/issues/106). This page states its limits
 ([#107](https://github.com/mikomiel/pr-guard/issues/107)), so that you can decide
 before you give it a token. The issues of the epic have the details.
 
