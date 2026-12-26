@@ -53,7 +53,7 @@ for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/re
 assert {p.rsplit("/", 1)[0] for p in rules.ordinary_paths if p.startswith(("cmd", "internal", "*"))} == {
     "cmd/pr-guard-bench", "internal/adapter", "internal/contract", "internal/sandbox", "internal/sandbox/forge"}
 for package in ("internal/backend", "internal/checks", "internal/config", "internal/forge",
-                "internal/forge/forgejo", "internal/gitcmd", "internal/hook", "internal/publish",
+                "internal/forge/forgejo", "internal/gitcmd", "internal/hook", "internal/procgroup", "internal/publish",
                 "internal/redact", "internal/secret", "internal/store", "internal/workspace",
                 "cmd/pr-guard"):
     for name in ("x.go", "x_test.go", "testdata/x.json"):

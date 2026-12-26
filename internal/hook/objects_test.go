@@ -16,7 +16,7 @@ import (
 )
 
 // The commits of the fixture: base, then add and removal on main, side from
-// base, and merge, which adds a file of its own. bad has a path that is not text.
+// base, and merge, which adds a file of its own. add moves gone to z. bad has a path that is not text.
 const history = `commit refs/heads/base
 mark :1
 committer a <a@example.com> 1 +0000
@@ -47,6 +47,9 @@ M 160000 1111111111111111111111111111111111111111 module
 M 100644 inline secret
 data 6
 token
+M 100644 inline z
+data 2
+g
 D gone
 commit refs/heads/removal
 mark :3
@@ -113,6 +116,8 @@ func newFixture(t *testing.T) *fixture {
 	}
 	t.Setenv("OUT", f.out)
 	f.git("", "init", "--quiet", "--bare", "--template=", f.Repo)
+	// On macOS, init sets it to true, and then fast-import treats A.txt as a.txt.
+	f.git("", "config", "core.ignorecase", "false")
 	f.git(history, "fast-import", "--quiet")
 	return f
 }
@@ -152,10 +157,10 @@ func TestContent(t *testing.T) {
 		}
 		return string(content)
 	}
-	// Each change as "path mode content".
+	// Each change as "path mode content". A submodule has its commit instead.
 	want := [][]string{
 		{".gitattributes 100644 * text eol=lf filter=x export-ignore", "A.txt 100644 one\r\x00", "a.txt 100755 two\n",
-			"gone 000000 ", "link 120000 ../out", "module 160000 ", "secret 100644 token\n"},
+			"gone 000000 ", "link 120000 ../out", "module 160000 " + strings.Repeat("1", 40), "secret 100644 token\n", "z 100644 g\n"},
 		{"secret 000000 "},
 		{"side 100644 s\n"},
 		{"evil 100644 e\n"}, // side comes from a parent.
@@ -165,6 +170,9 @@ func TestContent(t *testing.T) {
 		var got []string
 		for _, file := range c.Changes {
 			content := ""
+			if file.Mode == "160000" {
+				content = file.ID
+			}
 			if file.File != "" {
 				content = read(file.File)
 			}
@@ -191,6 +199,7 @@ func TestContentThatCannotBeChecked(t *testing.T) {
 	}{
 		{name: "path", ids: f.ids("bad"), err: "UTF-8"},
 		{name: "size", ids: add, bytes: 10, err: "too large"},
+		{name: "size of all", ids: add, bytes: 36, err: "too large"}, // As much as the largest file.
 		{name: "changes", ids: add, changes: 6, err: "too many files"},
 		{name: "unknown commit", ids: []string{strings.Repeat("2", 40)}, err: "missing"},
 		{name: "not an ID", ids: []string{"main"}, err: "full commit ID"},
