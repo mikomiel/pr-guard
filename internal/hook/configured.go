@@ -21,12 +21,16 @@ func Configured(all []config.Check, repository config.Repository) (checks []Chec
 	if scan == "" {
 		return nil, false, ErrNoScanChoice
 	}
+	if scan != config.SecretScanOff && !slices.Contains(repository.Checks, scan) {
+		return nil, false, errScan // It would run nowhere.
+	}
 	for _, name := range repository.Checks {
 		at := slices.IndexFunc(all, func(c config.Check) bool { return c.Name == name })
 		if at < 0 {
 			return nil, false, errScan
 		}
-		checks = append(checks, Check{Name: name, Stage: "check", Args: all[at].Command, Limit: all[at].Limit})
+		checks = append(checks, Check{Name: name, Stage: "check", Args: all[at].Command, Limit: all[at].Limit,
+			Scan: name == scan})
 	}
 	return checks, len(checks) == 0, nil
 }

@@ -46,6 +46,49 @@ type request struct {
 	Stage      string   `json:"stage"`
 	Repository string   `json:"repository"`
 	Commits    []commit `json:"commits"`
+	Texts      []text   `json:"texts,omitempty"`
+}
+
+// Text is one text of a publication that is not in a commit yet, or never will
+// be. Field is title or body.
+type Text struct{ Field, Content string }
+
+type text struct {
+	Field string `json:"field"`
+	File  string `json:"file"`
+}
+
+// The field gives a file name, so it is one of a closed set. No object ID is one.
+var textField = regexp.MustCompile(`^(title|body)$`)
+
+// layout makes the directories below dir. Every run has both, so that one command
+// can always search them.
+func layout(dir string) error {
+	return errors.Join(os.Mkdir(filepath.Join(dir, "commits"), 0700), os.Mkdir(filepath.Join(dir, "files"), 0700))
+}
+
+// writeTexts writes each text to a file below dir and lists it in req.
+func writeTexts(dir string, texts []Text, req *request) error {
+	if len(texts) == 0 {
+		return errors.New("there are no texts")
+	}
+	if err := layout(dir); err != nil {
+		return err
+	}
+	for _, t := range texts {
+		if !textField.MatchString(t.Field) {
+			return errors.New("not a field of a publication")
+		}
+		if slices.ContainsFunc(req.Texts, func(o text) bool { return o.Field == t.Field }) {
+			return errors.New("a field is repeated")
+		}
+		file := "files/" + t.Field
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(t.Content), 0400); err != nil {
+			return err
+		}
+		req.Texts = append(req.Texts, text{t.Field, file})
+	}
+	return nil
 }
 
 type commit struct {
@@ -75,10 +118,8 @@ func (r *Runner) fill(ctx context.Context, dir string, ids []string, req *reques
 			return errors.New("not a full commit ID")
 		}
 	}
-	for _, sub := range []string{"commits", "files"} {
-		if err := os.Mkdir(filepath.Join(dir, sub), 0700); err != nil {
-			return err
-		}
+	if err := layout(dir); err != nil {
+		return err
 	}
 	git := func(stdin []string, limit int, args ...string) ([]byte, error) {
 		return r.Git.Run(ctx, gitcmd.Command{Repo: gitcmd.Repo{Dir: r.Repo}, Args: args,
