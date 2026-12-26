@@ -25,8 +25,9 @@ func TestForge(t *testing.T) {
 	want := &Config{
 		Forge: &Forge{Kind: "forgejo", URL: "https://forge.example", Token: secret.Source{File: "/synthetic/token"}},
 		Repositories: []Repository{
-			{Alias: "sample", Repository: "owner/name", RequiredChecks: []string{"CI / test (pull_request)"}},
-			{Alias: "other", Repository: "Owner_1/.name-2"},
+			{Alias: "sample", Repository: "owner/name", RequiredChecks: []string{"CI / test (pull_request)"},
+				TargetBranch: "main", MaxWorkspaces: 20},
+			{Alias: "other", Repository: "Owner_1/.name-2", TargetBranch: "main", MaxWorkspaces: 20},
 		},
 	}
 	if err != nil || !reflect.DeepEqual(cfg, want) {
