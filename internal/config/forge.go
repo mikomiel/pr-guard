@@ -18,8 +18,9 @@ const (
 	maxChecks      = 50
 )
 
-// Forge is the table [forge]. Its kind is "forgejo", the only one so far.
+// Forge is the table [forge].
 type Forge struct {
+	Kind  string // a kind that package forge knows
 	URL   string
 	Token secret.Source // where the token is, never the token
 	// WriteToken is nil if the file does not set it. Then nothing may write.
@@ -39,8 +40,9 @@ func parseForge(value any) (*Forge, error) {
 			return nil, errors.New("key forge." + key + " is missing")
 		}
 	}
-	if table["kind"] != "forgejo" {
-		return nil, errors.New(`key forge.kind must be "forgejo"`)
+	kind, _ := table["kind"].(string)
+	if err := forge.CheckKind(kind); err != nil {
+		return nil, errors.New("key forge.kind " + err.Error())
 	}
 	address, ok := table["url"].(string)
 	if _, err := forge.ParseAddress(address); !ok || err != nil {
@@ -50,7 +52,7 @@ func parseForge(value any) (*Forge, error) {
 	if err != nil {
 		return nil, err
 	}
-	parsed := &Forge{URL: address, Token: token}
+	parsed := &Forge{Kind: kind, URL: address, Token: token}
 	if value, found := table["write_token"]; found {
 		write, err := parseToken(value, "forge.write_token")
 		if err != nil {
