@@ -95,8 +95,7 @@ func parseToken(value any, name string) (secret.Source, error) {
 		return secret.Source{File: path}, nil
 	}
 	args, ok := texts(command)
-	if !ok || len(args) == 0 || !filepath.IsAbs(args[0]) ||
-		slices.ContainsFunc(args, func(s string) bool { return strings.ContainsRune(s, 0) }) {
+	if !ok || !isCommand(args) {
 		return none, errors.New("key " + name + ".command must be a list of arguments that starts with the absolute path of a program")
 	}
 	source := secret.Source{Command: args, Limit: defaultSeconds * time.Second}

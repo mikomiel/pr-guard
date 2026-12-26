@@ -27,6 +27,7 @@ type Config struct {
 	// StateDir is a clean absolute path, or empty if the file does not set it.
 	StateDir     string
 	Forge        *Forge // nil without [forge]
+	Checks       []Check
 	Repositories []Repository
 }
 
@@ -36,6 +37,10 @@ type Repository struct {
 	// Set only with [forge]: Repository is owner/name, RequiredChecks can be empty.
 	Repository     string
 	RequiredChecks []string
+	// Set only with [forge]. Checks are names in Config.Checks, in their order.
+	Checks []string
+	// SecretScan is a name in Checks, SecretScanOff or "": no choice.
+	SecretScan string
 }
 
 // A key from the file is shown only in this form. Another one could be a
@@ -84,7 +89,7 @@ func parse(raw []byte) (*Config, error) {
 	case version != int64(1):
 		return nil, errors.New("key version must be the number 1")
 	}
-	if err := knownKeys(doc, "", "version", "state_dir", "forge", "repositories"); err != nil {
+	if err := knownKeys(doc, "", "version", "state_dir", "forge", "checks", "repositories"); err != nil {
 		return nil, err
 	}
 	cfg := &Config{}
@@ -102,6 +107,13 @@ func parse(raw []byte) (*Config, error) {
 		}
 		cfg.Forge = parsed
 	}
+	if value, found := doc["checks"]; found {
+		checks, err := parseChecks(value)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Checks = checks
+	}
 	value, found := doc["repositories"]
 	list, isList := value.([]any)
 	if found && !isList {
@@ -114,7 +126,7 @@ func parse(raw []byte) (*Config, error) {
 			return nil, errors.New("key repositories must be a list of [[repositories]] tables")
 		}
 		where := fmt.Sprintf(" in entry %d of repositories", i+1)
-		if err := knownKeys(entry, where, "alias", "repository", "required_checks"); err != nil {
+		if err := knownKeys(entry, where, "alias", "repository", "required_checks", "checks", "secret_scan"); err != nil {
 			return nil, err
 		}
 		alias, ok := entry["alias"].(string)
@@ -129,7 +141,7 @@ func parse(raw []byte) (*Config, error) {
 		seen[alias] = true
 		next := Repository{Alias: alias}
 		if cfg.Forge == nil {
-			for _, key := range []string{"repository", "required_checks"} {
+			for _, key := range []string{"repository", "required_checks", "checks", "secret_scan"} {
 				if _, found := entry[key]; found {
 					return nil, errors.New("key " + key + where + " needs a [forge] table")
 				}
@@ -153,6 +165,9 @@ func parse(raw []byte) (*Config, error) {
 					return nil, errors.New("key required_checks" + where + " must be a list of 1 to 50 different check names without space at the start or end")
 				}
 				next.RequiredChecks = names
+			}
+			if err := parseScan(entry, where, cfg.Checks, &next); err != nil {
+				return nil, err
 			}
 		}
 		cfg.Repositories = append(cfg.Repositories, next)

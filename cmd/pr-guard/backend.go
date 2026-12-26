@@ -77,17 +77,17 @@ func runBackend(args []string, in io.Reader, out, stderr io.Writer) int {
 
 // checkFile runs "config check". It reports whether the backend can use the
 // file, which it reads in the same way, and whether a token that the file names
-// can be read. It drops the tokens.
-func checkFile(ctx context.Context, args []string) (contract.Outcome, error) {
+// can be read. It drops the tokens. It runs no check command.
+func checkFile(ctx context.Context, args []string) (fileReport, error) {
 	if len(args) != 4 || args[1] != "check" || args[2] != "--config" || !filepath.IsAbs(args[3]) {
-		return contract.Invalid, errors.New("use config check --config FILE with an absolute path" + helpHint)
+		return fileReport{Outcome: contract.Invalid}, errors.New("use config check --config FILE with an absolute path" + helpHint)
 	}
 	cfg, err := config.Load(args[3])
 	if err != nil {
-		return contract.Refused, err
+		return fileReport{Outcome: contract.Refused}, err
 	}
 	if cfg.Forge == nil {
-		return contract.OK, nil
+		return fileReport{Outcome: contract.OK}, nil
 	}
 	keys, sources := []string{"forge.token"}, []secret.Source{cfg.Forge.Token}
 	if cfg.Forge.WriteToken != nil {
@@ -98,16 +98,35 @@ func checkFile(ctx context.Context, args []string) (contract.Outcome, error) {
 		value, err := secret.Read(ctx, source)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
-				return contract.Canceled, errors.New(string(contract.Canceled))
+				return fileReport{Outcome: contract.Canceled}, errors.New(string(contract.Canceled))
 			}
-			return contract.Refused, fmt.Errorf("key %s: %w", keys[i], err)
+			return fileReport{Outcome: contract.Refused}, fmt.Errorf("key %s: %w", keys[i], err)
 		}
 		values = append(values, value.Reveal())
 	}
 	if len(values) == 2 && values[0] == values[1] {
-		return contract.Refused, errors.New("keys forge.token and forge.write_token must not give the same token")
+		return fileReport{Outcome: contract.Refused}, errors.New("keys forge.token and forge.write_token must not give the same token")
 	}
-	return contract.OK, nil
+	report := fileReport{Outcome: contract.OK}
+	for _, r := range cfg.Repositories {
+		choice := scanChoice{Alias: r.Alias}
+		if r.SecretScan != "" {
+			choice.SecretScan = &r.SecretScan
+		}
+		report.Repositories = append(report.Repositories, choice)
+	}
+	return report, nil
+}
+
+// fileReport is the output of "config check".
+type fileReport struct {
+	Outcome      contract.Outcome `json:"outcome"`
+	Repositories []scanChoice     `json:"repositories,omitempty"` // Only with [forge].
+}
+
+type scanChoice struct {
+	Alias      string  `json:"alias"`
+	SecretScan *string `json:"secret_scan"` // null: no choice.
 }
 
 // serveProgram ends when the client disconnects or ctx is canceled, after the

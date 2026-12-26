@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -107,6 +108,116 @@ func isTitle(title string) bool { return title != "" && len(title) <= maxTitle }
 
 func (p pullReply) shows(title, body string) bool {
 	return p.Title != nil && *p.Title == title && p.Body != nil && *p.Body == body
+}
+
+type label struct {
+	ID        int64   `json:"id"`
+	Name      *string `json:"name"`
+	Exclusive *bool   `json:"exclusive"`
+}
+
+// AddLabel adds one label of the repository.
+func (w *Writer) AddLabel(ctx context.Context, repo string, number int64, name string) error {
+	const what = "add label"
+	found, path, err := w.label(ctx, what, repo, number, name)
+	if err != nil {
+		return err
+	}
+	// Forgejo removes the other labels of the scope of such a label.
+	if *found.Exclusive && strings.Contains(name, "/") {
+		return fmt.Errorf("%s: an exclusive label would remove other labels: %w", what, forge.ErrRefused)
+	}
+	in := map[string][]int64{"labels": {found.ID}}
+	if err := w.send(ctx, what, http.MethodPost, path, in, nil, http.StatusOK); err != nil {
+		return err
+	}
+	return w.confirmLabel(ctx, what, path, found.ID, true)
+}
+
+// RemoveLabel removes one label of the repository.
+func (w *Writer) RemoveLabel(ctx context.Context, repo string, number int64, name string) error {
+	const what = "remove label"
+	found, path, err := w.label(ctx, what, repo, number, name)
+	if err != nil {
+		return err
+	}
+	// Such a part would name another path, not a label.
+	// Forgejo decodes a "%" twice, and so can take the name of another label.
+	if strings.Contains(name, "%") || slices.ContainsFunc(strings.Split(name, "/"), func(part string) bool { return part == "." || part == ".." }) {
+		return fmt.Errorf("%s: the name cannot be part of a path: %w", what, forge.ErrRefused)
+	}
+	// By name: Forgejo takes an ID as the name of a label of the repository or of
+	// its organization first.
+	if err := w.send(ctx, what, http.MethodDelete, path.JoinPath(url.PathEscape(name)), nil, nil, http.StatusNoContent); err != nil {
+		return err
+	}
+	return w.confirmLabel(ctx, what, path, found.ID, false)
+}
+
+// label finds name in the labels of the repository, without those of its
+// organization. It also returns the path of the labels of the pull request.
+func (w *Writer) label(ctx context.Context, what, repo string, number int64, name string) (label, *url.URL, error) {
+	fail := func(err error) (label, *url.URL, error) { return label{}, nil, err }
+	parts, err := split(repo)
+	if err != nil || number <= 0 || name == "" {
+		return fail(errors.New(what + ": bad repository name, number or label"))
+	}
+	// The label paths are those of issues, which also serve a plain issue.
+	pull := w.client.base.JoinPath("api/v1/repos", parts[0], parts[1], "pulls", strconv.FormatInt(number, 10))
+	if _, err := w.client.get(ctx, what, pull, &pullReply{}); err != nil {
+		return fail(err)
+	}
+	list := w.client.base.JoinPath("api/v1/repos", parts[0], parts[1], "labels")
+	// The list is in the order of the names, so only a repeated ID shows a move.
+	// A delete and an add between two pages can still hide a label, which is then
+	// a missing one: nothing is written.
+	unique := func() func(label) bool {
+		seen := map[int64]bool{}
+		return func(l label) bool {
+			ok := !seen[l.ID]
+			seen[l.ID] = true
+			return ok
+		}
+	}
+	all, err := readAll(what, unique, func(page int) ([]label, string, error) {
+		list.RawQuery = fmt.Sprintf("page=%d&limit=%d", page, pageSize)
+		var rows []label
+		header, err := w.client.get(ctx, what, list, &rows)
+		if err != nil {
+			return nil, "", err
+		}
+		if slices.ContainsFunc(rows, func(l label) bool { return l.ID <= 0 || l.Name == nil || l.Exclusive == nil }) {
+			return nil, "", fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
+		}
+		return rows, header.Get("X-Total-Count"), nil
+	})
+	if err != nil {
+		return fail(err)
+	}
+	var matches []label
+	for _, l := range all {
+		if *l.Name == name {
+			matches = append(matches, l)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return fail(fmt.Errorf("%s: %w", what, forge.MissingLabel{Name: name}))
+	case 1:
+		path := w.client.base.JoinPath("api/v1/repos", parts[0], parts[1], "issues", strconv.FormatInt(number, 10), "labels")
+		return matches[0], path, nil
+	}
+	return fail(fmt.Errorf("%s: more than one label has this name: %w", what, forge.ErrRefused))
+}
+
+func (w *Writer) confirmLabel(ctx context.Context, what string, path *url.URL, id int64, want bool) error {
+	var rows *[]label
+	if _, err := w.client.get(ctx, what, path, &rows); err != nil || rows == nil ||
+		slices.ContainsFunc(*rows, func(l label) bool { return l.ID <= 0 }) ||
+		slices.ContainsFunc(*rows, func(l label) bool { return l.ID == id }) != want {
+		return unknown(ctx, what)
+	}
+	return nil
 }
 
 // unknown does not keep the error of a read: it would say that the write has a
