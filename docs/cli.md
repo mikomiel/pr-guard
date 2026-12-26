@@ -231,9 +231,15 @@ and user names in home directory paths. It cannot recognize every secret. A shor
 replaces a review text of more than 64 KiB, and one with terminal codes other than
 colors.
 
-`findings` is absent if pr-guard cannot read all reviews. This is also so while another
-user has a review that is not submitted: Forgejo counts it but does not send it. On
-GitHub, `findings` is always absent: pr-guard does not read its reviews yet.
+On GitHub, pr-guard also reads the comments on lines, to say which review has some.
+GitHub can name the current head for an approval of an earlier one, if only the base
+branch was merged since. It does not say what a dismissed review was. A later approval
+does not dismiss an earlier review that requests changes: it stays blocking until GitHub
+dismisses it or the head changes.
+
+`findings` is absent if pr-guard cannot read all reviews. On Forgejo, this is also so
+while another user has a review that is not submitted: Forgejo counts it but does not
+send it.
 
 ### Required checks
 
