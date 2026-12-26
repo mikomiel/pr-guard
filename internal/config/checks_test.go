@@ -1,0 +1,115 @@
+package config
+
+import (
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+const withForge = "version=1\n[forge]\nkind=\"forgejo\"\nurl=\"https://forge.example\"\ntoken={file=\"/synthetic/token\"}\n"
+
+func TestChecks(t *testing.T) {
+	// Absolute on every system that runs the test, and written as TOML text.
+	program := filepath.Join(t.TempDir(), "synthetic-marker")
+	quoted := `'` + program + `'`
+	command := `command=[` + quoted + `,"-x"]`
+	check := func(name, rest string) string {
+		return "[[checks]]\nname=\"" + name + "\"\n" + command + "\n" + rest + "\n"
+	}
+	repository := func(rest string) string {
+		return "[[repositories]]\nalias=\"a\"\nrepository=\"o/n\"\n" + rest + "\n"
+	}
+	two := check("secrets", "") + check("rules", "timeout_seconds=30") + check("unused", "timeout_seconds=31")
+
+	// The programs do not exist, as for a token command, and "unused" is accepted.
+	cfg, err := Load(write(t, withForge+two+repository("checks=[\"rules\",\"secrets\"]\nsecret_scan=\"rules\"")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{program, "-x"}
+	want := []Check{{"secrets", args, 30 * time.Second}, {"rules", args, 30 * time.Second}, {"unused", args, 31 * time.Second}}
+	if !reflect.DeepEqual(cfg.Checks, want) {
+		t.Errorf("%+v", cfg.Checks)
+	}
+	if r := cfg.Repositories[0]; !reflect.DeepEqual(r.Checks, []string{"rules", "secrets"}) || r.SecretScan != "rules" {
+		t.Errorf("%+v", r)
+	}
+
+	for rest, scan := range map[string]string{
+		"":                               "",
+		"checks=[]\nsecret_scan=\"off\"": "off",
+		`checks=["secrets"]`:             "",
+		"checks=[\"secrets\"]\nsecret_scan=\"off\"": "off",
+	} {
+		cfg, err := Load(write(t, withForge+two+repository(rest)))
+		if err != nil || cfg.Repositories[0].SecretScan != scan {
+			t.Errorf("%s: %+v, %v", rest, cfg, err)
+		}
+	}
+
+	const (
+		name    = `key name in entry 1 of checks must be a check name of 1 to 100 printable characters, without space at the start or end, and not "off"`
+		absent  = "key command in entry 1 of checks must be a list of arguments that starts with the absolute path of a program"
+		timeout = "key timeout_seconds in entry 1 of checks must be a number from 1 to 120"
+		names   = "key checks in entry 1 of repositories must be a list of different names from [[checks]]"
+		scan    = `key secret_scan in entry 1 of repositories must be "off" or one of the names in checks of this entry`
+		tooLong = "key checks in entry 1 of repositories: the time limits, with that of secret_scan twice, add up to more than 120 seconds"
+	)
+	for content, want := range map[string]string{
+		check("a", "fast=true"):                                             "unknown key fast in entry 1 of checks",
+		check("a", `env=["MARKER"]`):                                        "unknown key env in entry 1 of checks",
+		"[[checks]]\n" + command:                                            "key name is missing in entry 1 of checks",
+		"[[checks]]\nname=\"a\"":                                            "key command is missing in entry 1 of checks",
+		"[[checks]]\nname=7\n" + command:                                    name,
+		check("", ""):                                                       name,
+		check(" marker", ""):                                                name,
+		check("off", ""):                                                    name,
+		check(`a\u001b[2Jb`, ""):                                            name,
+		check(`a\nb`, ""):                                                   name,
+		check(`a\u2028b`, ""):                                               name,
+		check(strings.Repeat("n", 101), ""):                                 name,
+		check("a", "") + check("a", ""):                                     "key name in entry 2 of checks repeats an earlier name",
+		"[[checks]]\nname=\"a\"\ncommand=\"m\"":                             absent,
+		"[[checks]]\nname=\"a\"\ncommand=[]":                                absent,
+		"[[checks]]\nname=\"a\"\ncommand=[\"m\"]":                           absent,
+		"[[checks]]\nname=\"a\"\ncommand=[" + quoted + ",\"\\u0000\"]":      absent,
+		check("a", "timeout_seconds=0"):                                     timeout,
+		check("a", "timeout_seconds=121"):                                   timeout,
+		check("a", `timeout_seconds="marker"`):                              timeout,
+		two + repository(`checks="secrets"`):                                names,
+		two + repository(`checks=["marker"]`):                               names,
+		two + repository(`checks=["rules","rules"]`):                        names,
+		two + repository(`secret_scan="secrets"`):                           scan,
+		two + repository("checks=[\"rules\"]\nrequired_checks=[\"rules\"]"): "key checks in entry 1 of repositories and required_checks must not have the same name",
+		two + repository("checks=[\"rules\"]\nsecret_scan=\"secrets\""):     scan,
+		two + repository(`secret_scan="Off"`):                               scan,
+		two + repository("secret_scan=true"):                                scan,
+		// 121 seconds: once without a scan, and with the scan counted twice.
+		two + check("more", "timeout_seconds=61") + repository("checks=[\"secrets\",\"rules\",\"more\"]\nsecret_scan=\"off\""): tooLong,
+		two + repository("checks=[\"secrets\",\"rules\",\"unused\"]\nsecret_scan=\"rules\""):                                   tooLong,
+	} {
+		cfg, err := Load(write(t, withForge+content))
+		if cfg != nil || err == nil || err.Error() != want {
+			t.Errorf("%q: %+v, %v", content, cfg, err)
+		}
+	}
+	if _, err := Load(write(t, withForge+check(strings.Repeat("ń", 100), ""))); err != nil {
+		t.Errorf("a name of 100 characters: %v", err)
+	}
+	// Before [forge], so that the key is not in that table.
+	for _, value := range []string{`"marker"`, `["marker"]`} {
+		_, err := Load(write(t, "version=1\nchecks="+value))
+		if err == nil || err.Error() != "key checks must be a list of [[checks]] tables" {
+			t.Errorf("%s: %v", value, err)
+		}
+	}
+	for _, key := range []string{"checks=[]", `secret_scan="off"`} {
+		_, err := Load(write(t, "version=1\n[[repositories]]\nalias=\"a\"\n"+key))
+		name, _, _ := strings.Cut(key, "=")
+		if err == nil || err.Error() != "key "+name+" in entry 1 of repositories needs a [forge] table" {
+			t.Errorf("%s: %v", key, err)
+		}
+	}
+}

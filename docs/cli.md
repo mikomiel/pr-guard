@@ -67,7 +67,8 @@ see its stderr:
 
 `--config FILE` selects the built-in backend. **It is experimental.** It reads a
 Forgejo server that its [configuration file](#configuration-file) names, with `GET`
-requests only. It has no other forge and no write operation yet. The plan is in
+requests only. It needs Forgejo 17 or later. It has no other forge and no write
+operation yet. The plan is in
 [#106](https://github.com/mikomiel/pr-guard/issues/106).
 
 ```sh
@@ -139,10 +140,9 @@ process answers, not that a forge works.
   required check, `status` is never `success`: it stays `pending`, so do not wait for it.
 - A required name must belong to one workflow job only. Workflows that share the name
   write one result, and the last one to report can hide a failure.
-- An entry with the description exactly "Has been skipped" counts as `skipped`, from
-  every writer. Forgejo 15.0 reports a skipped job as `success` with this text. A
-  failure with "Has been cancelled" counts as `canceled`. Both are text matches that
-  another Forgejo version can break. They are tested with 15.0.15 and 17.0.5.
+- A failure with the description exactly "Has been cancelled" counts as `canceled`.
+  This is a text match that another Forgejo version can break. It is tested with
+  17.0.5.
 - A commit status names neither the pull request nor its base. A result of the same
   commit can come from another pull request.
 - Anyone who may write statuses can set a required name, also to `success`.
@@ -168,6 +168,9 @@ alias = "sample"
 | `repositories.alias` | Required. An [alias](contract.md#repositories) that no other entry has. |
 | `repositories.repository` | Required with `[forge]`, otherwise an error. `owner/name` on the forge: each part has letters, digits, `.`, `_` or `-` and is not `.` or `..`. No two entries can have the same one, also in another case. |
 | `repositories.required_checks` | Only with `[forge]`. It can be absent. 1 to 50 different check names, not empty, without space at the start or end. |
+| `checks` | A list of [`[[checks]]`](#checks) tables, one for each command. It can be absent. |
+| `repositories.checks` | Only with `[forge]`. Names from `[[checks]]`, each once, in the order in which they run. It can be absent. |
+| `repositories.secret_scan` | Only with `[forge]`. The [choice about the secret scan](#checks): one of the names in this entry's `checks`, or `"off"`. It can be absent. |
 
 Any other key, a wrong type and a key or table that is defined twice are errors. Keys
 are case-sensitive. pr-guard uses all of the file or nothing of it.
@@ -222,6 +225,97 @@ its end is removed. The command starts in `/` with `PATH=/usr/local/bin:/usr/bin
 and nothing else of your environment. To set more, use a wrapper script. Its stderr is
 discarded. Reading a token works on Linux and macOS only.
 
+### Checks
+
+A check is your own command that judges new commits before they leave the machine.
+**No operation runs checks yet:** the built-in backend cannot publish. pr-guard
+only reads these keys and [checks them](#check-the-file).
+
+```toml
+version = 1
+
+[forge]
+kind = "forgejo"
+url = "https://forge.example"
+token = { file = "/etc/pr-guard/token" }
+
+[[checks]]
+name = "secrets"
+command = ["/usr/local/bin/scan"]
+timeout_seconds = 30
+
+[[repositories]]
+alias = "sample"
+repository = "owner/name"
+checks = ["secrets"]
+secret_scan = "secrets"
+```
+
+| Key | Meaning |
+| --- | --- |
+| `checks.name` | Required. A check name that no other entry has, 1 to 100 printable characters, without space at the start or end, and not `off`. |
+| `checks.command` | Required. A list of arguments. The first one is the absolute path of the program. No shell runs it. pr-guard does not test the program when it reads the file. |
+| `checks.timeout_seconds` | The time limit, from 1 to 120. The default is 30. |
+
+The time limits of the checks of one repository must add up to at most 120 seconds.
+Then they fit into the 10 minutes of a write together with the push. The limit of
+`secret_scan` counts twice, because the scan will run twice in a publication. So a scan
+with the default of 30 seconds leaves 60 seconds for the other checks.
+
+No name can be both in `checks` and in `required_checks` of one repository.
+
+For each repository that you want to publish, name one of its checks as `secret_scan`,
+or write `"off"`. `"off"` can stand next to other checks. Without the key you have made
+no choice. That is fine for reads, but such a repository will not be published.
+
+A check starts in a new private directory with these files:
+
+- `commits/<id>`: each new commit object, with its author and message.
+- `files/<id>`: each file that these commits add or change, as the exact bytes of the
+  Git object. A symbolic link is a file that holds its target. A submodule has no file.
+
+The names are object IDs. stdin is one JSON object, here wrapped:
+
+```json
+{"version":1,"check":"secrets","stage":"check","repository":"/path/clone.git",
+ "commits":[{"id":"<id>","file":"commits/<id>","changes":[
+   {"path":"a.txt","mode":"100644","id":"<id>","file":"files/<id>"},
+   {"path":"old.txt","mode":"000000"}]}]}
+```
+
+Mode `000000` means removed. A merge lists only what differs from every parent.
+`repository` is the path of a Git repository with the commits, for a check that needs
+more than the changes.
+
+The answer is one JSON object on stdout, with exit status 0:
+`{"version":1,"result":"passed"}` or `{"version":1,"result":"refused","text":"why"}`.
+Everything else means that the check could not run, which is never a pass. Examples are
+another exit status, a time limit or more than 64 KiB of output.
+
+`text` is for the agent. A refusal of a publication will hold it, as one line of at most
+384 characters. Name a path or a rule in it, never the matched value. Do not copy the
+output of a scanner into it.
+
+The command gets `PATH=/usr/local/bin:/usr/bin:/bin`, `GIT_NO_REPLACE_OBJECTS=1` and no
+other variable of your environment. If it needs more, set it in a wrapper script.
+
+**A check is not a sandbox.** It runs with the rights of pr-guard, so it can read and
+change what your account can, also the token files.
+
+This example refuses the header of a private key in a file, also in a binary one, or in
+a commit object. It is no complete secret scanner.
+
+```sh
+#!/bin/sh
+cat >/dev/null # This check needs only the files, not stdin.
+LC_ALL=C grep -rqe '-----BEGIN [A-Z ]*PRIVATE KEY-----' commits files
+case $? in
+0) echo '{"version":1,"result":"refused","text":"a private key"}' ;;
+1) echo '{"version":1,"result":"passed"}' ;;
+*) exit 1 ;; # grep failed, so nothing is known.
+esac
+```
+
 ### Check the file
 
 Test the file before an agent uses it:
@@ -234,9 +328,20 @@ With `[forge]`, it also reads the token, and `write_token` if it is set, once ea
 it runs their commands. It does not send a token anywhere, so it cannot tell whether
 the forge accepts it.
 
-It prints `{"outcome":"ok"}` and exits with 0. If it cannot use the file or read the token, it prints
+It runs no [check](#checks). It prints `{"outcome":"ok"}` and exits with 0. With `[forge]`
+and repositories, it also prints the choice about the secret scan of each one:
+
+```json
+{"outcome":"ok","repositories":[{"alias":"sample","secret_scan":"secrets"},{"alias":"other","secret_scan":"off"},{"alias":"third","secret_scan":null}]}
+```
+
+`null` means that the choice is missing, so this repository will not be published. A
+name or `"off"` does not mean that publishing works: the
+[built-in backend](#built-in-backend) cannot publish yet.
+
+If it cannot use the file or read the token, it prints
 `{"outcome":"refused"}`, names the problem on stderr, with the key or line if it can,
-and exits with 3. It never prints a value from the file. It shows a key name only if it
+and exits with 3. A refusal never prints a value from the file. It shows a key name only if it
 has at most 32 lowercase letters, underscores and hyphens, because another name could
 be a misplaced secret. So an unknown key with another name has no name and no line in
 the message. It never prints the token or the output of the command. `doctor --config`

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/forge"
 )
 
@@ -247,48 +248,46 @@ func TestRow(t *testing.T) {
 
 // Every captured list of statuses must decode.
 func TestCaptured(t *testing.T) {
-	for _, file := range []string{"v15-cases.json", "v17-cases.json"} {
-		raw, err := os.ReadFile("testdata/" + file)
-		if err != nil {
+	const file = "v17-cases.json"
+	raw, err := os.ReadFile("testdata/" + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replies []struct {
+		Request string         `json:"request"`
+		Body    jsontext.Value `json:"body"`
+	}
+	if err := json.Unmarshal(raw, &replies); err != nil {
+		t.Fatal(err)
+	}
+	var skip, posted bool
+	for _, reply := range replies {
+		if !strings.Contains(reply.Request, "/statuses/") {
+			continue
+		}
+		var sent []map[string]any
+		if err := json.Unmarshal(reply.Body, &sent); err != nil {
 			t.Fatal(err)
 		}
-		var replies []struct {
-			Request string         `json:"request"`
-			Body    jsontext.Value `json:"body"`
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Total-Count", strconv.Itoa(len(sent)))
+			w.Write(reply.Body)
+		})
+		got, err := c.Statuses(t.Context(), "o/r", sha)
+		if err != nil || len(got) != len(sent) {
+			t.Fatalf("%s: %s: %d rows, %v", file, reply.Request, len(got), err)
 		}
-		if err := json.Unmarshal(raw, &replies); err != nil {
-			t.Fatal(err)
+		for i, s := range got {
+			want := forge.Status{ID: int64(sent[i]["id"].(float64)), Name: sent[i]["context"].(string),
+				Conclusion: conclude(sent[i]["status"].(string), sent[i]["description"].(string))}
+			if !reflect.DeepEqual(s, want) {
+				t.Errorf("%s: %+v, want %+v", file, s, want)
+			}
+			skip = skip || s.Conclusion == contract.ConclusionSkipped && sent[i]["creator"] == nil
+			posted = posted || sent[i]["creator"] != nil
 		}
-		var skipped, posted bool
-		for _, reply := range replies {
-			if !strings.Contains(reply.Request, "/statuses/") {
-				continue
-			}
-			var sent []map[string]any
-			if err := json.Unmarshal(reply.Body, &sent); err != nil {
-				t.Fatal(err)
-			}
-			c := serve(t, func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("X-Total-Count", strconv.Itoa(len(sent)))
-				w.Write(reply.Body)
-			})
-			got, err := c.Statuses(t.Context(), "o/r", sha)
-			if err != nil || len(got) != len(sent) {
-				t.Fatalf("%s: %s: %d rows, %v", file, reply.Request, len(got), err)
-			}
-			for i, s := range got {
-				want := forge.Status{ID: int64(sent[i]["id"].(float64)), Name: sent[i]["context"].(string),
-					State: sent[i]["status"].(string), Description: sent[i]["description"].(string),
-					URL: sent[i]["target_url"].(string), FromUser: sent[i]["creator"] != nil}
-				if !reflect.DeepEqual(s, want) {
-					t.Errorf("%s: %+v, want %+v", file, s, want)
-				}
-				skipped = skipped || s.Description == "Has been skipped" && !s.FromUser
-				posted = posted || s.FromUser
-			}
-		}
-		if !skipped || !posted {
-			t.Errorf("%s: a skipped job or an entry of a program is missing", file)
-		}
+	}
+	if !skip || !posted {
+		t.Errorf("%s: a skipped job or an entry of a program is missing", file)
 	}
 }

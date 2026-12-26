@@ -49,12 +49,13 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/procgroup"
 )
 
 const (
-	maxOutput = 64 << 10 // Of stdout and of stderr, each.
-	maxText   = 500      // Characters. A problem of the contract takes as many.
+	maxOutput = 64 << 10                                            // Of stdout and of stderr, each.
+	maxText   = 500 - config.MaxCheckName - len("check  refused: ") // Characters. A problem of the contract takes 500.
 	stopGrace = time.Second
 )
 
@@ -63,7 +64,6 @@ type Check struct {
 	Name  string
 	Stage string
 	Args  []string // The absolute path of the program first.
-	Env   []string // Names of variables of pr-guard that the command also gets.
 	// Limit is the time of the command only. The context of Run bounds the
 	// whole run, but not the short wait while another run removes leftovers.
 	Limit time.Duration
@@ -123,13 +123,7 @@ func (r *Runner) run(ctx context.Context, c Check, commits []string) (Result, er
 	ctx, cancel := context.WithTimeout(ctx, c.Limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.Args[0], c.Args[1:]...)
-	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin"}
-	for _, name := range c.Env {
-		if value, ok := os.LookupEnv(name); ok {
-			cmd.Env = append(cmd.Env, name+"="+value)
-		}
-	}
-	cmd.Env = append(cmd.Env, "GIT_NO_REPLACE_OBJECTS=1") // The last value wins.
+	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "GIT_NO_REPLACE_OBJECTS=1"}
 	out, diagnostics := &capped{}, &capped{}
 	cmd.Dir, cmd.Stdin, cmd.Stdout = dir, bytes.NewReader(stdin), out
 	if r.Stderr != nil {
