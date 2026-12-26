@@ -16,9 +16,10 @@ import (
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/forge"
+	"github.com/mikomiel/pr-guard/internal/forge/forgetest"
 )
 
-const writeMarker = "synthetic-write-marker"
+const writeMarker = forgetest.WriteToken
 
 // fake holds one pull request and the labels of one repository.
 type fake struct {
@@ -30,7 +31,10 @@ type fake struct {
 	loseRequest, loseReply, ignore bool
 	status                         int
 	reply                          string // replaces the body of a success
+	location                       string // of a redirect
 	stall                          func() // runs before the answer to a write
+	// change, if not nil, runs when a write is made.
+	change func(method, path string, body []byte)
 
 	pull, labels, set string // bodies of the reads
 	after             map[string]string
@@ -112,13 +116,16 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 		} else {
 			f.pull = f.after[key]
 		}
+		if f.change != nil {
+			f.change(r.Method, path, body)
+		}
 	}
 	if f.loseReply {
 		panic(http.ErrAbortHandler)
 	}
 	if f.status != 0 {
-		code, reply = f.status, marker
-		w.Header().Set("Location", "/"+marker)
+		code, reply = f.status, forgetest.Text
+		w.Header().Set("Location", f.location)
 	}
 	if f.reply != "" {
 		reply = f.reply
@@ -172,44 +179,29 @@ func each(t *testing.T, want error, fault func(*Writer, *fake)) {
 		}
 		fault(w, f)
 		err := op.run(t.Context(), w)
-		if want == nil && err != nil {
-			t.Errorf("%s: %v", op.request, err)
-		} else if want != nil {
-			check(t, err, want)
-			if strings.Contains(err.Error(), writeMarker) {
-				t.Errorf("error shows the token: %v", err)
-			}
-		}
+		check(t, err, want)
 		if got := f.requests(); len(got) != 1 || !sent(got[0], op.request) {
 			t.Errorf("%s: requests %q", op.request, got)
 		}
 	}
 }
 
+// The suite has the other rules of a write. This also checks the request that
+// each write sends.
 func TestWrites(t *testing.T) {
 	each(t, nil, func(*Writer, *fake) {})
-	each(t, forge.ErrUnknown, func(_ *Writer, f *fake) { f.loseRequest = true })
-	each(t, forge.ErrUnknown, func(_ *Writer, f *fake) { f.loseReply = true })
-	// A success status that the reads do not show.
-	each(t, forge.ErrUnknown, func(_ *Writer, f *fake) { f.ignore = true })
 	each(t, forge.ErrUnknown, func(w *Writer, f *fake) {
 		w.http.Timeout = 500 * time.Millisecond
 		f.stall = func() { time.Sleep(time.Second) }
-	})
-	// The read after the write fails: its class must not come through.
-	each(t, forge.ErrUnknown, func(w *Writer, f *fake) {
-		f.stall = func() { f.after = map[string]string{} }
 	})
 }
 
 func TestWriteStatus(t *testing.T) {
 	for status, want := range map[int]error{
-		401: forge.ErrNotPermitted, 403: forge.ErrNotPermitted, 404: forge.ErrNotFound,
-		409: forge.ErrRefused, 422: forge.ErrRefused, 423: forge.ErrRefused, 429: forge.ErrRefused,
-		101: forge.ErrUnknown, 202: forge.ErrUnknown, 302: forge.ErrUnknown, 307: forge.ErrUnknown,
-		500: forge.ErrUnknown, 503: forge.ErrUnknown,
+		401: forge.ErrNotPermitted, 409: forge.ErrRefused, 423: forge.ErrRefused, 429: forge.ErrRefused,
+		101: forge.ErrUnknown, 202: forge.ErrUnknown, 302: forge.ErrUnknown, 503: forge.ErrUnknown,
 	} {
-		each(t, want, func(_ *Writer, f *fake) { f.status = status })
+		each(t, want, func(_ *Writer, f *fake) { f.status, f.location = status, "/"+forgetest.Text })
 	}
 	for i, want := range []error{forge.ErrRefused, forge.ErrUnknown} {
 		w, f := newWriter(t)
@@ -222,36 +214,17 @@ func TestWriteStatus(t *testing.T) {
 		check(t, operations[0].run(t.Context(), w), forge.ErrUnknown)
 	}
 	// The number of the reply stays when only the read after it fails.
-	for _, lost := range []bool{false, true} {
-		w, f := newWriter(t)
-		f.loseReply = lost
-		f.after = map[string]string{}
-		n, err := w.CreatePull(t.Context(), "o/r", forge.NewPull{Head: "topic", Base: "main", Title: "T"})
-		check(t, err, forge.ErrUnknown)
-		if (n == 7) == lost {
-			t.Errorf("lost reply %v: number %d", lost, n)
-		}
+	w, f := newWriter(t)
+	f.after = map[string]string{}
+	n, err := w.CreatePull(t.Context(), "o/r", forge.NewPull{Head: "topic", Base: "main", Title: "T"})
+	check(t, err, forge.ErrUnknown)
+	if n != 7 {
+		t.Errorf("number %d", n)
 	}
 	for _, reply := range []string{marker, `{}`, `{"number":0}`} {
 		w, f := newWriter(t)
 		f.reply = reply
 		check(t, operations[0].run(t.Context(), w), forge.ErrUnknown)
-	}
-}
-
-func TestWriteCanceled(t *testing.T) {
-	w, f := newWriter(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	release := make(chan struct{})
-	f.stall = func() { cancel(); <-release }
-	err := w.EditPull(ctx, "o/r", 7, "T", "B")
-	close(release)
-	check(t, err, forge.ErrUnknown)
-	check(t, err, context.Canceled)
-	// Nothing was sent, so the result is known.
-	err = w.EditPull(ctx, "o/r", 7, "T", "B")
-	if got := f.requests(); !errors.Is(err, context.Canceled) || errors.Is(err, forge.ErrUnknown) || len(got) != 1 {
-		t.Errorf("%v, %q", err, got)
 	}
 }
 
@@ -341,57 +314,6 @@ func TestWriteRefused(t *testing.T) {
 	}
 	if _, err := NewWriter(w.client, marker); err == nil {
 		t.Error("read token accepted for writes")
-	}
-}
-
-// A number that is no pull request gets no label write.
-func TestLabelNotAPull(t *testing.T) {
-	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method != http.MethodGet:
-			t.Errorf("request %s %s", r.Method, r.URL.Path)
-		case strings.HasSuffix(r.URL.Path, "/pulls/7"):
-			w.WriteHeader(http.StatusNotFound)
-		default:
-			w.Header().Set("X-Total-Count", "1")
-			io.WriteString(w, "["+labelRow("5", "hold", false)+"]")
-		}
-	})
-	w, err := NewWriter(c, writeMarker)
-	if err != nil {
-		t.Fatal(err)
-	}
-	check(t, w.AddLabel(t.Context(), "o/r", 7, "hold"), forge.ErrNotFound)
-	check(t, w.RemoveLabel(t.Context(), "o/r", 7, "hold"), forge.ErrNotFound)
-}
-
-// The labels of the repository come in pages, in the order of the names.
-func TestLabelPages(t *testing.T) {
-	var sent string
-	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodPost:
-			body, _ := io.ReadAll(r.Body)
-			sent = string(body)
-		case strings.HasSuffix(r.URL.Path, "/issues/7/labels"):
-			io.WriteString(w, "["+labelRow("2", "z", false)+"]")
-		case strings.HasSuffix(r.URL.Path, "/pulls/7"):
-			io.WriteString(w, "{}")
-		default:
-			w.Header().Set("X-Total-Count", "2")
-			if r.URL.Query().Get("page") == "1" {
-				io.WriteString(w, "["+labelRow("9", "a", false)+"]")
-			} else {
-				io.WriteString(w, "["+labelRow("2", "z", false)+"]")
-			}
-		}
-	})
-	w, err := NewWriter(c, writeMarker)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := w.AddLabel(t.Context(), "o/r", 7, "z"); err != nil || strings.TrimSpace(sent) != `{"labels":[2]}` {
-		t.Errorf("%v, %s", err, sent)
 	}
 }
 
