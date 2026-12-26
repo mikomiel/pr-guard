@@ -16,7 +16,7 @@ func TestMain(m *testing.M) {
 		runObserved()
 		return
 	}
-	if len(os.Args) > 1 && slices.Contains([]string{"mcp", "read", "doctor", "backend"}, os.Args[1]) {
+	if len(os.Args) > 1 && slices.Contains([]string{"mcp", "read", "doctor", "backend", "run"}, os.Args[1]) {
 		main()
 		return
 	}
