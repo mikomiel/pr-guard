@@ -182,7 +182,8 @@ and the permissions are not checked at all.
 
 The built-in backend reads the Forgejo server of this table. The token must be able to
 read the configured repositories and their pull requests. The tested scope is
-`read:repository`. pr-guard uses no proxy from the environment.
+`read:repository`. No operation writes yet: only `config check` reads the write token.
+pr-guard uses no proxy from the environment.
 
 ```toml
 version = 1
@@ -208,6 +209,7 @@ With `[forge]`, `kind`, `url` and `token` are required.
 | `forge.token.file` | The absolute path of a file with the token. Your account or root must own it, and its group and others must have no access (`chmod go= FILE`). |
 | `forge.token.command` | A list of arguments that prints the token. The first one is the absolute path of the program. No shell runs it. |
 | `forge.token.timeout_seconds` | Only with `command`. The time limit, from 1 to 30. The default is 10. |
+| `forge.write_token` | It can be absent. A second token, for changes on the forge, with the same keys as `forge.token`. It must not be the same file or the same command, and it must not give the same token. |
 
 To use a command instead of a file:
 
@@ -228,8 +230,9 @@ Test the file before an agent uses it:
 pr-guard config check --config /etc/pr-guard/config.toml
 ```
 
-With `[forge]`, it also reads the token once, so it runs a token command. It does not
-send the token anywhere, so it cannot tell whether the forge accepts it.
+With `[forge]`, it also reads the token, and `write_token` if it is set, once each, so
+it runs their commands. It does not send a token anywhere, so it cannot tell whether
+the forge accepts it.
 
 It prints `{"outcome":"ok"}` and exits with 0. If it cannot use the file or read the token, it prints
 `{"outcome":"refused"}`, names the problem on stderr, with the key or line if it can,

@@ -22,6 +22,8 @@ const (
 type Forge struct {
 	URL   string
 	Token secret.Source // where the token is, never the token
+	// WriteToken is nil if the file does not set it. Then nothing may write.
+	WriteToken *secret.Source
 }
 
 func parseForge(value any) (*Forge, error) {
@@ -29,7 +31,7 @@ func parseForge(value any) (*Forge, error) {
 	if !ok {
 		return nil, errors.New("key forge must be a [forge] table")
 	}
-	if err := knownKeys(table, " in forge", "kind", "url", "token"); err != nil {
+	if err := knownKeys(table, " in forge", "kind", "url", "token", "write_token"); err != nil {
 		return nil, err
 	}
 	for _, key := range []string{"kind", "url", "token"} {
@@ -44,47 +46,64 @@ func parseForge(value any) (*Forge, error) {
 	if _, err := forge.ParseAddress(address); !ok || err != nil {
 		return nil, errors.New("key forge.url must be an https URL without user, query or fragment; http is only for this computer")
 	}
-	token, err := parseToken(table["token"])
+	token, err := parseToken(table["token"], "forge.token")
 	if err != nil {
 		return nil, err
 	}
-	return &Forge{URL: address, Token: token}, nil
+	parsed := &Forge{URL: address, Token: token}
+	if value, found := table["write_token"]; found {
+		write, err := parseToken(value, "forge.write_token")
+		if err != nil {
+			return nil, err
+		}
+		if sameSource(token, write) {
+			return nil, errors.New("keys forge.token and forge.write_token must not name the same token")
+		}
+		parsed.WriteToken = &write
+	}
+	return parsed, nil
 }
 
-func parseToken(value any) (secret.Source, error) {
+// sameSource ignores the time limit, which does not change the token.
+func sameSource(a, b secret.Source) bool {
+	// Clean makes "" a ".", for both.
+	return filepath.Clean(a.File) == filepath.Clean(b.File) && slices.Equal(a.Command, b.Command)
+}
+
+func parseToken(value any, name string) (secret.Source, error) {
 	var none secret.Source
 	table, ok := value.(map[string]any)
 	if !ok {
-		return none, errors.New("key forge.token must be a table with file or command")
+		return none, errors.New("key " + name + " must be a table with file or command")
 	}
-	if err := knownKeys(table, " in forge.token", "file", "command", "timeout_seconds"); err != nil {
+	if err := knownKeys(table, " in "+name, "file", "command", "timeout_seconds"); err != nil {
 		return none, err
 	}
 	file, hasFile := table["file"]
 	command, hasCommand := table["command"]
 	if hasFile == hasCommand {
-		return none, errors.New("key forge.token needs exactly one of file and command")
+		return none, errors.New("key " + name + " needs exactly one of file and command")
 	}
 	if hasFile {
 		if _, found := table["timeout_seconds"]; found {
-			return none, errors.New("key forge.token.timeout_seconds needs command")
+			return none, errors.New("key " + name + ".timeout_seconds needs command")
 		}
 		path, ok := file.(string)
 		if !ok || !filepath.IsAbs(path) || strings.ContainsRune(path, 0) {
-			return none, errors.New("key forge.token.file must be an absolute path")
+			return none, errors.New("key " + name + ".file must be an absolute path")
 		}
 		return secret.Source{File: path}, nil
 	}
 	args, ok := texts(command)
 	if !ok || len(args) == 0 || !filepath.IsAbs(args[0]) ||
 		slices.ContainsFunc(args, func(s string) bool { return strings.ContainsRune(s, 0) }) {
-		return none, errors.New("key forge.token.command must be a list of arguments that starts with the absolute path of a program")
+		return none, errors.New("key " + name + ".command must be a list of arguments that starts with the absolute path of a program")
 	}
 	source := secret.Source{Command: args, Limit: defaultSeconds * time.Second}
 	if value, found := table["timeout_seconds"]; found {
 		seconds, ok := value.(int64)
 		if !ok || seconds < 1 || seconds > maxSeconds {
-			return none, errors.New("key forge.token.timeout_seconds must be a number from 1 to 30")
+			return none, errors.New("key " + name + ".timeout_seconds must be a number from 1 to 30")
 		}
 		source.Limit = time.Duration(seconds) * time.Second
 	}

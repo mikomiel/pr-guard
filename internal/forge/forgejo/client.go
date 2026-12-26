@@ -1,5 +1,5 @@
-// Package forgejo reads a Forgejo server. It sends only GET requests. Its errors
-// never hold the token, the address or a text of the server.
+// Package forgejo reads and changes a Forgejo server. A Client sends only GET
+// requests. Errors never hold a token, the address or a text of the server.
 package forgejo
 
 import (

@@ -1,4 +1,4 @@
-// Package forge is the read interface of a forge: the server that holds pull
+// Package forge is the interface of a forge: the server that holds pull
 // requests and the results of their checks.
 package forge
 
@@ -7,14 +7,31 @@ import (
 	"errors"
 )
 
-// Match an error of a Reader with errors.Is. A canceled context of the caller
-// also matches context.Canceled or context.DeadlineExceeded.
+// Match an error of a Reader or a Writer with errors.Is. A canceled context of
+// the caller also matches context.Canceled or context.DeadlineExceeded.
 var (
 	ErrNotFound     = errors.New("not found on the forge, or hidden")
 	ErrNotPermitted = errors.New("the forge does not permit this")
 	ErrUnavailable  = errors.New("the forge is not available")
 	ErrInvalid      = errors.New("the answer of the forge is not valid")
+	ErrRefused      = errors.New("the forge refuses the change")
+	// ErrUnknown means that the change can be made or not. Look before you
+	// write again.
+	ErrUnknown = errors.New("the result of the write is not known")
 )
+
+// Writer changes pull requests. A nil error means that a read shows the change.
+// Every error that is not ErrUnknown means that nothing was changed. A Writer
+// sends each write once.
+type Writer interface {
+	// CreatePull returns the number of the new pull request. With ErrUnknown a
+	// number that is not 0 is the one the forge gave, which no read confirmed.
+	CreatePull(ctx context.Context, repo string, pull NewPull) (int64, error)
+	EditPull(ctx context.Context, repo string, number int64, title, body string) error
+}
+
+// NewPull is a pull request between two branches of one repository.
+type NewPull struct{ Head, Base, Title, Body string }
 
 // Reader reads one forge. Every method returns the whole answer or an error.
 // repo is "owner/name" on the forge.
