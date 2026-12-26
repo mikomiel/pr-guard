@@ -162,13 +162,12 @@ func (f *pushFixture) onServer(branch string) string {
 	return f.git(f.server, "for-each-ref", "--format=%(objectname)", "refs/heads/"+branch)
 }
 
-// check makes a shell script the only check. It gets the directories as
-// variables.
+// check makes a shell script the only check. The directories are variables of
+// the script.
 func (f *pushFixture) check(script string) {
-	f.t.Setenv("OUT", f.out)
-	f.t.Setenv("SERVER", f.server)
+	script = "OUT='" + f.out + "'; SERVER='" + f.server + "'; " + script
 	f.d.NoChecks = false
-	f.d.Checks = []hook.Check{{Name: "scan", Stage: "check", Env: []string{"OUT", "SERVER"}, Limit: time.Minute,
+	f.d.Checks = []hook.Check{{Name: "scan", Stage: "check", Limit: time.Minute,
 		Args: []string{"/bin/sh", "-c", script}}}
 }
 
