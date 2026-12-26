@@ -4,17 +4,20 @@ These are measured facts, not a design. They are the input for the rules that de
 the result of required checks. Measured on 2026-12-26 in two rounds. The fixtures come from the
 second round. Some facts were seen only in the first round and have no fixture.
 
+pr-guard supports Forgejo 17 or later, and no older version. The 15.0.15 results below
+are history. Only the review and combined page fixtures of 15.0.15 remain.
+
 ## Versions
 
 | Role | Forgejo | Support ends |
 | --- | --- | --- |
-| Oldest supported line (LTS) | 15.0.15 | 15 July 2027 |
+| Older line (LTS), not supported by pr-guard | 15.0.15 | 15 July 2027 |
 | Newest stable | 17.0.5 | 28 January 2027 |
 
 Sources, read on 2026-12-26: [Forgejo releases](https://forgejo.org/releases/) and the
 [release schedule](https://forgejo.org/docs/latest/admin/release-schedule/). Version
-16 ended on 29 October 2026. Version 18 was not released yet. The oldest version that
-pr-guard can support today is therefore 15.0. Both servers used forgejo-runner 13.3.0.
+16 ended on 29 October 2026. Version 18 was not released yet. Both servers used
+forgejo-runner 13.3.0.
 
 ## How to repeat it
 
@@ -210,10 +213,10 @@ For the rules of the check result (issue 114):
 1. Never use the combined status for a result.
 2. Read all pages with `page` set and `sort=highestindex`. The largest `id` of a name
    is the newest. Do not use the default order or the times.
-3. A state other than `success` is not success. That is not enough on 15.0: a skipped
-   job is `success` there. Treat the description "Has been skipped" as skipped, at
-   least for entries without a `creator`. This is a text match. It can break in a new
-   version, so test each version.
+3. A state other than `success` is not success. On 17.0.5 a skipped job has the state
+   `skipped`, also in the
+   [source](https://codeberg.org/forgejo/forgejo/src/tag/v17.0.5/services/actions/commit_status.go),
+   so no description text is needed for it. A canceled job has the state `failure`.
 4. "Canceled" and "waiting for approval" have no state of their own. Only the
    description or the run tells them apart.
 5. The newest entry can come from an older run, also from a `closed` run. A closed
@@ -224,7 +227,6 @@ For the rules of the check result (issue 114):
 
 For later rules:
 
-- On 15.0 there is no job list, no attempt number and no log by API.
 - A job behind a lost one can stay `pending` with no end. A time limit is needed.
 - Find review requests in the reviews, not in `requested_reviewers`.
 

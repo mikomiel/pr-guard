@@ -67,7 +67,8 @@ see its stderr:
 
 `--config FILE` selects the built-in backend. **It is experimental.** It reads a
 Forgejo server that its [configuration file](#configuration-file) names, with `GET`
-requests only. It has no other forge and no write operation yet. The plan is in
+requests only. It needs Forgejo 17 or later. It has no other forge and no write
+operation yet. The plan is in
 [#106](https://github.com/mikomiel/pr-guard/issues/106).
 
 ```sh
@@ -139,10 +140,9 @@ process answers, not that a forge works.
   required check, `status` is never `success`: it stays `pending`, so do not wait for it.
 - A required name must belong to one workflow job only. Workflows that share the name
   write one result, and the last one to report can hide a failure.
-- An entry with the description exactly "Has been skipped" counts as `skipped`, from
-  every writer. Forgejo 15.0 reports a skipped job as `success` with this text. A
-  failure with "Has been cancelled" counts as `canceled`. Both are text matches that
-  another Forgejo version can break. They are tested with 15.0.15 and 17.0.5.
+- A failure with the description exactly "Has been cancelled" counts as `canceled`.
+  This is a text match that another Forgejo version can break. It is tested with
+  17.0.5.
 - A commit status names neither the pull request nor its base. A result of the same
   commit can come from another pull request.
 - Anyone who may write statuses can set a required name, also to `success`.

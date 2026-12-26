@@ -34,7 +34,8 @@ type Config struct {
 // Repository is one entry of [[repositories]].
 type Repository struct {
 	Alias string
-	// Set only with [forge]: Repository is owner/name, RequiredChecks can be empty.
+	// Set only with [forge]: Repository is a name on the forge, RequiredChecks can
+	// be empty.
 	Repository     string
 	RequiredChecks []string
 	// Set only with [forge]. Checks are names in Config.Checks, in their order.
@@ -147,13 +148,14 @@ func parse(raw []byte) (*Config, error) {
 				}
 			}
 		} else {
-			name, ok := entry["repository"].(string)
-			// Forgejo ignores the case of owner and name.
+			name, _ := entry["repository"].(string) // "" has no valid form.
+			form := forge.CheckRepository(cfg.Forge.Kind, name)
+			// Names that differ only in case can mean one repository.
 			switch {
 			case entry["repository"] == nil:
 				return nil, errors.New("key repository is missing" + where)
-			case !ok || !forge.IsRepository(name):
-				return nil, errors.New("key repository" + where + " is not owner/name")
+			case form != nil:
+				return nil, errors.New("key repository" + where + " is " + form.Error())
 			case repositories[strings.ToLower(name)]:
 				return nil, errors.New("key repository" + where + " repeats an earlier repository")
 			}

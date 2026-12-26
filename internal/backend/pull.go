@@ -11,7 +11,7 @@ import (
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/forge"
-	"github.com/mikomiel/pr-guard/internal/forge/forgejo"
+	"github.com/mikomiel/pr-guard/internal/forge/open"
 	"github.com/mikomiel/pr-guard/internal/secret"
 )
 
@@ -51,11 +51,11 @@ func pullRead(result view) handler {
 		if err != nil {
 			return unavailable, nil
 		}
-		client, err := forgejo.New(cfg.Forge.URL, token.Reveal())
+		reader, err := open.Reader(cfg.Forge.Kind, cfg.Forge.URL, token.Reveal())
 		if err != nil {
 			return unavailable, nil
 		}
-		pull, err := client.Pull(ctx, repository.Repository, args.PullRequest)
+		pull, err := reader.Pull(ctx, repository.Repository, args.PullRequest)
 		switch {
 		case errors.Is(err, forge.ErrNotFound):
 			return contract.Response{Outcome: contract.Refused, Reason: contract.NotFound, Field: "pull_request"}, nil
@@ -63,7 +63,7 @@ func pullRead(result view) handler {
 			return unavailable, nil
 		}
 		rev := contract.Revision{Repository: repository.Alias, PullRequest: pull.Number, Head: pull.Head}
-		data, err := result(ctx, client, repository, pull, rev)
+		data, err := result(ctx, reader, repository, pull, rev)
 		if err != nil { // Also not found: the pull request exists.
 			return unavailable, nil
 		}
