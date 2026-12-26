@@ -177,6 +177,21 @@ func parse(raw []byte) (*Config, error) {
 	return cfg, nil
 }
 
+// IsBranch applies the rules of "git check-ref-format --branch".
+func IsBranch(name string) bool {
+	if name == "" || name == "HEAD" || name[0] == '-' || strings.HasSuffix(name, ".") ||
+		strings.Contains(name, "..") || strings.Contains(name, "@{") ||
+		strings.ContainsFunc(name, func(r rune) bool { return r <= ' ' || r == 0x7f || strings.ContainsRune(`~^:?*[\`, r) }) {
+		return false
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		if part == "" || part[0] == '.' || strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	return true
+}
+
 func knownKeys(table map[string]any, where string, known ...string) error {
 	for _, key := range slices.Sorted(maps.Keys(table)) {
 		if slices.Contains(known, key) {
