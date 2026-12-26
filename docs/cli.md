@@ -86,7 +86,7 @@ printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
 | Operation | Answer of the built-in backend |
 | --- | --- |
 | `lanes` | The configured aliases, or only the one that the request names, and the [workspaces](#workspaces). It contacts no forge. |
-| `workflow_status` | `state` (`open`, `closed` or `merged`), `draft`, [`findings`](#review-findings) and, on Forgejo, [`next_step`](#next-step). |
+| `workflow_status` | `state` (`open`, `closed` or `merged`), `draft`, [`findings`](#review-findings) and [`next_step`](#next-step). |
 | `publish_requirements` | The [`required_checks`](#configuration-file) of the repository. The list can be empty. |
 | `status` | The result of the [required checks](#required-checks). |
 | `ci_status` | The current result of each check of the head, and `pending` for a required name without one. On Forgejo, also [`run`, `attempt` and `excerpt`](#runs-and-log-excerpts). |
@@ -301,7 +301,8 @@ and user names in home directory paths. It cannot recognize every secret. A shor
 replaces a review text of more than 64 KiB, and one with terminal codes other than
 colors.
 
-On GitHub, pr-guard also reads the comments on lines, to say which review has some.
+On GitHub, pr-guard also reads the review requests, and the comments on lines, to say
+which review has some.
 GitHub can name the current head for an approval of an earlier one, if only the base
 branch was merged since. It does not say what a dismissed review was. A later approval
 does not dismiss an earlier review that requests changes: it stays blocking until GitHub
@@ -313,14 +314,15 @@ send it.
 
 ### Next step
 
-On Forgejo, an open pull request can have a
-[`next_step`](contract.md#next-step). It is never a permission to merge.
+An open pull request can have a [`next_step`](contract.md#next-step). It is never a
+permission to merge.
 
 | `next_step` | When |
 | --- | --- |
+| `refresh` | On GitHub, the pull request has a conflict (`mergeable` is `false`). |
 | `fix_checks` | A required check failed. |
 | `address_review` | A review asks for changes, is not dismissed, and its author did not approve or ask for changes again. A comment does not replace it. After a push it still counts, unless a review of its author was requested again. |
-| `wait` | A required check is pending or has no entry yet, a name in [`waiting_checks`](#configuration-file) is pending, or a review is requested. |
+| `wait` | A required check runs, is pending or has no entry yet, a name in [`waiting_checks`](#configuration-file) is pending, or a review is requested. |
 | `ask_maintainer` | Nothing of the above. For example, all required checks passed, or one is canceled, skipped, missing for too long or has a state that pr-guard does not know. |
 
 - Only required checks and `waiting_checks` count. Another check that runs or fails
@@ -330,18 +332,25 @@ On Forgejo, an open pull request can have a
   Without the key, pr-guard waits for it without a limit.
 - A check that has an entry and stays pending gives `wait` without a limit, also
   with the key.
+- On GitHub, a required check whose result waits for a person does not run: the
+  conclusion `action_required` and the status `waiting` of a deployment approval. A
+  name in `waiting_checks` with such a result still gives `wait`.
+- A workflow run that waits for a person before it has jobs gives its required checks
+  no entry. They are missing, so the rule for `start_limit_seconds` above applies.
+- A draft whose required checks all passed, with nothing else to do, has no
+  `next_step`: it must be marked as ready first.
 - Without `required_checks`, `ask_maintainer` is left out.
-- `release_hold` does not occur: pr-guard places no holds. `refresh` does not occur
-  yet: Forgejo does not say which pull request has a conflict.
+- `release_hold` does not occur: pr-guard places no holds. On Forgejo, `refresh` does
+  not occur yet: Forgejo does not say which pull request has a conflict.
 
-`next_step` is absent on [github.com](#github), for a closed or merged pull request,
-and if pr-guard cannot read all reviews and checks. It is also absent while Forgejo
-does not say that the pull request can be merged without a conflict. That is so for
-a conflict, while Forgejo still looks for one and for **every draft**. It is also
-absent while the ref `refs/pull/<number>/head` is not at the head of the pull
-request, for example right after a push. This check does not catch every case: for a
-moment after a push, the step can still use the conflict state and the time of the
-earlier head.
+`next_step` is absent for a closed or merged pull request, and if pr-guard cannot read
+all reviews and checks. On GitHub, it is also absent while GitHub computes whether
+there is a conflict. On Forgejo, it is absent while Forgejo does not say that the pull
+request can be merged without a conflict. That is so for a conflict, while Forgejo
+still looks for one and for **every draft**. It is also absent while the ref
+`refs/pull/<number>/head` is not at the head of the pull request, for example right
+after a push. This check does not catch every case: for a moment after a push, the
+step on Forgejo can still use the conflict state and the time of the earlier head.
 
 ### Required checks
 

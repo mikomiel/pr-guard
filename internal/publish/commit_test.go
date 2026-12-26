@@ -117,5 +117,6 @@ func TestLockedIndex(t *testing.T) {
 }
 
 func (f *fixture) commit(ctx context.Context, req contract.PublishRequest) (string, error) {
-	return Commit(ctx, f.git, f.repo, req, Identity{"Ada", "ada@example.com"}, Identity{"Bot", "bot@example.com"})
+	return Commit(ctx, f.git, f.repo, req, Identity{"Ada", "ada@example.com"}, Identity{"Bot", "bot@example.com"},
+		nil, func(string, string, map[string]string) error { return nil })
 }

@@ -61,8 +61,23 @@ type record struct {
 	// The proof that the directory is still this worktree: the content of its
 	// .git file and its inode. Both stay the same after a restart. The number of
 	// the device can change then, so it is not kept.
-	Link  string `json:"link"`
-	Inode uint64 `json:"inode"`
+	Link        string   `json:"link"`
+	Inode       uint64   `json:"inode"`
+	Publication *Pending `json:"publication,omitzero"` // The last one.
+}
+
+// Pending is the record of a publication. It is stored before the first effect,
+// and internal/publish settles it from Git evidence.
+type Pending struct {
+	Request contract.PublishRequest `json:"request"`
+	// Parent, Commit and Before are stored together before HEAD can move. So
+	// without Commit, HEAD was not moved.
+	Parent string `json:"parent,omitzero"`
+	Commit string `json:"commit,omitzero"`
+	// Before has the index entries of the paths until the index has the commit.
+	Before map[string]string `json:"before,omitzero"`
+	// Previous is the closed publication below this one. It has none itself.
+	Previous *Pending `json:"previous,omitzero"`
 }
 
 // CloneURL returns where Git fetches the repository owner/name of a forge.
