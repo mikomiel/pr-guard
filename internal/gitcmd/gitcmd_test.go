@@ -8,229 +8,156 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
-	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/mikomiel/pr-guard/internal/sandbox"
 )
-
-// fixture is a private clone with one workspace. The marker file and the request
-// count show what a vector did.
-type fixture struct {
-	t                    *testing.T
-	root, marker, script string // The script writes the marker, then copies its input.
-	clone, work          Repo
-	runner               *Runner
-	gitPath              string
-	forge, other         string        // Nothing may reach other.
-	requests             *atomic.Int32 // Of other.
-}
-
-func newFixture(t *testing.T) *fixture {
-	t.Helper()
-	path, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := New(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := &fixture{t: t, root: root, runner: r, gitPath: path, requests: new(atomic.Int32)}
-	f.marker, f.script = f.path("marker"), f.path("run.sh")
-	f.write(f.script, "#!/bin/sh\necho ran >>'"+f.marker+"'\ncat\n")
-	seed, clone, work := f.path("seed"), f.path("clone.git"), f.path("work")
-	f.git(root, "init", "--quiet", "--template=", "--initial-branch=main", seed)
-	f.write(filepath.Join(seed, "note"), "one\n")
-	f.git(seed, "add", ".")
-	f.git(seed, "commit", "--quiet", "-m", "base")
-	f.git(root, "clone", "--quiet", "--bare", "--template=", seed, clone)
-	f.git(clone, "worktree", "add", "--quiet", "--detach", work)
-	f.clone = Repo{Dir: clone}
-	f.work = Repo{Dir: clone, GitDir: filepath.Join(clone, "worktrees", "work"), WorkTree: work}
-
-	refuse := func(count *atomic.Int32) string {
-		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			count.Add(1)
-			w.Header().Set("WWW-Authenticate", `Basic realm="x"`)
-			w.WriteHeader(http.StatusUnauthorized)
-		}))
-		t.Cleanup(s.Close)
-		return s.URL
-	}
-	f.forge, f.other = refuse(new(atomic.Int32))+"/repo.git", refuse(f.requests)
-	return f
-}
-
-func (f *fixture) path(name string) string { return filepath.Join(f.root, name) }
-
-func (f *fixture) write(path, content string) {
-	f.t.Helper()
-	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0700), os.WriteFile(path, []byte(content), 0700)); err != nil {
-		f.t.Fatal(err)
-	}
-}
-
-// plain runs Git without this package, to set up and to show that a vector works.
-func (f *fixture) plain(dir string, args ...string) (string, error) {
-	cmd := sandbox.Git(f.t.Context(), dir, args...)
-	cmd.Env = append(cmd.Env, "HOME="+f.root, "GIT_TERMINAL_PROMPT=0")
-	cmd.Env = append(cmd.Env, identity...)
-	out, err := cmd.CombinedOutput()
-	return strings.TrimSpace(string(out)), err
-}
-
-var identity = []string{"GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com",
-	"GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.com"}
-
-func (f *fixture) git(dir string, args ...string) string {
-	f.t.Helper()
-	out, err := f.plain(dir, args...)
-	if err != nil {
-		f.t.Fatalf("git %v: %v: %s", args, err, out)
-	}
-	return out
-}
 
 func (f *fixture) run(repo Repo, args ...string) (string, error) {
 	out, err := f.runner.Run(f.t.Context(), Command{Repo: repo, Args: args})
 	return string(out), err
 }
 
-func (f *fixture) ran() bool { return exists(f.marker) || f.requests.Load() > 0 }
-
-func (f *fixture) reset() {
-	os.Remove(f.marker)
-	f.requests.Store(0)
+// server returns the URL of a server that counts and refuses every request.
+func server(t *testing.T) (string, *atomic.Int32) {
+	count := new(atomic.Int32)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		count.Add(1)
+		w.Header().Set("WWW-Authenticate", `Basic realm="x"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(s.Close)
+	return s.URL, count
 }
 
-// Each vector first works with plain Git, so the refusal is what stops it.
+// Each vector first works with plain Git, so the refusal is what stops it. In a
+// vector, $S is the script, $F the forge and $O the other server. Nothing may
+// reach that one.
 func TestCloneConfigurationRefused(t *testing.T) {
-	status := []string{"status", "--porcelain"}
-	edit := func(f *fixture) { f.write(filepath.Join(f.work.WorkTree, "note"), "two\n") }
 	for _, test := range []struct {
-		name    string
-		bare    bool // Run in the clone, not in the workspace.
-		prepare func(f *fixture, set func(key, value string)) []string
+		name   string
+		bare   bool     // Run in the clone. Else run in the workspace, with a changed file.
+		config []string // Keys and values of the clone.
+		file   string   // Below the root of the fixture.
+		text   string
+		args   string
+		setup  func(f *fixture)
 	}{
-		{"hooks path", true, func(f *fixture, set func(string, string)) []string {
-			f.write(f.path("hooks/reference-transaction"), "#!/bin/sh\n"+f.script+"\n")
-			set("core.hooksPath", f.path("hooks"))
-			return []string{"update-ref", "refs/heads/new", "HEAD"}
-		}},
-		{"fsmonitor", false, func(f *fixture, set func(string, string)) []string {
-			set("core.fsmonitor", f.script)
-			return status
-		}},
-		{"credential helper", true, func(f *fixture, set func(string, string)) []string {
-			set("credential.helper", "!"+f.script+" </dev/null")
-			return []string{"ls-remote", f.forge}
-		}},
-		{"SSH command", true, func(f *fixture, set func(string, string)) []string {
-			set("core.sshCommand", f.script+" </dev/null;false")
-			return []string{"ls-remote", "ssh://127.0.0.1/repo.git"}
-		}},
-		{"URL rewriting", true, func(f *fixture, set func(string, string)) []string {
-			set("url."+f.other+"/.insteadOf", strings.TrimSuffix(f.forge, "repo.git"))
-			return []string{"ls-remote", f.forge}
-		}},
-		{"remote named like the URL", true, func(f *fixture, set func(string, string)) []string {
-			set("remote."+f.forge+".url", f.other+"/repo.git")
-			return []string{"ls-remote", f.forge}
-		}},
-		{"proxy", true, func(f *fixture, set func(string, string)) []string {
-			set("http.proxy", f.other)
-			return []string{"ls-remote", "http://forge.invalid/repo.git"}
-		}},
-		{"filter", false, func(f *fixture, set func(string, string)) []string {
-			set("filter.x.clean", f.script)
-			f.write(filepath.Join(f.work.WorkTree, ".gitattributes"), "* filter=x\n")
-			edit(f)
-			return status
-		}},
-		{"external diff", false, func(f *fixture, set func(string, string)) []string {
-			set("diff.external", f.script)
-			edit(f)
-			return []string{"diff"}
-		}},
-		{"textconv", false, func(f *fixture, set func(string, string)) []string {
-			set("diff.x.textconv", f.script)
-			f.write(filepath.Join(f.work.WorkTree, ".gitattributes"), "note diff=x\n")
-			edit(f)
-			return []string{"diff"}
-		}},
-		{"signing", false, func(f *fixture, set func(string, string)) []string {
-			set("commit.gpgSign", "true")
-			set("gpg.program", f.script)
-			return []string{"commit", "--allow-empty", "-m", "x"}
-		}},
-		{"merge driver", true, func(f *fixture, set func(string, string)) []string {
-			set("merge.x.driver", f.script)
-			set("merge.default", "x")
-			work := f.work.WorkTree
-			for _, side := range []string{"ours", "theirs"} {
-				f.git(work, "checkout", "--quiet", "--detach", "main")
-				f.write(filepath.Join(work, "note"), side)
-				f.git(work, "commit", "--quiet", "--all", "-m", side)
-				f.git(work, "branch", side)
-			}
-			return []string{"merge-tree", "--write-tree", "ours", "theirs"}
-		}},
-		{"include", false, func(f *fixture, set func(string, string)) []string {
-			f.write(f.path("included"), "[core]\nfsmonitor = "+f.script+"\n")
-			set("include.path", f.path("included"))
-			return status
-		}},
-		{"worktree configuration", false, func(f *fixture, set func(string, string)) []string {
-			set("extensions.worktreeConfig", "true")
-			// Git asks for this when a bare clone uses worktree configuration.
-			f.git(f.work.WorkTree, "config", "--worktree", "core.bare", "false")
-			f.git(f.work.WorkTree, "config", "--worktree", "core.fsmonitor", f.script)
-			return status
-		}},
+		{name: "hooks path", bare: true, config: []string{"core.hooksPath", "$R/hooks"},
+			file: "hooks/reference-transaction", text: "#!/bin/sh\n$S\n", args: "update-ref refs/heads/new HEAD"},
+		{name: "fsmonitor", config: []string{"core.fsmonitor", "$S"}, args: "status"},
+		{name: "credential helper", bare: true, config: []string{"credential.helper", "!$S </dev/null"}, args: "ls-remote $F"},
+		{name: "SSH command", bare: true, config: []string{"core.sshCommand", "$S </dev/null;false"},
+			args: "ls-remote ssh://127.0.0.1/repo.git"},
+		{name: "URL rewriting", bare: true, config: []string{"url.$O/.insteadOf", "$F"}, args: "ls-remote $F"},
+		{name: "remote named like the URL", bare: true, config: []string{"remote.$F.url", "$O/repo.git"}, args: "ls-remote $F"},
+		{name: "URL of origin", bare: true, config: []string{"remote.origin.url", "$O/repo.git"}, args: "ls-remote origin"},
+		{name: "remotes directory", bare: true, file: "clone.git/remotes/origin", text: "URL: $O/repo.git\n",
+			args: "ls-remote origin"},
+		{name: "branches directory", bare: true, file: "clone.git/branches/origin", text: "$O/repo.git\n",
+			args: "ls-remote origin"},
+		{name: "proxy", bare: true, config: []string{"http.proxy", "$O"}, args: "ls-remote http://forge.invalid/repo.git"},
+		{name: "filter", config: []string{"filter.x.clean", "$S"}, file: "work/.gitattributes", text: "* filter=x\n",
+			args: "status"},
+		{name: "external diff", config: []string{"diff.external", "$S"}, args: "diff"},
+		{name: "textconv", config: []string{"diff.x.textconv", "$S"}, file: "work/.gitattributes", text: "note diff=x\n",
+			args: "diff"},
+		{name: "signing", config: []string{"commit.gpgSign", "true", "gpg.program", "$S"}, args: "commit-tree -S -m x main^{tree}"},
+		{name: "merge driver", bare: true, config: []string{"merge.x.driver", "$S", "merge.default", "x"},
+			args: "merge-tree --write-tree ours theirs", setup: func(f *fixture) {
+				work := f.work.WorkTree
+				for _, side := range []string{"ours", "theirs"} {
+					f.git(work, "checkout", "--quiet", "--detach", "main")
+					f.write(filepath.Join(work, "note"), side)
+					f.git(work, "commit", "--quiet", "--all", "-m", side)
+					f.git(work, "branch", side)
+				}
+			}},
+		{name: "include", config: []string{"include.path", "$R/included"}, file: "included",
+			text: "[core]\nfsmonitor = $S\n", args: "status"},
+		{name: "worktree configuration", config: []string{"extensions.worktreeConfig", "true"}, args: "status",
+			setup: func(f *fixture) {
+				// Git asks for core.bare when a bare clone uses worktree configuration.
+				f.git(f.work.WorkTree, "config", "--worktree", "core.bare", "false")
+				f.git(f.work.WorkTree, "config", "--worktree", "core.fsmonitor", f.script)
+			}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newFixture(t)
-			args := test.prepare(f, func(key, value string) { f.git(f.clone.Dir, "config", "--replace-all", key, value) })
-			repo, dir := f.work, f.work.WorkTree
-			if test.bare {
-				repo, dir = f.clone, f.clone.Dir
+			forge, _ := server(t)
+			other, requests := server(t)
+			ran := func() bool { return f.ran() || requests.Load() > 0 }
+			reset := func() {
+				os.Remove(f.marker)
+				requests.Store(0)
 			}
-			f.reset()
+			expand := strings.NewReplacer("$R", f.root, "$S", f.script, "$F", forge+"/repo.git", "$O", other).Replace
+			for i := 0; i < len(test.config); i += 2 {
+				f.git(f.clone.Dir, "config", "--replace-all", expand(test.config[i]), expand(test.config[i+1]))
+			}
+			if test.file != "" {
+				f.write(f.path(test.file), expand(test.text))
+			}
+			if test.setup != nil {
+				test.setup(f)
+			}
+			repo, dir := f.clone, f.clone.Dir
+			if !test.bare {
+				repo, dir = f.work, f.work.WorkTree
+				f.write(filepath.Join(dir, "note"), "two\n")
+			}
+			args := strings.Fields(expand(test.args))
+			reset()
 			f.plain(dir, args...) // It can fail after the effect.
-			if !f.ran() {
+			if !ran() {
 				t.Fatal("the vector has no effect with plain Git")
 			}
 			f.plain(f.clone.Dir, "update-ref", "-d", "refs/heads/new")
-			f.reset()
-			if _, err := f.run(repo, args...); !errors.Is(err, ErrUnsafe) {
-				t.Errorf("err = %v, want ErrUnsafe", err)
-			}
-			if f.ran() {
-				t.Error("the vector had an effect")
+			reset()
+			if _, err := f.run(repo, args...); !errors.Is(err, ErrUnsafe) || ran() {
+				t.Errorf("err = %v, want ErrUnsafe, ran = %v", err, ran())
 			}
 		})
 	}
 }
 
-func TestCloneFilesRefused(t *testing.T) {
+// Each case changes the configuration file, which is at config, or adds a file.
+func TestOddCloneRefused(t *testing.T) {
+	type change = func(config string) error
+	tests := map[string]change{
+		"key before any section": func(config string) error { return os.WriteFile(config, []byte("b=1\n"), 0600) },
+		"no configuration":       os.Remove,
+		"directory": func(config string) error {
+			return errors.Join(os.Remove(config), os.Mkdir(config, 0700))
+		},
+		"FIFO": func(config string) error {
+			return errors.Join(os.Remove(config), syscall.Mkfifo(config, 0600))
+		},
+		"symbolic link": func(config string) error {
+			return errors.Join(os.Rename(config, config+".old"), os.Symlink("config.old", config))
+		},
+	}
 	for _, name := range refused {
-		f := newFixture(t)
-		f.write(filepath.Join(f.clone.Dir, name), "")
-		if _, err := f.run(f.work, "status"); !errors.Is(err, ErrUnsafe) {
-			t.Errorf("%s: err = %v, want ErrUnsafe", name, err)
+		tests[name] = func(config string) error {
+			path := filepath.Join(filepath.Dir(config), name)
+			return errors.Join(os.MkdirAll(filepath.Dir(path), 0700), os.WriteFile(path, nil, 0600))
 		}
+	}
+	for name, apply := range tests {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			if err := apply(filepath.Join(f.clone.Dir, "config")); err != nil {
+				t.Fatal(err)
+			}
+			// Without the check, Git waits on the FIFO until this limit.
+			f.runner.limit = 30 * time.Second
+			if _, err := f.run(f.work, "status"); !errors.Is(err, ErrUnsafe) {
+				t.Errorf("err = %v, want ErrUnsafe", err)
+			}
+		})
 	}
 }
 
@@ -253,12 +180,15 @@ func TestHooksOfTheCloneDoNotRun(t *testing.T) {
 // A clone that the runner makes itself has only allowed keys and files.
 func TestOwnCloneIsAccepted(t *testing.T) {
 	f := newFixture(t)
-	clone := f.path("own.git")
-	if _, err := f.run(Repo{}, "clone", "--quiet", "--bare", f.path("seed"), clone); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.run(Repo{Dir: clone}, "rev-parse", "--verify", "main"); err != nil {
-		t.Error(err)
+	own := Repo{Dir: f.path("own.git")}
+	for _, c := range []Command{
+		{Args: []string{"init", "--quiet", "--bare", own.Dir}},
+		{Repo: own, Args: []string{"fetch", "--quiet", f.path("seed"), "main:refs/heads/main"}},
+		{Repo: own, Args: []string{"rev-parse", "--verify", "main"}},
+	} {
+		if _, err := f.runner.Run(t.Context(), c); err != nil {
+			t.Fatal(c.Args, err)
+		}
 	}
 }
 
@@ -364,84 +294,185 @@ func TestChangedGitFileIsNotFollowed(t *testing.T) {
 	}
 }
 
-func TestRepositoryInASubmodule(t *testing.T) {
-	f := newFixture(t)
-	work := f.work.WorkTree
-	sub := filepath.Join(work, "sub")
+// nested makes a repository at a path of the work tree. Its filter runs when Git
+// reads its changed file, and .gitmodules asks Git to look inside.
+func (f *fixture) nested(path string) string {
+	f.t.Helper()
+	sub := filepath.Join(f.work.WorkTree, path)
 	f.git(f.root, "clone", "--quiet", "--template=", f.path("seed"), sub)
-	f.git(work, "update-index", "--add", "--cacheinfo", "160000,"+f.git(sub, "rev-parse", "HEAD")+",sub")
 	f.write(filepath.Join(sub, ".git/info/attributes"), "* filter=x\n")
 	f.git(sub, "config", "filter.x.clean", f.script)
 	f.write(filepath.Join(sub, "note"), "two\n")
+	f.write(filepath.Join(f.work.WorkTree, ".gitmodules"), "[submodule \"s\"]\npath="+path+"\nurl=x\nignore=none\n")
+	return f.git(sub, "rev-parse", "HEAD")
+}
+
+func TestRepositoryInASubmodule(t *testing.T) {
+	f := newFixture(t)
+	work := f.work.WorkTree
+	f.git(work, "update-index", "--add", "--cacheinfo", "160000,"+f.nested("sub")+",sub")
 	if f.git(work, "status"); !f.ran() {
 		t.Fatal("the vector has no effect with plain Git")
 	}
-	f.reset()
-	for _, args := range [][]string{{"status"}, {"add", "--all"}} {
+	os.Remove(f.marker)
+	update := []string{"update-index", "--add", "--remove", "--", "sub", "note"}
+	for _, args := range [][]string{{"status"}, update} {
 		if _, err := f.run(f.work, args...); !errors.Is(err, ErrUnsafe) || f.ran() {
 			t.Errorf("%v: %v, ran = %v", args, err, f.ran())
 		}
 	}
 	// A repository that appears after the check is not entered either.
-	for _, args := range [][]string{{"status"}, {"diff"}, {"diff-files"}, {"diff-index", "HEAD"}, {"update-index", "--add", "--remove", "--", "sub", "note"}} {
+	for _, args := range [][]string{{"status"}, {"diff"}, {"diff-files"}, {"diff-index", "HEAD"}, update} {
 		if _, err := f.runner.exec(t.Context(), Command{Repo: f.work, Args: args}); err != nil || f.ran() {
 			t.Errorf("%v without the check: %v, ran = %v", args, err, f.ran())
 		}
 	}
 }
 
-func TestInheritedSettingsHaveNoEffect(t *testing.T) {
+// These arguments make Git run inside a submodule, so Run refuses them.
+func TestArgumentsThatEnterASubmodule(t *testing.T) {
 	f := newFixture(t)
-	f.write(f.path(".gitconfig"), "[alias]\nx = !"+f.script+"\n")
-	t.Setenv("HOME", f.root)
-	t.Setenv("GIT_DIR", f.path("seed/.git"))
-	t.Setenv("GIT_CONFIG_COUNT", "1")
-	t.Setenv("GIT_CONFIG_KEY_0", "alias.y")
-	t.Setenv("GIT_CONFIG_VALUE_0", "!"+f.script)
-	t.Setenv("GIT_CONFIG_PARAMETERS", "'alias.z'='!"+f.script+"'")
-	t.Setenv("GIT_SSH_COMMAND", f.script+" </dev/null;false")
-	// The variable would win over this setting, which keeps ssh off the network.
-	_, err := f.runner.Run(t.Context(), Command{Repo: f.clone, Args: []string{"ls-remote", "ssh://127.0.0.1/repo.git"},
-		Config: []string{"core.sshCommand=false"}})
-	if err == nil || f.ran() {
-		t.Errorf("SSH command: %v, ran = %v", err, f.ran())
-	}
-	for _, alias := range []string{"x", "y", "z"} {
-		var exit *ExitError
-		if _, err := f.run(f.work, alias); !errors.As(err, &exit) || f.ran() {
-			t.Errorf("alias %s: %v, ran = %v", alias, err, f.ran())
+	work := f.work.WorkTree
+	f.git(work, "update-index", "--add", "--cacheinfo", "160000,"+f.nested("sub")+",sub")
+	// A new commit in the submodule, and a diff program for its own "git diff".
+	f.git(filepath.Join(work, "sub"), "commit", "--quiet", "--all", "-m", "new")
+	f.git(filepath.Join(work, "sub"), "config", "diff.external", f.script)
+	f.write(filepath.Join(work, "sub", "note"), "six\n") // Same size, so Git reads it.
+	for _, option := range []string{"--submodule=diff", "--ignore-submodules=none"} {
+		c := Command{Repo: f.work, Args: []string{"diff", option}}
+		os.Remove(f.marker)
+		if _, err := f.runner.exec(t.Context(), c); err != nil || !f.ran() {
+			t.Errorf("%s without the refusal: %v, ran = %v", option, err, f.ran())
+		}
+		os.Remove(f.marker)
+		if _, err := f.runner.Run(t.Context(), c); !errors.Is(err, errArgument) || f.ran() {
+			t.Errorf("%s: %v, ran = %v", option, err, f.ran())
 		}
 	}
-	if out, err := f.run(f.work, "rev-parse", "--absolute-git-dir"); err != nil || out != f.work.GitDir+"\n" {
-		t.Errorf("out = %q, %v", out, err)
-	}
 }
 
-func TestErrorsHaveNoSecrets(t *testing.T) {
-	f := newFixture(t)
-	const secret = "synthetic-secret"
-	check := func(err error) {
-		t.Helper()
-		if err == nil || strings.Contains(err.Error(), secret) {
-			t.Errorf("err = %v", err)
+// The index names no repository here, so only the list of subcommands stops these.
+func TestRepositoryOutsideTheIndex(t *testing.T) {
+	for _, test := range []struct {
+		args    []string
+		prepare func(f *fixture)
+	}{
+		// A repository replaces a file.
+		{[]string{"commit", "-a", "--dry-run"}, func(f *fixture) {
+			if err := os.Remove(filepath.Join(f.work.WorkTree, "note")); err != nil {
+				f.t.Fatal(err)
+			}
+			f.nested("note")
+		}},
+		// Another branch has a submodule where the repository is.
+		{[]string{"checkout", "other"}, func(f *fixture) {
+			work := f.work.WorkTree
+			f.git(work, "update-index", "--add", "--cacheinfo", "160000,"+f.git(work, "rev-parse", "HEAD")+",sub")
+			commit := f.git(work, "commit-tree", "-p", "HEAD", "-m", "o", f.git(work, "write-tree"))
+			f.git(work, "branch", "other", commit)
+			f.git(work, "read-tree", "HEAD")
+			f.nested("sub")
+		}},
+	} {
+		f := newFixture(t)
+		test.prepare(f)
+		c := Command{Repo: f.work, Args: test.args, Env: identity}
+		if _, err := f.runner.Run(t.Context(), c); !errors.Is(err, errSubcommand) || f.ran() {
+			t.Errorf("%v: %v, ran = %v", test.args, err, f.ran())
+		}
+		if _, err := f.runner.exec(t.Context(), c); err != nil || !f.ran() {
+			t.Errorf("%v without the list: %v, ran = %v", test.args, err, f.ran())
 		}
 	}
-	_, err := f.runner.Run(t.Context(), Command{Repo: f.clone, Args: []string{"rev-parse", "--verify", secret},
-		Config: []string{"x.y=" + secret}, Env: []string{"TOKEN=" + secret}})
-	check(err)
-	f.git(f.clone.Dir, "config", "url.https://"+secret+"@example.com/.insteadOf", "x:")
-	_, err = f.run(f.clone, "rev-parse", "HEAD")
-	check(err)
-}
-
-func TestCutOutputIsAnError(t *testing.T) {
 	f := newFixture(t)
-	out, err := f.runner.Run(t.Context(), Command{Repo: f.clone, Args: []string{"cat-file", "commit", "main"}, MaxOutput: 8})
-	if !errors.Is(err, ErrOutputTooLarge) || out != nil {
-		t.Errorf("out = %q, %v", out, err)
+	for _, name := range []string{"", "-c", "add", "stage", "switch", "rebase", "stash", "merge", "submodule"} {
+		if _, err := f.run(f.work, name); !errors.Is(err, errSubcommand) {
+			t.Errorf("%q: %v", name, err)
+		}
 	}
 }
 
+// A repository at a submodule path, or where Git keeps the one of a submodule,
+// can be a partial clone. A command that looks for a commit there makes Git fetch
+// it, with the SSH command of that repository.
+func TestNoLazyFetch(t *testing.T) {
+	const modules = "clone.git/worktrees/work/modules/s"
+	for _, place := range []string{"work/sub", "clone.git/sub", modules} {
+		t.Run(place, func(t *testing.T) {
+			f := newFixture(t)
+			work := f.work.WorkTree
+			link := func(digit string) {
+				f.git(work, "update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat(digit, 40)+",sub")
+			}
+			commit := func(digit, parent string) string {
+				link(digit)
+				return f.git(work, "commit-tree", "-p", parent, "-m", digit, f.git(work, "write-tree"))
+			}
+			base := commit("1", "HEAD")
+			ours, theirs := commit("2", base), commit("3", base)
+			f.git(work, "read-tree", "HEAD")
+
+			hostile, init := f.path(place), []string{"init", "--quiet", "--template="}
+			if place == modules {
+				// Git takes a repository below modules by its name in .gitmodules.
+				init = append(init, "--bare")
+				f.write(filepath.Join(work, ".gitmodules"),
+					"[submodule \"s\"]\npath=sub\nurl=x\nfetchRecurseSubmodules=true\n")
+			}
+			f.git(f.root, append(init, hostile)...)
+			if place == modules {
+				f.git(hostile, "config", "core.bare", "false")
+				f.git(hostile, "config", "core.worktree", work)
+			}
+			for _, setting := range [][]string{
+				{"core.repositoryformatversion", "1"}, {"extensions.partialClone", "origin"},
+				{"remote.origin.promisor", "true"}, {"remote.origin.url", "ssh://127.0.0.1/x"},
+				{"core.sshCommand", f.script + " </dev/null;false"},
+			} {
+				f.git(hostile, "config", setting[0], setting[1])
+			}
+			repo := f.work
+			if place == "clone.git/sub" {
+				repo = f.clone
+			}
+			for _, args := range [][]string{
+				{"merge-tree", "--write-tree", ours, theirs}, {"diff", "--submodule=log", base, ours},
+			} {
+				run := f.runner.Run
+				if args[0] == "diff" {
+					run = f.runner.exec // Run refuses --submodule.
+				}
+				c := Command{Repo: repo, Args: args, Env: []string{"GIT_ALLOW_PROTOCOL=ssh"}}
+				os.Remove(f.marker)
+				f.runner.exec(t.Context(), c) // A failed fetch or a conflict is an error.
+				if !f.ran() {
+					t.Fatalf("%s: the vector has no effect with the protocol", args[0])
+				}
+				os.Remove(f.marker)
+				c.Env = nil
+				if run(t.Context(), c); f.ran() {
+					t.Errorf("%s ran the SSH command", args[0])
+				}
+			}
+			if place != modules {
+				return
+			}
+			// fetch needs the protocol. A gitlink in the index must not take it there.
+			link("1")
+			os.Remove(f.marker)
+			args := []string{"fetch", f.path("seed"), "main:refs/heads/got"}
+			if _, err := f.run(f.work, args...); err != nil || f.ran() {
+				t.Errorf("fetch: %v, ran = %v", err, f.ran())
+			}
+			f.git(f.clone.Dir, "update-ref", "-d", "refs/heads/got")
+			if f.plain(work, args...); !f.ran() {
+				t.Error("fetch: the vector has no effect with plain Git")
+			}
+		})
+	}
+}
+
+// A read does not write the index, and Run leaves a lock of another process.
 func TestIndex(t *testing.T) {
 	f := newFixture(t)
 	index := filepath.Join(f.work.GitDir, "index")
@@ -463,7 +494,7 @@ func TestIndex(t *testing.T) {
 		t.Errorf("a read wrote the index: %v", err)
 	}
 	f.write(index+".lock", "held")
-	for _, command := range []string{"status", "add"} {
+	for _, command := range []string{"status", "update-index"} {
 		if _, err := f.run(f.work, command, "."); !errors.Is(err, ErrIndexLocked) {
 			t.Errorf("%s: %v", command, err)
 		}
@@ -471,151 +502,113 @@ func TestIndex(t *testing.T) {
 	if held, err := os.ReadFile(index + ".lock"); err != nil || string(held) != "held" {
 		t.Errorf("lock = %q, %v", held, err)
 	}
+	// The lock can appear after the first check. Here the trace of Git makes it.
+	if err := os.Remove(index + ".lock"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.runner.Run(t.Context(), Command{Repo: f.work, Args: []string{"update-index", "--", "note"},
+		Env: []string{"GIT_TRACE2_EVENT=" + index + ".lock"}})
+	var exit *ExitError
+	if !errors.Is(err, ErrIndexLocked) || !errors.As(err, &exit) {
+		t.Errorf("late lock: %v", err)
+	}
 }
 
-func TestNoMaintenance(t *testing.T) {
+func TestRelativePathsRefused(t *testing.T) {
 	f := newFixture(t)
+	for _, c := range []Command{
+		{Repo: Repo{Dir: "clone.git"}},
+		{Repo: Repo{Dir: f.clone.Dir, GitDir: "git", WorkTree: f.work.WorkTree}},
+		{Repo: Repo{Dir: f.clone.Dir, GitDir: f.work.GitDir, WorkTree: "work"}},
+		{Repo: f.work, Index: "index"},
+	} {
+		c.Args = []string{"rev-parse", "HEAD"}
+		if _, err := f.runner.Run(t.Context(), c); err == nil || err.Error() != "git needs absolute paths" {
+			t.Errorf("%+v, %q: %v", c.Repo, c.Index, err)
+		}
+	}
+}
+
+func TestRunErrors(t *testing.T) {
+	f := newFixture(t)
+	f.runner.limit = time.Nanosecond
+	if _, err := f.run(f.clone, "rev-parse", "HEAD"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("time limit: %v", err)
+	}
+	f.runner.limit = timeLimit
+	const secret = "synthetic-secret"
+	f.git(f.clone.Dir, "config", "url.https://"+secret+"@example.com/.insteadOf", "x:")
+	if _, err := f.run(f.clone, "rev-parse", "HEAD"); !errors.Is(err, ErrUnsafe) || strings.Contains(err.Error(), secret) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestRefusedArguments(t *testing.T) {
+	f := newFixture(t)
+	for _, args := range []string{
+		"diff --submodule=diff", "diff --submodule", "log -p --submodule=log", "rev-list --sub=diff main",
+		"diff --ext-diff", "diff --textconv", "cat-file --textc main:note", "ls-files --recurse-submodules",
+		"read-tree --recu HEAD", "fetch --recurse-submodules=yes x", "push --rec=on-demand x",
+		"fetch --upload-pack=x y", "ls-remote --upl x y", "ls-remote --exec=x y", "push --exe x y",
+		"push --receive-pack=x y", "push --rece x y", "ls-remote --up=x y", "ls-remote --u=x y",
+		"push --ex=x y", "push --e=x y", "fetch --recurse-submodules-default=yes x",
+	} {
+		for _, repo := range []Repo{f.work, f.clone} {
+			if _, err := f.run(repo, strings.Fields(args)...); !errors.Is(err, errArgument) {
+				t.Errorf("%s: %v", args, err)
+			}
+		}
+	}
+	for _, args := range []string{"status --ignore-submodules=none", "status --ignore-s=none", "status --ignore-=none"} {
+		if _, err := f.run(f.work, strings.Fields(args)...); !errors.Is(err, errArgument) {
+			t.Errorf("%s: %v", args, err)
+		}
+	}
+	for _, args := range []string{"status --untracked-files=no", "diff --exit-code --unified=1 --"} {
+		if _, err := f.run(f.work, strings.Fields(args)...); err != nil {
+			t.Errorf("%s: %v", args, err)
+		}
+	}
+	// Without a work tree there is no submodule to enter.
+	for _, args := range []string{"diff --ignore-submodules=none main main", "diff --exit-code main main"} {
+		if _, err := f.run(f.clone, strings.Fields(args)...); err != nil {
+			t.Errorf("%s: %v", args, err)
+		}
+	}
+}
+
+// check-attr only names the filter of a path. It runs no program and no Git, also
+// when the commit asks for a filter and a repository is in the work tree.
+func TestCheckAttrRunsNothing(t *testing.T) {
+	f := newFixture(t)
+	work := f.work.WorkTree
+	head := f.nested("sub")
+	f.write(filepath.Join(work, ".gitattributes"), "* filter=x diff=x\n")
+	f.git(work, "add", ".gitattributes", ".gitmodules")
+	f.git(work, "update-index", "--add", "--cacheinfo", "160000,"+head+",sub")
+	f.git(work, "commit", "--quiet", "-m", "hostile")
+	drivers := []string{"filter.x.clean=" + f.script, "filter.x.smudge=" + f.script, "filter.x.process=" + f.script,
+		"diff.x.textconv=" + f.script, "diff.x.command=" + f.script}
+	if f.git(work, "status"); !f.ran() {
+		t.Fatal("the vector has no effect with plain Git")
+	}
+	os.Remove(f.marker)
 	trace := f.path("trace")
-	_, err := f.runner.Run(t.Context(), Command{Repo: f.work, Args: []string{"commit", "--quiet", "--allow-empty", "-m", "x"},
-		Env: append([]string{"GIT_TRACE2_EVENT=" + trace}, identity...)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	events, err := os.ReadFile(trace)
-	if err != nil || strings.Contains(string(events), `"maintenance"`) || strings.Contains(string(events), `"gc"`) {
-		t.Errorf("maintenance ran: %v", err)
-	}
-}
-
-// blocked returns a commit that holds index.lock while its hook waits.
-func blocked(repo Repo, hooks string) Command {
-	return Command{Repo: repo, Args: []string{"commit", "--quiet", "--all", "--allow-empty", "-m", "x"},
-		Config: []string{"core.hooksPath=" + hooks}, Env: identity}
-}
-
-// hook writes a hook that ignores SIGTERM, as its child does, and writes both
-// process IDs to pids.
-func (f *fixture) hook() (hooks, pids string) {
-	hooks, pids = f.path("hooks"), f.path("pids")
-	f.write(filepath.Join(hooks, "pre-commit"),
-		"#!/bin/sh\ntrap '' TERM\nsleep 60 &\necho $$ $! >'"+pids+".new'\nmv '"+pids+".new' '"+pids+"'\nwait\n")
-	return hooks, pids
-}
-
-func exists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
-}
-
-func waitFor(t *testing.T, what string, done func() bool) {
-	t.Helper()
-	for end := time.Now().Add(30 * time.Second); !done(); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatal("timeout: " + what)
+	c := Command{Repo: f.work, Args: []string{"check-attr", "--source=HEAD", "-z", "--stdin", "filter"},
+		Stdin: []byte("note\x00sub\x00sub/note\x00"), Config: drivers, Env: []string{"GIT_TRACE2_EVENT=" + trace}}
+	want := "note\x00filter\x00x\x00sub\x00filter\x00x\x00sub/note\x00filter\x00x\x00"
+	check := func(how string, run func(context.Context, Command) ([]byte, error)) {
+		os.Remove(trace)
+		out, err := run(t.Context(), c)
+		if err != nil || string(out) != want || f.ran() {
+			t.Errorf("%s: %q, %v, ran = %v", how, out, err, f.ran())
+		}
+		if events, err := os.ReadFile(trace); err != nil || strings.Contains(string(events), `"child_start"`) {
+			t.Errorf("%s started a process: %v", how, err)
 		}
 	}
-}
-
-// gone waits until the processes of the hook have ended. Their sleep is longer
-// than that wait.
-func (f *fixture) gone(pids string) {
-	f.t.Helper()
-	text, err := os.ReadFile(pids)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	for _, field := range strings.Fields(string(text)) {
-		pid, err := strconv.Atoi(field)
-		if err != nil {
-			f.t.Fatal(err)
-		}
-		waitFor(f.t, "a process stayed", func() bool { return syscall.Kill(pid, 0) != nil })
-	}
-	if exists(filepath.Join(f.work.GitDir, "index.lock")) {
-		f.t.Error("Git could not remove its index.lock")
-	}
-}
-
-func TestStopEndsTheGroup(t *testing.T) {
-	f := newFixture(t)
-	hooks, pids := f.hook()
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() {
-		_, err := f.runner.Run(ctx, blocked(f.work, hooks))
-		done <- err
-	}()
-	waitFor(t, "hook", func() bool { return exists(pids) })
-	if !exists(filepath.Join(f.work.GitDir, "index.lock")) {
-		t.Fatal("Git holds no lock")
-	}
-	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Errorf("err = %v", err)
-	}
-	f.gone(pids)
-}
-
-// Git waits for an alias, and the alias keeps the output of Git open.
-func TestStopWithOpenOutput(t *testing.T) {
-	f := newFixture(t)
-	hooks, pids := f.hook()
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() {
-		_, err := f.runner.Run(ctx, Command{Repo: f.work, Args: []string{"x"},
-			Config: []string{"alias.x=!'" + hooks + "/pre-commit'"}})
-		done <- err
-	}()
-	waitFor(t, "alias", func() bool { return exists(pids) })
-	cancel()
-	start := time.Now()
-	err := <-done
-	// The script sleeps 60 seconds.
-	if !errors.Is(err, context.Canceled) || time.Since(start) > 30*time.Second {
-		t.Errorf("err = %v after %v", err, time.Since(start))
-	}
-	f.gone(pids)
-}
-
-func TestTimeLimit(t *testing.T) {
-	f := newFixture(t)
-	hooks, _ := f.hook()
-	f.runner.limit = 3 * time.Second
-	if _, err := f.runner.Run(t.Context(), blocked(f.work, hooks)); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("err = %v", err)
-	}
-}
-
-// The test binary is the backend here. It cancels its context on SIGTERM.
-func TestBackendSIGTERM(t *testing.T) {
-	if root := os.Getenv("GITCMD_TEST_BACKEND"); root != "" {
-		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
-		defer stop()
-		r, err := New(os.Getenv("GITCMD_TEST_GIT"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		clone := filepath.Join(root, "clone.git")
-		repo := Repo{Dir: clone, GitDir: filepath.Join(clone, "worktrees/work"), WorkTree: filepath.Join(root, "work")}
-		if _, err := r.Run(ctx, blocked(repo, filepath.Join(root, "hooks"))); !errors.Is(err, context.Canceled) {
-			t.Fatal(err)
-		}
-		return
-	}
-	f := newFixture(t)
-	_, pids := f.hook()
-	backend := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestBackendSIGTERM$")
-	backend.Env = append(os.Environ(), "GITCMD_TEST_BACKEND="+f.root, "GITCMD_TEST_GIT="+f.gitPath)
-	if err := backend.Start(); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "hook", func() bool { return exists(pids) })
-	if err := backend.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	if err := backend.Wait(); err != nil {
-		t.Fatal(err)
-	}
-	f.gone(pids)
+	// The index has a submodule with a repository, so Run refuses the work tree.
+	check("without the check", f.runner.exec)
+	f.git(work, "update-index", "--force-remove", "sub")
+	check("Run", f.runner.Run)
 }
