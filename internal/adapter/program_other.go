@@ -2,18 +2,9 @@
 
 package adapter
 
-import (
-	"errors"
-	"os"
-	"os/exec"
-)
+import "os"
 
-// NewProgram refuses every program here, so the functions below never run.
+// NewProgram refuses every program here, so the function below never runs.
 const programsSupported = false
-
-func newGroup(*exec.Cmd)        {}
-func stopGroup(*exec.Cmd) error { return errors.ErrUnsupported }
-func killGroup(*exec.Cmd)       {}
-func groupRuns(*exec.Cmd) bool  { return false }
 
 func exitStatus(*os.ProcessState) string { return "" }

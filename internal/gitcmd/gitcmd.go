@@ -86,7 +86,7 @@ func (r *Runner) Run(ctx context.Context, c Command) ([]byte, error) {
 	if c.Index == "" && repo.WorkTree != "" {
 		c.Index = filepath.Join(repo.GitDir, "index")
 	}
-	ctx, cancel := r.bounded(ctx)
+	ctx, cancel := r.bounded(ctx, c.Limit)
 	defer cancel()
 	if repo.Dir != "" {
 		if err := r.check(ctx, repo.Dir); err != nil {
