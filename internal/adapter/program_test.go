@@ -127,7 +127,7 @@ func TestProgramReads(t *testing.T) {
 			t.Fatalf("%s: unexpected session in %s", tc.name, request)
 		}
 		session = got.Session
-		if want := `{"version":1,"session":"` + session + `","operation":"` + tc.name + `","arguments":` + tc.args + `}`; string(request) != want {
+		if want := `{"version":1,"session":"` + session + `","client":"example","operation":"` + tc.name + `","arguments":` + tc.args + `}`; string(request) != want {
 			t.Errorf("got request %s, want %s", request, want)
 		}
 		if raw, err := json.Marshal(r); err != nil || strings.Contains(string(raw), session) || strings.Contains(string(raw), "synthetic-marker") {
@@ -139,8 +139,40 @@ func TestProgramReads(t *testing.T) {
 	}
 	// Without a connection there is no label.
 	p.Read(ctx, statusRequest)
-	if request, err := os.ReadFile(filepath.Join(dir, "request")); err != nil || strings.Contains(string(request), "session") {
+	if request, err := os.ReadFile(filepath.Join(dir, "request")); err != nil || strings.Contains(string(request), "session") || strings.Contains(string(request), "client") {
 		t.Errorf("request %s, %v", request, err)
+	}
+}
+
+func TestProgramClientName(t *testing.T) {
+	p, dir := testProgram(t, `cat > "$d/request"; echo '`+statusReply+`'`)
+	s := NewProgramServer(p)
+	long := strings.Repeat("a", 100)
+	for _, protocol := range []string{"2025-06-18", "2026-07-28"} {
+		for name, want := range map[string]string{"Example/1 (agent)": "Example/1 (agent)", long: long, long + "a": "", "a\nb": "", "\u017c": "", "": ""} {
+			ct, st := mcp.NewInMemoryTransports()
+			ss, err := s.Connect(t.Context(), st, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cs, err := mcp.NewClient(&mcp.Implementation{Name: name, Version: "1"}, nil).Connect(t.Context(), ct, &mcp.ClientSessionOptions{ProtocolVersion: protocol})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "status", Arguments: json.RawMessage(`{"pull_request":1}`)}); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(filepath.Join(dir, "request"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct{ Client *string }
+			if err := json.Unmarshal(raw, &got); err != nil || (got.Client == nil) != (want == "") || (got.Client != nil && *got.Client != want) {
+				t.Errorf("%s, name %q: got %s, %v", protocol, name, raw, err)
+			}
+			cs.Close()
+			ss.Close()
+		}
 	}
 }
 
