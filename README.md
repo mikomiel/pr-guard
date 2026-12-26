@@ -7,8 +7,9 @@ pr-guard is an MCP server and command line tool that stands between a coding age
 and your pull requests. The agent gets a fixed set of typed tools. A program that
 you write, the backend, does the work and decides what is allowed.
 
-**Preview.** The only included backend for a real forge is an
-[example that reads GitHub](https://github.com/mikomiel/pr-guard/blob/main/examples/gh-backend/README.md).
+**Preview.** Two included backends read a real forge: an experimental one for
+[Forgejo](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md#built-in-backend)
+and an [example for GitHub](https://github.com/mikomiel/pr-guard/blob/main/examples/gh-backend/README.md).
 Nothing that is included changes a pull request. Without a backend, every answer is
 example data.
 
@@ -24,16 +25,18 @@ the client, or the agent can go around pr-guard.
 ## Status
 
 - **Works today:** six read-only operations, over MCP stdio or the command line.
-- **Synthetic by default:** pr-guard itself does not read your repository, contact
-  a forge or decide whether to merge.
+- **Synthetic by default:** without an option, pr-guard reads no repository and
+  contacts no forge. It never decides whether to merge.
 - **Your own backend:** pr-guard can get its answers from
   [a program that you write](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md#backend-programs).
   An MCP client then also gets nine
   [workspace tools](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md#workspace-operations),
   for example to publish a change. Most of them change something. pr-guard never
   repeats a write. If a result is uncertain, the client decides what to do.
-- **Planned, not available:** a
-  [built-in Forgejo backend](https://github.com/mikomiel/pr-guard/issues/106).
+- **Experimental:** a
+  [built-in backend](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md#built-in-backend)
+  reads pull requests and checks from Forgejo. The
+  [rest of it](https://github.com/mikomiel/pr-guard/issues/106) is planned.
   Read [what it protects and what it does not](https://github.com/mikomiel/pr-guard/blob/main/docs/design/built-in-backend-trust.md)
   before you ever give it a token.
 

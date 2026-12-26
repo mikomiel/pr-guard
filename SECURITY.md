@@ -14,5 +14,6 @@ a write, also not after a disconnect. A repeat is always a decision of the clien
 
 pr-guard is not a sandbox. A program that runs as the same account as pr-guard can
 read and change what that account can, including a backend program and its token.
-A built-in Forgejo backend is planned and not available. Its
-[trust limits](docs/design/built-in-backend-trust.md) are described before it exists.
+The built-in Forgejo backend is experimental. It reads pull requests and checks with a
+read token. Workspaces and writes are planned. Read its
+[trust limits](docs/design/built-in-backend-trust.md).

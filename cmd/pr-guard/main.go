@@ -19,7 +19,8 @@ import (
 const maxInput = 64 << 10
 
 func main() {
-	// Before the signal handling below, so that SIGTERM ends a backend process.
+	// Before the signal handling below, so that SIGTERM ends a backend process
+	// that still waits for its request.
 	if len(os.Args) > 1 && os.Args[1] == "backend" && !wantsHelp(os.Args[1:]) {
 		os.Exit(runBackend(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
