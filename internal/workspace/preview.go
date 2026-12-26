@@ -101,24 +101,17 @@ func Look(stateDir, workspaceDir, principal, handle string) (*View, error) {
 // Report reads the workspace and writes nothing. tip is empty if it is not known.
 // Each name of checks is reported as missing: nothing has run it.
 func (v *View) Report(ctx context.Context, git *gitcmd.Runner, tip string, checks []string) (contract.Report, error) {
-	// The directory can change after Look, also while Take reads it.
-	moved := func() bool { return location(v.workspaceDir, v.Handle, v.entry) == "" }
-	if moved() {
-		return contract.Report{}, errMoved
+	state, err := v.State(ctx, git, tip)
+	if err != nil {
+		return contract.Report{}, err
 	}
-	state, err := Take(ctx, git, v.worktree, tip)
-	var refusal Refusal
-	switch {
-	case moved():
-		return contract.Report{}, errMoved
-	case errors.As(err, &refusal):
-		return contract.Report{}, err // It keeps the cause of the refusal.
-	case errors.Is(err, gitcmd.ErrIndexLocked):
-		return contract.Report{}, gitcmd.ErrIndexLocked
-	case err != nil:
-		return contract.Report{}, Hide(ctx, errPreview, err)
-	// The changes are against HEAD, so they would not show what differs from the base.
-	case state.Head != v.Base:
+	// The content of another commit would not be in changes, but a publication
+	// would send it. A kill can leave HEAD at the publication below the last one.
+	ours := state.Head == v.Base
+	for p := v.entry.Publication; p != nil; p = p.Previous {
+		ours = ours || state.Head == p.Commit
+	}
+	if !ours {
 		return contract.Report{}, errOtherHead
 	}
 	requirements := []contract.Requirement{}
@@ -129,6 +122,38 @@ func (v *View) Report(ctx context.Context, git *gitcmd.Runner, tip string, check
 		Workspace: contract.Workspace{Repository: v.Repository, Base: v.Base, Handle: v.Handle},
 		Tip:       tip, Snapshot: state.Snapshot, Changes: state.Changes, Requirements: requirements,
 	}, nil
+}
+
+// Worktree returns the Git directory and the work tree of the workspace, if its
+// directory is still the worktree that was made.
+func (v *View) Worktree() (gitcmd.Repo, error) {
+	if location(v.workspaceDir, v.Handle, v.entry) == "" {
+		return gitcmd.Repo{}, errMoved
+	}
+	return v.worktree, nil
+}
+
+// State is Take on the worktree. Its errors hold nothing private.
+func (v *View) State(ctx context.Context, git *gitcmd.Runner, tip string) (State, error) {
+	repo, err := v.Worktree()
+	if err != nil {
+		return State{}, err
+	}
+	state, err := Take(ctx, git, repo, tip)
+	// The directory can change also while Take reads it.
+	if _, moved := v.Worktree(); moved != nil {
+		return State{}, moved
+	}
+	var refusal Refusal
+	switch {
+	case errors.As(err, &refusal):
+		return State{}, err // It keeps the cause of the refusal.
+	case errors.Is(err, gitcmd.ErrIndexLocked):
+		return State{}, gitcmd.ErrIndexLocked
+	case err != nil:
+		return State{}, Hide(ctx, errPreview, err)
+	}
+	return state, nil
 }
 
 // Renew renews the lease if label is the holder, after a preview was accepted.

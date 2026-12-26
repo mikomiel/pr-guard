@@ -302,8 +302,8 @@ func TestSettleWorkspace(t *testing.T) {
 	_, below, err := f.settle()
 	f.do(err)
 	f.do(f.lock.Write(1, stored{Start(f.req, Start(f.req, below))}))
-	if p := Start(f.req, Start(f.req, below)); p.Previous.Previous != nil {
-		t.Error("the record grows")
+	if p := Start(f.req, Start(f.req, below)); !reflect.DeepEqual(p.Previous, below) {
+		t.Error("the record grows, or loses the commit below:", p.Previous)
 	}
 	f.do(f.lock.Write(1, stored{Start(f.req, below)}))
 	if got, p, err := f.settle(); got != Local || !reflect.DeepEqual(p, below) || err != nil {
