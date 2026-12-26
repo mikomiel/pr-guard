@@ -1,6 +1,6 @@
 // Package backend is the built-in backend that --config selects. The adapter
 // starts it as a backend program, once for each request. It answers reads from a
-// forge and has no workspace operations yet.
+// forge, and it creates workspaces.
 package backend
 
 import (
@@ -24,6 +24,7 @@ const maxRequest = 1 << 20 // The limit of the adapter.
 
 type request struct {
 	Version   int                `json:"version"`
+	Session   string             `json:"session"` // The label of the connection.
 	Operation contract.Operation `json:"operation"`
 	Arguments jsontext.Value     `json:"arguments"`
 }
@@ -41,13 +42,13 @@ var (
 		contract.CIStatus:            pullRead(ciStatus),
 	}
 	// The MCP server offers a workspace tool only for an operation in this map.
-	workspace = map[contract.Operation]handler{}
+	workspaces = map[contract.Operation]handler{contract.OpPrepare: prepare}
 )
 
 var errRequest = errors.New("cannot read the request")
 
 // Workspace returns the implemented workspace operations.
-func Workspace() []contract.Operation { return slices.Sorted(maps.Keys(workspace)) }
+func Workspace() []contract.Operation { return slices.Sorted(maps.Keys(workspaces)) }
 
 // CheckConfig accepts the absolute path of a regular file. Each backend process
 // reads the file with config.Load.
@@ -73,12 +74,12 @@ func Serve(cfg *config.Config, in io.Reader, out io.Writer, watch func() (contex
 	ctx, stop := watch()
 	defer stop()
 	res := unavailable
-	answer := reads[req.Operation]
-	if answer == nil && (cfg == nil || cfg.Forge == nil || forge.CanWrite(cfg.Forge.Kind)) {
-		answer = workspace[req.Operation]
+	handle := reads[req.Operation]
+	if handle == nil && (cfg == nil || cfg.Forge == nil || forge.CanWrite(cfg.Forge.Kind)) {
+		handle = workspaces[req.Operation]
 	}
-	if cfg != nil && req.Version == contract.Version && answer != nil {
-		if res, err = answer(ctx, cfg, req); err != nil {
+	if cfg != nil && req.Version == contract.Version && handle != nil {
+		if res, err = handle(ctx, cfg, req); err != nil {
 			return err
 		}
 	}

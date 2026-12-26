@@ -78,7 +78,8 @@ func TestBuiltInCommands(t *testing.T) {
 	}
 	var out, diag bytes.Buffer
 	if code := runCLI(t.Context(), []string{"tools", "--config", path}, nil, &out, &diag, nil); code != 0 ||
-		strings.Count(out.String(), `"name":"lanes"`) != 1 || strings.Contains(out.String(), `"name":"prepare"`) {
+		strings.Count(out.String(), `"name":"lanes"`) != 1 || strings.Count(out.String(), `"name":"prepare"`) != 1 ||
+		strings.Contains(out.String(), `"name":"claim"`) {
 		t.Errorf("tools: exit %d, stdout %q", code, out.String())
 	}
 }
@@ -94,18 +95,18 @@ func TestBuiltInMCP(t *testing.T) {
 	}
 	defer cs.Close()
 	list, err := cs.ListTools(ctx, nil)
-	if err != nil || len(list.Tools) != len(cases) {
+	if err != nil || len(list.Tools) != len(cases)+1 { // The reads and prepare.
 		t.Fatalf("tools: %+v, %v", list, err)
 	}
 	for _, tool := range list.Tools {
-		if !knownRead(contract.Operation(tool.Name)) {
+		if !knownRead(contract.Operation(tool.Name)) && tool.Name != "prepare" {
 			t.Errorf("unimplemented tool %s", tool.Name)
 		}
 	}
 	// A tool that is not offered is unknown, also with arguments that no contract accepts.
 	for _, args := range []map[string]any{{"repository": "sample"}, {"credentials": "synthetic-marker"}} {
-		if res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "prepare", Arguments: args}); err == nil {
-			t.Errorf("prepare %v: %+v", args, res)
+		if res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "claim", Arguments: args}); err == nil {
+			t.Errorf("claim %v: %+v", args, res)
 		}
 	}
 	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "lanes", Arguments: map[string]any{}})

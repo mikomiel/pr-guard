@@ -20,12 +20,19 @@ import (
 	"github.com/mikomiel/pr-guard/internal/forge"
 )
 
-const maxSize = 64 << 10
+const (
+	maxSize           = 64 << 10
+	defaultWorkspaces = 20
+	maxWorkspaces     = 1000
+)
 
 // Config is the content of a valid file.
 type Config struct {
 	// StateDir is a clean absolute path, or empty if the file does not set it.
-	StateDir     string
+	StateDir string
+	// WorkspaceDir is like StateDir and never equal to, inside or around it.
+	WorkspaceDir string
+	Principal    string // An alias, or empty.
 	Forge        *Forge // nil without [forge]
 	Checks       []Check
 	Repositories []Repository
@@ -41,7 +48,9 @@ type Repository struct {
 	// Set only with [forge]. Checks are names in Config.Checks, in their order.
 	Checks []string
 	// SecretScan is a name in Checks, SecretScanOff or "": no choice.
-	SecretScan string
+	SecretScan    string
+	TargetBranch  string // Without "refs/heads/".
+	MaxWorkspaces int
 }
 
 // A key from the file is shown only in this form. Another one could be a
@@ -90,16 +99,27 @@ func parse(raw []byte) (*Config, error) {
 	case version != int64(1):
 		return nil, errors.New("key version must be the number 1")
 	}
-	if err := knownKeys(doc, "", "version", "state_dir", "forge", "checks", "repositories"); err != nil {
+	if err := knownKeys(doc, "", "version", "state_dir", "workspace_dir", "principal", "forge", "checks", "repositories"); err != nil {
 		return nil, err
 	}
 	cfg := &Config{}
-	if value, found := doc["state_dir"]; found {
-		dir, ok := value.(string)
-		if !ok || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || strings.ContainsRune(dir, 0) {
-			return nil, errors.New("key state_dir must be an absolute path without . or .. parts and without a trailing separator")
+	var err error
+	if cfg.StateDir, err = directory(doc, "state_dir"); err != nil {
+		return nil, err
+	}
+	if cfg.WorkspaceDir, err = directory(doc, "workspace_dir"); err != nil {
+		return nil, err
+	}
+	if cfg.StateDir != "" && cfg.WorkspaceDir != "" &&
+		(within(cfg.StateDir, cfg.WorkspaceDir) || within(cfg.WorkspaceDir, cfg.StateDir)) {
+		return nil, errors.New("key workspace_dir must not be equal to, inside or around state_dir")
+	}
+	if value, found := doc["principal"]; found {
+		name, ok := value.(string)
+		if !ok || !contract.IsAlias(name) {
+			return nil, errors.New("key principal must have the form of a repository alias")
 		}
-		cfg.StateDir = dir
+		cfg.Principal = name
 	}
 	if value, found := doc["forge"]; found {
 		parsed, err := parseForge(value)
@@ -127,7 +147,7 @@ func parse(raw []byte) (*Config, error) {
 			return nil, errors.New("key repositories must be a list of [[repositories]] tables")
 		}
 		where := fmt.Sprintf(" in entry %d of repositories", i+1)
-		if err := knownKeys(entry, where, "alias", "repository", "required_checks", "checks", "secret_scan"); err != nil {
+		if err := knownKeys(entry, where, "alias", "repository", "required_checks", "checks", "secret_scan", "target_branch", "max_workspaces"); err != nil {
 			return nil, err
 		}
 		alias, ok := entry["alias"].(string)
@@ -142,7 +162,7 @@ func parse(raw []byte) (*Config, error) {
 		seen[alias] = true
 		next := Repository{Alias: alias}
 		if cfg.Forge == nil {
-			for _, key := range []string{"repository", "required_checks", "checks", "secret_scan"} {
+			for _, key := range []string{"repository", "required_checks", "checks", "secret_scan", "target_branch", "max_workspaces"} {
 				if _, found := entry[key]; found {
 					return nil, errors.New("key " + key + where + " needs a [forge] table")
 				}
@@ -171,10 +191,44 @@ func parse(raw []byte) (*Config, error) {
 			if err := parseScan(entry, where, cfg.Checks, &next); err != nil {
 				return nil, err
 			}
+			next.TargetBranch, next.MaxWorkspaces = "main", defaultWorkspaces
+			if value, found := entry["target_branch"]; found {
+				branch, ok := value.(string)
+				if !ok || !IsBranch(branch) {
+					return nil, errors.New("key target_branch" + where + " is not a Git branch name")
+				}
+				next.TargetBranch = branch
+			}
+			if value, found := entry["max_workspaces"]; found {
+				number, ok := value.(int64)
+				if !ok || number < 1 || number > maxWorkspaces {
+					return nil, errors.New("key max_workspaces" + where + " must be a number from 1 to 1000")
+				}
+				next.MaxWorkspaces = int(number)
+			}
 		}
 		cfg.Repositories = append(cfg.Repositories, next)
 	}
 	return cfg, nil
+}
+
+// directory returns the value of an optional key that names a directory.
+func directory(doc map[string]any, key string) (string, error) {
+	value, found := doc[key]
+	if !found {
+		return "", nil
+	}
+	dir, ok := value.(string)
+	if !ok || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || strings.ContainsRune(dir, 0) {
+		return "", errors.New("key " + key + " must be an absolute path without . or .. parts and without a trailing separator")
+	}
+	return dir, nil
+}
+
+// within reports whether path is dir or is inside it. Links are not followed.
+func within(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && filepath.IsLocal(rel)
 }
 
 // IsBranch applies the rules of "git check-ref-format --branch".
