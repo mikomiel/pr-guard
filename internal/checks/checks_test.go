@@ -51,6 +51,14 @@ func TestSummary(t *testing.T) {
 	}
 }
 
+func TestUnknownConclusion(t *testing.T) {
+	for _, conclusion := range []string{"", "passed"} {
+		if _, got := Decide([]forge.Status{{ID: 1, Name: "a", Conclusion: conclusion}}, []string{"a"}); got != failure {
+			t.Errorf("%q: %s", conclusion, got)
+		}
+	}
+}
+
 func TestRequired(t *testing.T) {
 	entries := []forge.Status{
 		{ID: 3, Name: "a", Conclusion: success},

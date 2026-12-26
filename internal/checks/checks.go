@@ -67,5 +67,9 @@ func summarize(current map[string]string, required []string) string {
 			return conclusion
 		}
 	}
+	// A value that no driver should return is not success.
+	if slices.ContainsFunc(required, func(name string) bool { return current[name] != contract.ConclusionSuccess }) {
+		return contract.ConclusionFailure
+	}
 	return contract.ConclusionSuccess
 }
