@@ -84,14 +84,12 @@ assert 'workflows: ["CI", "review relay"]' in gate and "types: [completed]" in g
 assert "  schedule:" in gate and "ref: ${{ github.event.repository.default_branch }}" in gate
 assert gate.count("persist-credentials: false") == 1 and "mode: review" in gate
 
-# Every place that states the engine revision must name the checked-out one.
-# The shared scan workflow has its own pin.
-revision = re.compile(r"(?:mikomiel/merge-guard(?:/actions/[\w-]+)?@|repository: mikomiel/merge-guard\n +ref: |"
-                      r"\.policy-engine checkout --detach )(\S+)")
+# Every place that states the engine revision must name the checked-out one, which CI
+# and CONTRIBUTING.md read from the merge workflow. The shared workflows have their own pin.
+revision = re.compile(r"mikomiel/merge-guard(?:/actions/[\w-]+)?@(\S+)")
 engine_head = Path(".policy-engine/.git/HEAD").read_text().strip()
-for source in (*(workflows / name for name in ("ci.yml", "release.yml", "release-archives.yml",
-                                               rules.review_workflow, rules.merge_workflow)), Path("CONTRIBUTING.md")):
-    assert set(revision.findall(source.read_text())) == {engine_head}, source
+for name in ("ci.yml", "release.yml", "release-archives.yml", rules.review_workflow, rules.merge_workflow):
+    assert set(revision.findall((workflows / name).read_text())) == {engine_head}, name
 
 head = "1" * 40
 bot = {"type": "Bot", "id": 351676210, "login": "ecomwizards-gandalf[bot]"}

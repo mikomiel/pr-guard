@@ -16,7 +16,7 @@ fetch the public policy engine once, then run its consumer checks offline:
 
 ```sh
 git clone https://github.com/mikomiel/merge-guard.git .policy-engine
-git -C .policy-engine checkout --detach 35aa15cb9630eb4698ac233ae2d7bfdfe3d69af6
+git -C .policy-engine checkout --detach "$(sed -nE 's/.*uses: mikomiel\/merge-guard@([0-9a-f]{40}).*/\1/p' .github/workflows/merge-guard-merge.yml)"
 python3 -I scripts/check_policy.py
 ```
 

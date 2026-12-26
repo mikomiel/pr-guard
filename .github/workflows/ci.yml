@@ -17,10 +17,14 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - id: engine
+        name: Read the merge-guard release that merges here
+        run: |
+          echo "sha=$(sed -nE 's/.*uses: mikomiel\/merge-guard@([0-9a-f]{40}).*/\1/p' .github/workflows/merge-guard-merge.yml)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: mikomiel/merge-guard
-          ref: 35aa15cb9630eb4698ac233ae2d7bfdfe3d69af6 # v0.19.0
+          ref: ${{ steps.engine.outputs.sha }}
           path: .policy-engine
           persist-credentials: false
       - name: Check approval and protected paths
@@ -30,13 +34,13 @@ jobs:
           go-version: '1.27.5'
           cache: false
       # README.md promises `go install` on every platform.
-      - uses: mikomiel/merge-guard/actions/go-check@35aa15cb9630eb4698ac233ae2d7bfdfe3d69af6 # v0.19.0
+      - uses: mikomiel/merge-guard/actions/go-check@e51e02e963d6ecd0d8c488b114123c46a2d9c2db  # v0.20.0
         with:
           targets: windows/amd64
       # The tag exists only on this runner. Go reads the program version from it.
       - run: git tag v0.0.1
       - name: Build the release archives
-        uses: mikomiel/merge-guard/actions/release-go@35aa15cb9630eb4698ac233ae2d7bfdfe3d69af6 # v0.19.0
+        uses: mikomiel/merge-guard/actions/release-go@e51e02e963d6ecd0d8c488b114123c46a2d9c2db  # v0.20.0
         with:
           version: 0.0.1
           packages: ./cmd/pr-guard
@@ -54,7 +58,7 @@ jobs:
   shared-scan:
     permissions:
       contents: read
-    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@35aa15cb9630eb4698ac233ae2d7bfdfe3d69af6
+    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@e51e02e963d6ecd0d8c488b114123c46a2d9c2db  # v0.20.0
     with:
       identifier-script: scripts/check_public.py
       blob-config: scripts/blob-scan.toml
