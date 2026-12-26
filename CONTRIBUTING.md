@@ -7,7 +7,11 @@ may take time and there is no guaranteed response deadline.
 
 ## Local checks
 
-Use Git, Bash, Python 3.11+ and Gitleaks 8.30.1. From a clean checkout,
+For a change to documentation only, commit it and run `bash scripts/scan.sh`. It needs
+Git, Bash, Python 3.11+, network access and
+[Gitleaks 8.30.1](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1). CI runs
+the other checks. For any other change, run all checks in this section except the fuzz
+runs, which are optional. From a clean checkout,
 fetch the public policy engine once, then run its consumer checks offline:
 
 ```sh
@@ -16,10 +20,23 @@ git -C .policy-engine checkout --detach e7967c07fa04edab09f7a5028cefaedccccf91a3
 python3 -I scripts/check_policy.py
 ```
 
+If you have an older `.policy-engine`, do not clone it again. Run
+`git -C .policy-engine fetch` and then the last two commands.
+
 Use Go 1.27.5 and a C compiler for the race detector. Run `go mod tidy -diff`,
 `go mod verify`, `gofmt -l .` (expect no paths), `go vet ./...`,
 `go test -race ./...` and `go build ./...`. Include a test that would have
 caught the bug. Update documentation for changes in behavior.
+
+To see the program and the example backend work together, run this on Linux or macOS:
+
+```sh
+go test -count=1 -run TestBuiltWorkflow -v ./cmd/pr-guard
+```
+
+The test builds both programs itself. It loses one `publish` reply on purpose, so one
+`backend failed` line before `PASS` is expected. To measure startup, memory and calls,
+use the [synthetic benchmark](docs/benchmarks.md).
 
 When Go files change, CI also builds and tests on macOS, checks for known
 vulnerabilities and fuzzes the request decoders for a short fixed time. For a
@@ -53,9 +70,30 @@ passes no repository secrets.
 
 ## Review and merge
 
-Open a focused PR against current `main`. The required checks are `checks`,
+Open a focused PR against current `main`. The PR title and description become the
+commit message on `main`:
+
+- Write the title as a [Conventional Commit](https://www.conventionalcommits.org/), for
+  example `fix: ...`, `feat: ...` or `docs: ...`. The next version and the changelog
+  come from it.
+- Keep local paths, host names, private addresses and unsanitized output out of the
+  description. No check reads it before the merge. The scan of the history can fail
+  afterwards, but it does not find every private name.
+  `python3 -I scripts/check_public.py < draft.md` finds some local paths and private
+  addresses in a draft. Read the text yourself too.
+
+For your first PR from a fork, GitHub waits until a maintainer approves the workflow
+runs. Until then the checks do not start. A pending `review` status with
+`current_head_approval_required` means that the App has not approved this commit yet.
+Neither of them means that your change is wrong.
+
+An automatic merge needs a branch that contains the current `main`. If `main` has moved,
+update your branch. The new commit needs a new approval.
+
+The required checks are `checks`,
 `public-content`, `dependency-review` and `review`. Each revision needs a new
 independent approval from the configured Gandalf App on that exact commit.
+An AI model writes the App's reviews.
 If the App cannot review a fork, the owner can propose the change on a new
 branch for review. A human approval does not substitute for the App.
 
@@ -81,8 +119,8 @@ unlisted file require a human merge. So does a release pull request.
 
 ## Releases
 
-Use [Conventional Commits](https://www.conventionalcommits.org/). Release Please
-collects them in one release pull request, which owns the version and
+Release Please collects the [commits](#review-and-merge) in one release pull
+request, which owns the version and
 `CHANGELOG.md`. Do not edit either by hand. The owner publishes a release by
 merging that pull request. No other merge publishes anything.
 
