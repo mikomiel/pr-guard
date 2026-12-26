@@ -42,6 +42,9 @@ var errSettle = errors.New("cannot compare the publication with Git")
 // is the record of the publication that it is on top of, or nil.
 func Start(req contract.PublishRequest, below *workspace.Pending) *workspace.Pending {
 	p := &workspace.Pending{Request: req}
+	for below != nil && below.Commit == "" {
+		below = below.Previous // It made nothing.
+	}
 	if below != nil {
 		kept := *below
 		kept.Previous = nil // The commit of below contains the older ones.

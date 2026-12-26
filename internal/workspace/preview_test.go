@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/gitcmd"
 	"github.com/mikomiel/pr-guard/internal/store"
 )
@@ -102,4 +103,58 @@ func TestTipNeedsAValidRemote(t *testing.T) {
 	if _, _, err := (Remote{URL: "http://192.0.2.1/repo.git", Branch: "main"}).Tip(t.Context(), nil, gitcmd.Repo{}, "topic", 0); err != errRemote {
 		t.Error(err)
 	}
+}
+
+// The commit of a publication is not a commit by hand, also below a newer
+// record, and an unfinished one does not hide the workspace.
+func TestPreviewPublished(t *testing.T) {
+	f, view, dir := lane(t)
+	git := func(args ...string) string { return f.output(dir, args...) }
+	commit := func(message string) string {
+		git("commit", "--quiet", "--allow-empty", "-m", message)
+		return git("rev-parse", "HEAD")
+	}
+	first := commit("first")
+	second := commit("second")
+	records, err := store.Open(f.state, recordKind)
+	f.do(err)
+	defer records.Close()
+	entry := f.record(view.Handle)
+	below := &Pending{Request: contract.PublishRequest{ExpectedTip: "absent", Snapshot: "s"}, Parent: view.Base, Commit: first}
+	entry.Publication = &Pending{Request: below.Request, Parent: first, Commit: second, Previous: below}
+	entry.Unresolved = true
+	lock, err := records.Lock(view.Handle)
+	f.do(err)
+	f.do(lock.Write(recordVersion, entry))
+	f.do(lock.Close())
+	view, err = Look(f.state, f.setup.WorkspaceDir, f.setup.Principal, view.Handle)
+	f.do(err)
+	lanes, err := Lanes(f.state, f.setup.WorkspaceDir, f.setup.Principal, "")
+	f.do(err)
+	if len(lanes) != 1 || !lanes[0].Unresolved || lanes[0].Path != dir {
+		t.Errorf("an unfinished publication: %+v", lanes)
+	}
+
+	report := func() error {
+		_, err := view.Report(t.Context(), f.git, "", nil)
+		return err
+	}
+	for _, id := range []string{second, first} {
+		git("reset", "--quiet", "--soft", id)
+		if err := report(); err != nil {
+			t.Error(err)
+		}
+	}
+	refused := func(name, want string) {
+		t.Helper()
+		if err := report(); err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Error(name, err)
+		}
+	}
+	git("reset", "--quiet", "--soft", second)
+	commit("by hand")
+	refused("on the publication", "ask the operator")
+	git("reset", "--quiet", "--soft", view.Base)
+	commit("beside it")
+	refused("beside the publication", "ask the operator")
 }

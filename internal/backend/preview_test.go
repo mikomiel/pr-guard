@@ -283,9 +283,13 @@ func TestPreviewRefused(t *testing.T) {
 	}
 	f.git("-C", dir, "config", "--unset", "user.name")
 
-	// An unfinished preparation gives no report, and a running one is busy.
+	// An unfinished publication can be previewed, an unfinished preparation not.
+	f.edit(handle, func(r map[string]any) {
+		r["unresolved"], r["publication"] = true, map[string]any{"request": map[string]any{"snapshot": "s", "expected_tip": "absent"}}
+	})
+	reported(t, cfg, "one", argument)
 	var inode any
-	f.edit(handle, func(r map[string]any) { inode, r["inode"], r["unresolved"] = r["inode"], 0, true })
+	f.edit(handle, func(r map[string]any) { inode, r["inode"] = r["inode"], 0 })
 	refusal(`"reason":"unresolved"`)
 	records, err := store.Open(f.state, "workspaces")
 	if err != nil {

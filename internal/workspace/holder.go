@@ -267,7 +267,8 @@ func current(records *store.Dir, handle string, entry record) (record, error) {
 // location returns the directory of a workspace only if it is still the
 // worktree that was made.
 func location(workspaceDir, handle string, entry record) string {
-	if workspaceDir == "" || entry.Unresolved || entry.Link == "" || entry.Inode == 0 {
+	// An unfinished publication does not change which directory it is.
+	if workspaceDir == "" || entry.Unresolved && entry.Publication == nil || entry.Link == "" || entry.Inode == 0 {
 		return ""
 	}
 	path := filepath.Join(workspaceDir, handle)

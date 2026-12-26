@@ -815,7 +815,7 @@ write:
 
 | Evidence | Meaning |
 | --- | --- |
-| No commit was made. | The record is closed, and that of an unfinished publication below it applies again. Start again with a preview. |
+| No commit was made, or the workspace is back at the commit before it and the remote branch does not have it. | The record is closed, and that of an unfinished publication below it applies again. Start again with a preview. |
 | The remote branch contains the commit, also below newer ones. | The push is confirmed and the record is closed. Empty `paths` open a missing pull request. |
 | The commit is only in the workspace, also below newer ones. | It stays `unresolved`, but `publish` finishes it with a repeat or with empty `paths`. [`retire`](#retire) with `discard` is accepted too, and [`refresh`](#refresh-and-resolve) unless the backend wants the publication finished first. A backend can also accept a new change on top of the commit. If it does not, it refuses that with `requirements_not_met` and says in [`problems`](#problems) what to do first. |
 | The remote cannot be read. | It stays `unresolved`, and writes are refused. Try again later. |
