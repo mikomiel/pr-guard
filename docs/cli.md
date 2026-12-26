@@ -11,6 +11,7 @@
 | `pr-guard tools` | Lists the available tools with their schemas, as the MCP server publishes them. |
 | `pr-guard read [--version N] NAME` | Runs one [read operation](contract.md#read-operations). |
 | `pr-guard mcp` | Serves one [MCP client](../README.md#connect-an-mcp-client) over stdio. |
+| `pr-guard config check --config FILE` | [Checks the configuration file](#configuration-file). |
 | `pr-guard backend --config FILE` | Answers one request as the [built-in backend](#built-in-backend). pr-guard starts it itself. |
 
 `mcp`, `read`, `doctor` and `tools` also accept [`--backend PATH`](#backend) or
@@ -65,8 +66,8 @@ see its stderr:
 ## Built-in backend
 
 `--config FILE` selects the built-in backend. **It is only a skeleton.** It does not
-work with Forgejo or any other forge: it has no repository and makes no network
-request. A Forgejo backend is planned in
+work with Forgejo or any other forge: it only lists the repository aliases of its
+[configuration file](#configuration-file) and makes no network request. A Forgejo backend is planned in
 [#106](https://github.com/mikomiel/pr-guard/issues/106).
 
 ```sh
@@ -74,16 +75,18 @@ printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
 ```
 
 ```json
-{"version":1,"outcome":"ok","data":{"synthetic":false,"repositories":[],"lanes":[]}}
+{"version":1,"outcome":"ok","data":{"synthetic":false,"repositories":["sample"],"lanes":[]}}
 ```
 
-A `lanes` request that names a repository is `refused` with `not_found`. Every other
-operation is `refused` with `backend_unavailable` and has no effect.
+`lanes` lists the configured aliases, or only the one that the request names. An
+unknown alias is `refused` with `not_found`. Every other operation is `refused` with
+`backend_unavailable` and has no effect.
 
 This option is supported on Linux and macOS. `FILE` must be the absolute path of a
-regular file, otherwise the command fails before it reads any input. Nothing reads
-the content yet. Only the operator sets the option, in the command or in the
-configuration of the MCP client.
+regular file, otherwise the command fails before it reads any input. Each backend
+process reads the file again. If it cannot use the file, every operation is `refused`
+with `backend_unavailable`. Only the operator sets the option, in the command or in
+the configuration of the MCP client.
 
 For each request, pr-guard starts its own executable as
 `pr-guard backend --config FILE`. The new process is a
@@ -98,6 +101,45 @@ With `--config`, `mcp` offers only the [workspace tools](contract.md#workspace-o
 that the built-in backend implements. It implements none yet, so only the read tools
 are listed. `doctor` reports `backend` as `program`. Its `ok` shows that the backend
 process answers, not that a forge works.
+
+## Configuration file
+
+The file is [TOML](https://toml.io/):
+
+```toml
+version = 1
+
+[[repositories]]
+alias = "sample"
+```
+
+| Key | Meaning |
+| --- | --- |
+| `version` | Required. The number 1. |
+| `repositories` | A list of tables, one for each repository. It can be absent. |
+| `repositories.alias` | Required. An [alias](contract.md#repositories) that no other entry has. |
+
+Any other key, a wrong type and a key or table that is defined twice are errors. Keys
+are case-sensitive. pr-guard uses all of the file or nothing of it.
+
+The file must be a regular file of at most 64 KiB. On Linux and macOS, your account or
+root must own it, and neither its group nor others may write it (`chmod go-w FILE`).
+pr-guard does not check the directories that contain the file, symlinks in the path or
+access control lists. Make sure that only you can change them. On Windows, the owner
+and the permissions are not checked at all.
+
+Test the file before an agent uses it:
+
+```sh
+pr-guard config check --config /etc/pr-guard/config.toml
+```
+
+It prints `{"outcome":"ok"}` and exits with 0. If it cannot use the file, it prints
+`{"outcome":"refused"}`, names the problem on stderr, with the key or line if it can,
+and exits with 3. It never prints a value from the file. It shows a key name only if it
+has at most 32 lowercase letters, underscores and hyphens, because another name could
+be a misplaced secret. So an unknown key with another name has no name and no line in
+the message. `doctor --config` shows the same problem.
 
 ## Doctor
 
