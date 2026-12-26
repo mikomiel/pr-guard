@@ -7,6 +7,8 @@ pr-guard is an MCP server and command line tool that stands between a coding age
 and your pull requests. The agent gets a fixed set of typed tools. A program that
 you write, the backend, does the work and decides what is allowed.
 
+**[Quick start](https://github.com/mikomiel/pr-guard/blob/main/docs/quick-start.md):** read your own Forgejo or GitHub pull requests in a few minutes.
+
 **Preview.** Two included backends read a real forge: an experimental
 [built-in one](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md#built-in-backend)
 for Forgejo and GitHub, and an
@@ -125,7 +127,7 @@ To use it in a client, give the server its absolute path:
 
 In the Codex file, write `args = ["mcp", "--backend", "/absolute/path/to/example-backend"]`.
 
-To read real pull requests, use the
+For a backend program that reads real pull requests, see the
 [GitHub example](https://github.com/mikomiel/pr-guard/blob/main/examples/gh-backend/README.md).
 
 ## Learn more

@@ -42,16 +42,33 @@ func forgeConfig(t *testing.T, token string, handler http.HandlerFunc) string {
 	return path
 }
 
+// fakeForgejo has pull request 7 of owner/name, without reviews, and the given
+// commit statuses of its head. It answers only the reads with the token.
+func fakeForgejo(token string, statuses ...string) http.HandlerFunc {
+	const repository = "/api/v1/repos/owner/name/"
+	return func(w http.ResponseWriter, r *http.Request) {
+		list := func(rows []string) {
+			w.Header().Set("X-Total-Count", strconv.Itoa(len(rows)))
+			io.WriteString(w, "["+strings.Join(rows, ",")+"]")
+		}
+		switch {
+		case r.Method != http.MethodGet || r.Header.Get("Authorization") != "token "+token:
+			w.WriteHeader(http.StatusUnauthorized)
+		case r.URL.Path == repository+"pulls/7":
+			io.WriteString(w, pullReply)
+		case r.URL.Path == repository+"pulls/7/reviews":
+			list(nil)
+		case r.URL.Path == repository+"statuses/"+head:
+			list(statuses)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}
+}
+
 // The adapter accepts the replies of the built-in backend.
 func TestBuiltInReads(t *testing.T) {
-	path := forgeConfig(t, "", func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.URL.Path, "/statuses/") {
-			w.Header().Set("X-Total-Count", "0")
-			io.WriteString(w, "[]")
-			return
-		}
-		io.WriteString(w, pullReply)
-	})
+	path := forgeConfig(t, "", fakeForgejo("synthetic-token"))
 	for operation, want := range map[string]string{
 		"workflow_status": `"state":"open"`, "publish_requirements": `"required_checks":[]`,
 		"status": `"conclusion":"pending"`, "ci_status": `"checks":[]`,

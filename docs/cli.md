@@ -71,7 +71,8 @@ Forgejo server or [github.com](#github), as its
 and claims [workspaces](#workspaces) for Forgejo repositories. It needs Forgejo 17 or later.
 GitHub Enterprise Server is not supported. It cannot publish yet: it changes nothing on
 the forge. The plan is in
-[#106](https://github.com/mikomiel/pr-guard/issues/106).
+[#106](https://github.com/mikomiel/pr-guard/issues/106). To set it up, follow the
+[quick start](quick-start.md).
 
 ```sh
 printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes

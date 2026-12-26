@@ -6,8 +6,9 @@ Status: accepted by the maintainer on 2026-12-22 for
 leases. Only the synthetic [test backend](../../internal/sandbox/ownership.go)
 implements all of them. With a
 [backend program](../contract.md#backend-programs), `claim`, `publish`, `refresh`,
-`resolve` and `retire` are tools and the adapter sends `release`. No live backend
-exists. The test backend also implements the part for #18, as
+`resolve` and `retire` are tools and the adapter sends `release`. The
+[built-in backend](../cli.md#workspaces) implements `claim`, `release` and the leases.
+The test backend also implements the part for #18, as
 [decided on 2026-12-24](#decided-on-2026-12-24). The backend parts for #17, #19 and #20
 do not exist yet.
 

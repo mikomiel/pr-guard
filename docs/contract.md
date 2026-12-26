@@ -583,8 +583,8 @@ write to the workspace now. The backend knows it by the
 [connection label](#backend-compatibility). No request has an argument for a
 principal or a label, and a handle proves nothing.
 
-`prepare` makes its connection the holder. The holder has a lease, 30 minutes by
-default. When the lease has ended, the holder can still write, but another
+`prepare` makes its connection the holder. The holder has a lease of 30
+minutes. When the lease has ended, the holder can still write, but another
 connection can claim.
 
 Each accepted request of the holder that names the handle renews the lease, also
