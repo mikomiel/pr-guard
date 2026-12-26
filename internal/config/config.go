@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,7 +22,11 @@ import (
 const maxSize = 64 << 10
 
 // Config is the content of a valid file.
-type Config struct{ Repositories []Repository }
+type Config struct {
+	// StateDir is a clean absolute path, or empty if the file does not set it.
+	StateDir     string
+	Repositories []Repository
+}
 
 // Repository is one entry of [[repositories]].
 type Repository struct{ Alias string }
@@ -72,10 +77,17 @@ func parse(raw []byte) (*Config, error) {
 	case version != int64(1):
 		return nil, errors.New("key version must be the number 1")
 	}
-	if err := knownKeys(doc, "", "version", "repositories"); err != nil {
+	if err := knownKeys(doc, "", "version", "state_dir", "repositories"); err != nil {
 		return nil, err
 	}
 	cfg := &Config{}
+	if value, found := doc["state_dir"]; found {
+		dir, ok := value.(string)
+		if !ok || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || strings.ContainsRune(dir, 0) {
+			return nil, errors.New("key state_dir must be an absolute path without . or .. parts and without a trailing separator")
+		}
+		cfg.StateDir = dir
+	}
 	value, found := doc["repositories"]
 	list, isList := value.([]any)
 	if found && !isList {
