@@ -3,6 +3,12 @@
 MCP tools and the [command line](cli.md) share one
 [read contract](../internal/contract/contract.go).
 
+To write a backend that only reads, use the sections from
+[Read operations](#read-operations) to [Contract version](#contract-version) and
+[Backend programs](#backend-programs). You can skip
+[A program that writes](#a-program-that-writes) and everything from
+[Workspace operations](#workspace-operations) on.
+
 ## Read operations
 
 All six operations are read-only. The values below are those of the built-in
