@@ -12,37 +12,42 @@ var rank = map[string]int{
 	contract.ConclusionFailure:  4,
 }
 
-// conclude gives the conclusion of a check run or a workflow run.
-func conclude(status, conclusion string) string {
+// conclude gives the conclusion of a check run or a workflow run. It is not
+// known for a state without a rule, and while a person must act.
+func conclude(status, conclusion string) (string, bool) {
 	switch status {
-	case "queued", "in_progress", "waiting", "requested", "pending":
-		return contract.ConclusionPending
+	case "queued", "in_progress", "requested", "pending":
+		return contract.ConclusionPending, true
+	case "waiting": // for the approval of a deployment
+		return contract.ConclusionPending, false
 	case "completed":
 	default: // Nothing says that an unknown status will end.
-		return contract.ConclusionFailure
+		return contract.ConclusionFailure, false
 	}
 	switch conclusion {
 	case "success":
-		return contract.ConclusionSuccess
+		return contract.ConclusionSuccess, true
 	case "skipped", "neutral": // GitHub lets both pass, but nothing was passed.
-		return contract.ConclusionSkipped
+		return contract.ConclusionSkipped, true
 	case "cancelled", "stale": // GitHub marks a run stale that never finished.
-		return contract.ConclusionCanceled
+		return contract.ConclusionCanceled, true
 	case "action_required": // A person must act, then it can still pass.
-		return contract.ConclusionPending
+		return contract.ConclusionPending, false
+	case "failure", "timed_out", "startup_failure":
+		return contract.ConclusionFailure, true
 	}
-	// failure, timed_out, startup_failure, empty and unknown values.
-	return contract.ConclusionFailure
+	return contract.ConclusionFailure, false
 }
 
 // concludeState gives the conclusion of a commit status.
-func concludeState(state string) string {
+func concludeState(state string) (string, bool) {
 	switch state {
 	case "success":
-		return contract.ConclusionSuccess
+		return contract.ConclusionSuccess, true
 	case "pending":
-		return contract.ConclusionPending
+		return contract.ConclusionPending, true
+	case "failure", "error":
+		return contract.ConclusionFailure, true
 	}
-	// failure, error and unknown states.
-	return contract.ConclusionFailure
+	return contract.ConclusionFailure, false
 }

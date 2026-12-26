@@ -133,6 +133,8 @@ func suiteReader(t *testing.T, c forgetest.Case) (forge.Reader, forgetest.Server
 			linked(reviews)
 		case r.URL.Path == path+"/pulls/7/comments":
 			linked(comments)
+		case r.URL.Path == path+"/pulls/7/requested_reviewers":
+			io.WriteString(w, noRequests)
 		case r.URL.Path == path+"/commits/"+forgetest.Commit+"/check-suites":
 			fmt.Fprintf(w, `{"total_count":%d}`, len(checkRuns))
 		case r.URL.Path == path+"/commits/"+forgetest.Commit+"/check-runs":

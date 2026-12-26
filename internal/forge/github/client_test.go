@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mikomiel/pr-guard/internal/forge"
 	"github.com/mikomiel/pr-guard/internal/forge/forgetest"
@@ -124,6 +125,14 @@ func TestPull(t *testing.T) {
 	want := forge.Pull{Number: 7, Head: head, Base: "main", State: "open"}
 	if pull, err := read(body); err != nil || pull != want {
 		t.Fatalf("%+v, %v", pull, err)
+	}
+	// null and an absent value say nothing: GitHub still computes it.
+	for value, conflict := range map[string]string{"true": forge.ConflictNone, "false": forge.ConflictFound, "null": forge.ConflictUnknown} {
+		changed := strings.Replace(body, `"locked": false`, `"mergeable": `+value+`, "updated_at": "2030-01-02T04:04:05+01:00"`, 1)
+		pull, err := read(changed)
+		if err != nil || pull.Conflict != conflict || !pull.Changed.Equal(time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)) {
+			t.Errorf("%s: %+v, %v", value, pull, err)
+		}
 	}
 	sha256 := strings.Repeat("a", 64)
 	if pull, err := read(strings.Replace(body, head, sha256, 1)); err != nil || pull.Head != sha256 {
