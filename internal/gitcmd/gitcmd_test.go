@@ -536,6 +536,10 @@ func TestRunErrors(t *testing.T) {
 	if _, err := f.run(f.clone, "rev-parse", "HEAD"); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("time limit: %v", err)
 	}
+	longer := Command{Repo: f.clone, Args: []string{"rev-parse", "HEAD"}, Limit: time.Minute}
+	if _, err := f.runner.Run(t.Context(), longer); err != nil {
+		t.Errorf("own limit: %v", err)
+	}
 	f.runner.limit = timeLimit
 	const secret = "synthetic-secret"
 	f.git(f.clone.Dir, "config", "url.https://"+secret+"@example.com/.insteadOf", "x:")

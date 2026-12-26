@@ -19,6 +19,7 @@ import (
 
 	"github.com/mikomiel/pr-guard/internal/backend"
 	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/procgroup"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -382,13 +383,6 @@ func (p *Program) run(ctx context.Context, req programRequest) contract.Response
 	cmd := exec.CommandContext(ctx, p.path, p.args...)
 	// The adapter's own environment and directory come from the client.
 	cmd.Env, cmd.Dir = []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, "/"
-	newGroup(cmd)
-	var deadline time.Time // Of a stop that the adapter requested.
-	cmd.Cancel = func() error {
-		deadline = time.Now().Add(stopGrace)
-		return stopGroup(cmd)
-	}
-	cmd.WaitDelay = stopGrace
 
 	// Wait must end with the main process. It would also wait for a leftover
 	// child if it copied the streams itself.
@@ -408,25 +402,17 @@ func (p *Program) run(ctx context.Context, req programRequest) contract.Response
 		cmd.Stderr = stderr.w
 	}
 	stdin, err := cmd.StdinPipe()
+	stopped := false // By the adapter, at its time limit or for a cancel.
 	if err == nil {
-		err = cmd.Start()
-	}
-	started := err == nil
-	if started {
 		// A program can answer without reading everything, so a failed write is
-		// no failure. Wait closes the pipe.
+		// no failure. Wait closes the pipe, and so does a failed start.
 		go func() {
 			stdin.Write(body)
 			stdin.Close()
 		}()
-		err = cmd.Wait()
-		// After a requested stop, the rest of the group gets the same time as the
-		// main process, which can be a wrapper that ends at once.
-		for time.Now().Before(deadline) && groupRuns(cmd) {
-			time.Sleep(10 * time.Millisecond)
-		}
-		killGroup(cmd)
+		stopped, err = procgroup.Run(cmd, stopGrace)
 	}
+	started := cmd.Process != nil
 	reply, whole := stdout.finish()
 	if stderr != nil {
 		text, _ := stderr.finish()
@@ -441,7 +427,7 @@ func (p *Program) run(ctx context.Context, req programRequest) contract.Response
 		return res
 	case err != nil || !whole:
 		switch {
-		case !deadline.IsZero(): // The adapter stopped it, however it then ended.
+		case stopped: // The adapter stopped it, however it then ended.
 			failed("time_limit")
 		case err != nil:
 			failed("exit_status " + exitStatus(cmd.ProcessState))
