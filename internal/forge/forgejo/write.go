@@ -142,7 +142,8 @@ func (w *Writer) RemoveLabel(ctx context.Context, repo string, number int64, nam
 		return err
 	}
 	// Such a part would name another path, not a label.
-	if slices.ContainsFunc(strings.Split(name, "/"), func(part string) bool { return part == "." || part == ".." }) {
+	// Forgejo decodes a "%" twice, and so can take the name of another label.
+	if strings.Contains(name, "%") || slices.ContainsFunc(strings.Split(name, "/"), func(part string) bool { return part == "." || part == ".." }) {
 		return fmt.Errorf("%s: the name cannot be part of a path: %w", what, forge.ErrRefused)
 	}
 	// By name: Forgejo takes an ID as the name of a label of the repository or of

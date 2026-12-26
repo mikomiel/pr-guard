@@ -312,6 +312,7 @@ func TestWriteRefused(t *testing.T) {
 		{labelRow("3", "s/a", true) + "," + labelRow("5", "b", false), "s/a", w.AddLabel},
 		{labelRow("3", "..", false) + "," + labelRow("5", "a", false), "..", w.RemoveLabel},
 		{labelRow("3", "s/.", false) + "," + labelRow("5", "a", false), "s/.", w.RemoveLabel},
+		{labelRow("3", "a%2Fb", false) + "," + labelRow("5", "a/b", false), "a%2Fb", w.RemoveLabel},
 	} {
 		f.labels = "[" + test.labels + "]"
 		check(t, test.run(ctx, "o/r", 7, test.name), forge.ErrRefused)
