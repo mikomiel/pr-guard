@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -183,7 +184,7 @@ func (p *Program) retire(ctx context.Context, id Identity, r contract.RetireRequ
 }
 
 func (p *Program) workspace(ctx context.Context, id Identity, version int, op contract.Operation, args any) contract.Response {
-	return p.call(ctx, programRequest{version, hex.EncodeToString(id[:]), op, args}, timeLimit(op, 0))
+	return p.call(ctx, newRequest(ctx, version, hex.EncodeToString(id[:]), op, args), timeLimit(op, 0))
 }
 
 // Read is a backend for a caller without a connection. The program gets no
@@ -215,7 +216,7 @@ func (p *Program) End(ss *mcp.ServerSession) {
 	defer cancel()
 	id := p.label(ss)
 	contract.ReleaseLeases(ctx, func(ctx context.Context, r contract.ReleaseLeasesRequest) contract.Response {
-		return p.run(ctx, programRequest{r.Version, hex.EncodeToString(id[:]), contract.OpRelease, struct{}{}})
+		return p.run(ctx, newRequest(ctx, r.Version, hex.EncodeToString(id[:]), contract.OpRelease, struct{}{}))
 	}, contract.Version)
 }
 
@@ -257,13 +258,38 @@ func (p *Program) countReplies(next mcp.MethodHandler) mcp.MethodHandler {
 type programRequest struct {
 	Version   int                `json:"version"`
 	Session   string             `json:"session,omitempty"`
+	Client    string             `json:"client,omitempty"`
 	Operation contract.Operation `json:"operation"`
 	Arguments any                `json:"arguments"`
 }
 
+type clientKey struct{}
+
+// nameClient keeps the name that the client gives for itself, for the program.
+func nameClient(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if call, ok := req.(*mcp.CallToolRequest); ok {
+			if info := call.ClientInfo(); info != nil && isClientName(info.Name) {
+				ctx = context.WithValue(ctx, clientKey{}, info.Name)
+			}
+		}
+		return next(ctx, method, req)
+	}
+}
+
+// isClientName allows 1 to 100 printable ASCII characters.
+func isClientName(name string) bool {
+	return name != "" && len(name) <= 100 && !strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r > '~' })
+}
+
+func newRequest(ctx context.Context, version int, session string, op contract.Operation, args any) programRequest {
+	client, _ := ctx.Value(clientKey{}).(string)
+	return programRequest{version, session, client, op, args}
+}
+
 func (p *Program) read(ctx context.Context, session string, r contract.Request) contract.Response {
 	pull := pullInput{Repository: r.Repository, PullRequest: r.PullRequest}
-	req := programRequest{r.Version, session, r.Operation, pull}
+	req := newRequest(ctx, r.Version, session, r.Operation, pull)
 	switch r.Operation {
 	case contract.Lanes:
 		req.Arguments = lanesInput{Repository: r.Repository}
