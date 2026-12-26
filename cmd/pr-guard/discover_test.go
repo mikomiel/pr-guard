@@ -18,7 +18,7 @@ import (
 
 func TestHelp(t *testing.T) {
 	for _, arg := range []string{"help", "--help", "-h", "read --help", "read -h", "doctor --help", "doctor -h",
-		"version --help", "tools --help", "mcp --help", "mcp -h"} {
+		"version --help", "tools --help", "mcp --help", "mcp -h", "backend --help"} {
 		var out, diag bytes.Buffer
 		if code := runCLI(t.Context(), strings.Fields(arg), nil, &out, &diag, nil); code != 0 || out.String() != usage || diag.Len() != 0 {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q", arg, code, out.String(), diag.String())

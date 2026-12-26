@@ -19,6 +19,10 @@ import (
 const maxInput = 64 << 10
 
 func main() {
+	// Before the signal handling below, so that SIGTERM ends a backend process.
+	if len(os.Args) > 1 && os.Args[1] == "backend" && !wantsHelp(os.Args[1:]) {
+		os.Exit(runBackend(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	if len(os.Args) == 2 && os.Args[1] == "mcp" {
 		if err := adapter.NewServer().Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 			fmt.Fprintln(os.Stderr, "MCP session failed")
