@@ -200,6 +200,9 @@ uses the workspace. No other connection can claim it then.
   also after a checkout or a merge by hand. The problem names no command that undoes it,
   because the clone cannot tell where a commit comes from. Ask the operator. A commit that
   `publish` made is not a commit by hand: `changes` then compares with it.
+- A nested repository, such as one that `git init` made in a directory, is reported: its
+  files are changes like others, and its `.git` is one `??` change. The `snapshot` covers
+  also every file in that `.git`. `publish` refuses while there is one.
 - A change that cannot be reported, for example a submodule or Git LFS content, refuses
   the whole preview with `requirements_not_met` and a problem. So do a report over the
   1 MiB limit of a reply and a directory that is no longer the worktree. An existing

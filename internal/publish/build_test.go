@@ -240,6 +240,8 @@ func TestBuildRefused(t *testing.T) {
 		act         func(*fixture)                           // Before the files are hashed.
 		late        func(*fixture, *contract.PublishRequest) // After the preview.
 	}{
+		"a nested repository": {change: func(f *fixture) { edit(f); f.run("init", "--quiet", "--template=", "n") }, paths: "a",
+			want: `nested repository, move or remove it first: "n/.git"`},
 		"edit after the preview": {change: edit, paths: "a", want: ErrStale.Error(),
 			late: func(f *fixture, _ *contract.PublishRequest) { f.write("a", "later") }},
 		"another remote tip": {change: edit, paths: "a", want: ErrStale.Error(),
