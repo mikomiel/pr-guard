@@ -1074,7 +1074,7 @@ After the [conditions for every write](#workspace-operations), the backend check
 | `refresh`: the workspace has commits of its own but no remote branch, and the target branch has moved. The backend may refuse this or merge in the workspace. If the target branch has not moved, the state is `current`. | `requirements_not_met`. `problems` says to finish the publication first. |
 | `refresh`: the workspace has the commit of a publication, but its pull request is not confirmed. A backend that opens pull requests may refuse this, also if the target branch has not moved. | `requirements_not_met`. `problems` says to finish the publication first. |
 | `refresh`: a merge is held, the target branch has moved, and the backend cannot move the merge to the new tip. Abort, then refresh again. | `requirements_not_met` |
-| `resolve`: a file outside the merge has changed. | `local_changes` |
+| `resolve`, or a `refresh` that moves the held merge: a file outside the merge has changed. | `local_changes` |
 | `complete`: a conflict is not resolved, or `keep` names a file that is not in conflict or still has markers. | `requirements_not_met`. `problems` names the file. |
 | `complete`: the target branch has moved, and it was not [rewritten](#one-reason-for-one-problem). | `stale_revision`. Call `refresh`. |
 
