@@ -235,7 +235,8 @@ func (c *Client) pullRef(ctx context.Context, parts []string, number int64) (str
 	return "", fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
 }
 
-// Statuses reads all pages of the entries of a commit.
+// Statuses reads all pages of the entries of a commit, and leaves out the
+// skipped ones that only the closing of a pull request wrote over a result.
 func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Status, error) {
 	const what = "statuses"
 	parts, err := split(repo)
@@ -243,7 +244,7 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 		return nil, errors.New("read statuses: bad repository name or commit ID")
 	}
 	path := c.base.JoinPath("api/v1/repos", parts[0], parts[1], "statuses", commit)
-	return readAll(what, ascending, func(page int) ([]forge.Status, string, error) {
+	entries, err := readAll(what, ascending, func(page int) ([]forge.Status, string, error) {
 		// Without page, Forgejo ignores limit. highestindex is ascending id.
 		path.RawQuery = fmt.Sprintf("sort=highestindex&page=%d&limit=%d", page, pageSize)
 		var reply *[]struct {
@@ -278,6 +279,10 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 		}
 		return rows, header.Get("X-Total-Count"), nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return c.dropClosing(ctx, parts, commit, entries), nil
 }
 
 // Reviews reads the reviews of a pull request with one request. A read in pages

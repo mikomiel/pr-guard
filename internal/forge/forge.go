@@ -172,6 +172,9 @@ type Status struct {
 	Unknown bool
 	// Running: a result of this name still runs, and Conclusion is a worse one.
 	Running bool
+	// Unread is why the driver could not read whether this result must be left
+	// out. It counts, but the next read can change it.
+	Unread error
 }
 
 // JobReader is a Reader that can say which job wrote an entry and read its log.

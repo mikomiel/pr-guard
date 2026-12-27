@@ -32,6 +32,7 @@ type waitForge struct {
 	head, state string
 	// required is the state of the check test of head.
 	required string
+	reviews  []map[string]any
 	// code is the answer to a read whose path ends with the key.
 	code map[string]int
 	// entries are the results that Forgejo Actions wrote for each commit, and
@@ -85,7 +86,7 @@ func (f *waitForge) serve(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"number": 7, "state": f.state, "merged": false, "draft": false,
 			"mergeable": true, "head": map[string]any{"sha": f.head}, "base": map[string]any{"ref": "main"}})
 	case "pulls/7/reviews":
-		list()
+		list(f.reviews...)
 	case "statuses/" + f.head:
 		if entries, found := f.entries[f.head]; found {
 			list(f.rows(entries)...)

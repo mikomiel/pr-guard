@@ -82,41 +82,55 @@ func (c *Client) Jobs(ctx context.Context, repo string, number int64, commit str
 	}
 }
 
+type runRow struct {
+	ID       int64  `json:"id"`
+	Index    int64  `json:"index_in_repo"`
+	Workflow string `json:"workflow_id"` // the file name
+	Commit   string `json:"commit_sha"`
+	Ref      string `json:"prettyref"`
+	Trigger  string `json:"trigger_event"`
+	Payload  string `json:"event_payload"` // JSON with the action
+}
+
+// runByNumber returns the run with that number, or the zero value without an
+// error if the forge lists none.
+func (c *Client) runByNumber(ctx context.Context, repo []string, index int64) (runRow, error) {
+	const what = "run"
+	path := c.base.JoinPath("api/v1/repos", repo[0], repo[1], "actions/runs")
+	path.RawQuery = fmt.Sprintf("run_number=%d&page=1&limit=2", index)
+	var list struct {
+		Runs []runRow `json:"workflow_runs"`
+	}
+	if _, err := c.get(ctx, what, path, &list); err != nil {
+		return runRow{}, err
+	}
+	// The filter is not enough: a server can ignore it.
+	switch {
+	case len(list.Runs) == 0:
+		return runRow{}, nil
+	case len(list.Runs) != 1 || list.Runs[0].ID <= 0 || list.Runs[0].Index != index:
+		return runRow{}, fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
+	}
+	return list.Runs[0], nil
+}
+
 // run returns a run only if it is of this pull request and commit, and the zero
 // value without an error if it is not.
 func (c *Client) run(ctx context.Context, repo []string, index, number int64, commit string) (run, error) {
 	const what = "run"
 	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
-	path := c.base.JoinPath("api/v1/repos", repo[0], repo[1], "actions/runs")
-	path.RawQuery = fmt.Sprintf("run_number=%d&page=1&limit=2", index)
-	var list struct {
-		Runs []struct {
-			ID      int64  `json:"id"`
-			Index   int64  `json:"index_in_repo"`
-			Commit  string `json:"commit_sha"`
-			Ref     string `json:"prettyref"`
-			Trigger string `json:"trigger_event"`
-		} `json:"workflow_runs"`
-	}
-	if _, err := c.get(ctx, what, path, &list); err != nil {
+	row, err := c.runByNumber(ctx, repo, index)
+	if err != nil {
 		return run{}, err
 	}
-	// The filter is not enough: a server can ignore it.
-	switch {
-	case len(list.Runs) == 0:
-		return run{}, nil
-	case len(list.Runs) != 1 || list.Runs[0].ID <= 0 || list.Runs[0].Index != index:
-		return run{}, invalid
-	}
-	row := list.Runs[0]
-	if row.Commit != commit || row.Ref != "#"+strconv.FormatInt(number, 10) {
+	if row.ID == 0 || row.Commit != commit || row.Ref != "#"+strconv.FormatInt(number, 10) {
 		return run{}, nil
 	}
 	r := run{id: row.ID, event: "pull_request"}
 	if row.Trigger == "pull_request_target" {
 		r.event = row.Trigger
 	}
-	path = c.base.JoinPath("api/v1/repos", repo[0], repo[1], "actions/runs", strconv.FormatInt(row.ID, 10), "jobs")
+	path := c.base.JoinPath("api/v1/repos", repo[0], repo[1], "actions/runs", strconv.FormatInt(row.ID, 10), "jobs")
 	if _, err := c.get(ctx, what, path, &r.jobs); err != nil {
 		// The forge just listed the run, so a 404 does not say that it has no job.
 		if errors.Is(err, forge.ErrNotFound) {

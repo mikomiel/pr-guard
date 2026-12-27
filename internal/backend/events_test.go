@@ -5,9 +5,14 @@ package backend
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,7 +25,9 @@ import (
 // fakeRun is a run of one commit. Its jobs have one letter as their name.
 type fakeRun struct {
 	commit, ref string
-	jobs        []*fakeAttempt
+	// action is that of the event of the run.
+	action string
+	jobs   []*fakeAttempt
 }
 
 type fakeAttempt struct {
@@ -70,13 +77,31 @@ func (f *waitForge) rows(entries []fakeEntry) []map[string]any {
 	return rows
 }
 
-// serveRuns answers the list of one run and its jobs. The ID of a run is its
+// listRuns answers the runs that match every filter, the newest first.
+func (f *waitForge) listRuns(w http.ResponseWriter, query url.Values) {
+	rows := []map[string]any{}
+	for _, number := range slices.Backward(slices.Sorted(maps.Keys(f.runs))) {
+		run := f.runs[number]
+		row := map[string]any{"id": 40 + number, "index_in_repo": number, "workflow_id": "ci.yml", "commit_sha": run.commit,
+			"prettyref": run.ref, "trigger_event": "pull_request",
+			"event_payload": fmt.Sprintf(`{"action":%q,"pull_request":{"head":{"sha":%q}}}`, run.action, run.commit)}
+		matches := true
+		for filter, value := range map[string]string{"run_number": strconv.Itoa(number), "workflow_id": "ci.yml",
+			"head_sha": run.commit, "ref": "refs/pull/" + strings.TrimPrefix(run.ref, "#") + "/head"} {
+			matches = matches && (!query.Has(filter) || query.Get(filter) == value)
+		}
+		if matches {
+			rows = append(rows, row)
+		}
+	}
+	json.NewEncoder(w).Encode(map[string]any{"total_count": len(rows), "workflow_runs": rows})
+}
+
+// serveRuns answers the lists of runs and the jobs of one. The ID of a run is its
 // number and 40.
 func (f *waitForge) serveRuns(w http.ResponseWriter, r *http.Request, path string) {
-	number, _ := strconv.Atoi(r.URL.Query().Get("run_number"))
-	if run := f.runs[number]; path == "actions/runs" && run != nil {
-		fmt.Fprintf(w, `{"workflow_runs":[{"id":%d,"index_in_repo":%d,"commit_sha":%q,"prettyref":%q}]}`,
-			40+number, number, run.commit, run.ref)
+	if path == "actions/runs" {
+		f.listRuns(w, r.URL.Query())
 		return
 	}
 	var id int
@@ -184,6 +209,85 @@ func TestWaitForCompletions(t *testing.T) {
 	}
 	if cursorMark("Owner/Name", 7, nextHead) != cursorMark("owner/name", 7, nextHead) {
 		t.Error("the case of a repository name changes the cursor")
+	}
+}
+
+// Until the closing run is read, its skipped result is no event and does not
+// end a wait until settled: the result below can take its place.
+func TestWaitClosingNotRead(t *testing.T) {
+	shortPolls(t, time.Millisecond)
+	const name = "CI / a (pull_request)"
+	closed := func(t *testing.T, code int) (*waitForge, *config.Config) {
+		f, _ := newWaitForge(t, nil)
+		f.addRun(1, "a")
+		f.start(1, 0)
+		f.end(1, 0, "success")
+		f.addRun(2, "a")
+		f.runs[2].action = "closed"
+		f.end(2, 0, "skipped")
+		var failed atomic.Bool // Only the first read of a run fails.
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Has("run_number") && !failed.Swap(true) {
+				w.WriteHeader(code)
+				return
+			}
+			f.serve(w, r)
+		}))
+		t.Cleanup(server.Close)
+		cfg, _ := load(t, strings.Replace(forgeFile(server.URL, "%TOKEN%"), `"test", "build"`, `"`+name+`"`, 1))
+		return f, cfg
+	}
+	f, cfg := closed(t, http.StatusBadGateway)
+	wantEvent(t, cfg, 0, 41, 1)
+	if f.n != 2 {
+		t.Errorf("%d reads of the pull request", f.n)
+	}
+	f, cfg = closed(t, http.StatusBadGateway)
+	if got := waited(t, cfg, settle); got != eventReply(head, "settled", 0) || f.n != 2 {
+		t.Errorf("%s after %d reads", got, f.n)
+	}
+	_, cfg = closed(t, http.StatusTooManyRequests)
+	if got := waited(t, cfg, settle); got != refused {
+		t.Error(got)
+	}
+	// The step of a single read still counts the skipped result.
+	_, cfg = closed(t, http.StatusBadGateway)
+	if got := ask(t, cfg, "workflow_status", `{"pull_request":7}`); !strings.Contains(got, `"next_step":"ask_maintainer"`) {
+		t.Error(got)
+	}
+}
+
+// No step ends a wait while the closing run of a required check is not read, also
+// a step that another fact already decides. Forgejo never gives the step refresh.
+func TestWaitClosingNotReadSteps(t *testing.T) {
+	shortPolls(t, time.Millisecond)
+	for step, change := range map[string]func(*waitForge){
+		contract.NextFixChecks: func(f *waitForge) { f.end(1, 1, "failure") },
+		contract.NextAddressReview: func(f *waitForge) {
+			f.reviews = []map[string]any{{"id": 1, "state": "REQUEST_CHANGES", "commit_id": head, "dismissed": false,
+				"body": "", "comments_count": 0, "user": map[string]any{"id": 3}}}
+		},
+	} {
+		f, cfg := newWaitForge(t, nil)
+		cfg.Repositories[0].RequiredChecks = []string{"CI / a (pull_request)", "CI / b (pull_request)"}
+		f.addRun(1, "a", "b")
+		f.end(1, 0, "success")
+		f.end(1, 1, "success")
+		f.addRun(2, "a")
+		f.runs[2].action = "closed"
+		f.end(2, 0, "skipped")
+		change(f)
+		f.code["actions/runs"] = http.StatusBadGateway
+		if got := ask(t, cfg, "workflow_status", `{"pull_request":7}`); !strings.Contains(got, `"next_step":"`+step+`"`) {
+			t.Errorf("%s: %s", step, got)
+		}
+		if got := waited(t, cfg, shortly); got != eventReply(head, "timeout", 0) {
+			t.Errorf("%s, not read: %s", step, got)
+		}
+		f.code = nil
+		if got := waited(t, cfg, settle); got != eventReply(head, "settled", 0) {
+			t.Errorf("%s, read: %s", step, got)
+		}
 	}
 }
 
