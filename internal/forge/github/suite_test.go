@@ -18,7 +18,7 @@ import (
 	"github.com/mikomiel/pr-guard/internal/forge/forgetest"
 )
 
-func TestSuite(t *testing.T) { forgetest.TestReader(t, suiteReader) }
+func TestSuite(t *testing.T) { forgetest.TestReader(t, suiteReader, forgetest.Pulls) }
 
 // checkWords is how GitHub says each conclusion: status and conclusion.
 var checkWords = map[string][2]string{
@@ -58,6 +58,9 @@ func checkRows(entries []forge.Status) (checkRuns, workflows []string) {
 func reviewRows(reviews []forge.Review) (rows, lines []string) {
 	lines = []string{`{"id":1,"pull_request_review_id":null}`}
 	for i, review := range reviews {
+		if review.State == forge.ReviewRequested {
+			continue
+		}
 		state, commit := reviewWords[review.State], "null"
 		if review.Dismissed {
 			state = "DISMISSED"
@@ -72,6 +75,22 @@ func reviewRows(reviews []forge.Review) (rows, lines []string) {
 		}
 	}
 	return rows, lines
+}
+
+// requestRows is the answer with the review requests. One without an author is
+// of a team.
+func requestRows(reviews []forge.Review) string {
+	var users, teams []string
+	for _, review := range reviews {
+		switch {
+		case review.State != forge.ReviewRequested:
+		case review.Author == 0:
+			teams = append(teams, `{"id":1}`)
+		default:
+			users = append(users, fmt.Sprintf(`{"id":%d}`, review.Author))
+		}
+	}
+	return fmt.Sprintf(`{"users":[%s],"teams":[%s]}`, strings.Join(users, ","), strings.Join(teams, ","))
 }
 
 func suiteReader(t *testing.T, c forgetest.Case) (forge.Reader, forgetest.Server) {
@@ -134,7 +153,7 @@ func suiteReader(t *testing.T, c forgetest.Case) (forge.Reader, forgetest.Server
 		case r.URL.Path == path+"/pulls/7/comments":
 			linked(comments)
 		case r.URL.Path == path+"/pulls/7/requested_reviewers":
-			io.WriteString(w, noRequests)
+			io.WriteString(w, requestRows(c.Reviews))
 		case r.URL.Path == path+"/commits/"+forgetest.Commit+"/check-suites":
 			fmt.Fprintf(w, `{"total_count":%d}`, len(checkRuns))
 		case r.URL.Path == path+"/commits/"+forgetest.Commit+"/check-runs":

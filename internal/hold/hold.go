@@ -54,8 +54,8 @@ type Holds struct {
 	Reader   forge.HistoryReader
 	Writer   forge.Writer // Not for Held.
 	StateDir string
-	// Repository is owner/name. Do not change it while holds exist: their records
-	// are then not found, and the label stays on.
+	// Repository is the name on the forge. Do not change it while holds exist:
+	// their records are then not found, and the label stays on.
 	Repository string
 	// Label is not empty for Place and Release. Do not change it while holds
 	// exist: their records name events of the old label, so every call for such a

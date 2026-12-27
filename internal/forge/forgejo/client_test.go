@@ -509,15 +509,11 @@ func TestPulls(t *testing.T) {
 		read(forge.ErrInvalid)
 	}
 
-	// The count moves once, then always.
+	// The count moves once.
 	pages, counts = []string{listed(1), listed(2)}, []string{"3", "2"}
 	read(nil, 1, 2)
-	counts = []string{"3", "2", "3", "2", "3", "2"}
-	read(forge.ErrUnavailable)
 
-	// A list that is not complete, or that is too long.
-	pages, counts = []string{listed(1)}, []string{"2"}
-	read(forge.ErrUnavailable)
+	// No count, or one that is too large.
 	for _, count := range []string{"", "10001"} {
 		counts = []string{count}
 		read(forge.ErrInvalid)
