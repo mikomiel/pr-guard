@@ -97,7 +97,7 @@ func (p *Publication) blocked(ctx context.Context, git *gitcmd.Runner, m Merging
 	}
 	blocked := &InTheWayError{}
 	for _, name := range f.paths {
-		same, err := f.same(name, f.head)
+		same, err := f.same(name, f.head[name])
 		if err != nil {
 			return err
 		}
@@ -126,12 +126,16 @@ func mergeTree(ctx context.Context, git *gitcmd.Runner, bare gitcmd.Repo, ours, 
 	// record and the messages.
 	records := strings.Split(out, "\x00")
 	var conflicts []string
-	add := func(name string) error {
-		// A file with a directory in its place gets the name "path~commit".
+	// A file with a directory in its place gets the name "path~commit".
+	plain := func(name string) string {
 		if at := strings.LastIndexByte(name, '~'); at > 0 &&
 			(strings.HasPrefix(name[at+1:], ours) || strings.HasPrefix(name[at+1:], theirs)) {
-			name = name[:at]
+			return name[:at]
 		}
+		return name
+	}
+	add := func(name string) error {
+		name = plain(name)
 		if !fs.ValidPath(name) {
 			return errMergePath
 		}
@@ -151,18 +155,22 @@ func mergeTree(ctx context.Context, git *gitcmd.Runner, bare gitcmd.Repo, ours, 
 	if !contract.IsCommit(records[0]) || err == nil && len(conflicts) > 0 {
 		return "", nil, errMerge
 	}
-	if err == nil || len(conflicts) > 0 {
-		return records[0], conflicts, nil
+	if err == nil {
+		return records[0], nil, nil
 	}
 	// Some conflicts have no stage. Each message is the number of its paths, the
-	// paths, the type and a text.
+	// paths, the type and a text. A message with a path that has a stage can also
+	// name an old path, which needs no person.
+	staged := slices.Clone(conflicts)
 	for i++; i < len(records); {
 		n, failed := strconv.Atoi(records[i])
 		if failed != nil || n < 0 || n > len(records)-i-3 {
 			break
 		}
-		if strings.HasPrefix(records[i+1+n], "CONFLICT") {
-			for _, name := range records[i+1 : i+1+n] {
+		names := records[i+1 : i+1+n]
+		known := slices.ContainsFunc(names, func(name string) bool { return slices.Contains(staged, plain(name)) })
+		if strings.HasPrefix(records[i+1+n], "CONFLICT") && !known {
+			for _, name := range names {
 				if err := add(name); err != nil {
 					return "", nil, err
 				}
@@ -181,13 +189,8 @@ func (p *Publication) Merging() *Merging { return p.turn.entry.Merge }
 
 // Merge moves the workspace as planned: the files and the index, then HEAD, and
 // Base becomes the base of the workspace. It pushes nothing. After an
-// *InTheWayError, errHeadMoved or gitcmd.ErrIndexLocked before Git wrote,
-// nothing has changed.
+// *InTheWayError, errHeadMoved or gitcmd.ErrIndexLocked nothing has changed.
 func (p *Publication) Merge(ctx context.Context, git *gitcmd.Runner, m Merging) error {
-	if m.Commit == m.Head {
-		p.rebase(m)
-		return p.turn.accept()
-	}
 	p.turn.entry.Merge = &m
 	if err := p.turn.accept(); err != nil {
 		return err
@@ -207,6 +210,9 @@ func (p *Publication) move(ctx context.Context, git *gitcmd.Runner, first bool) 
 	m := *p.turn.entry.Merge
 	repo, err := p.View.Worktree()
 	if err != nil {
+		if first {
+			err = p.drop(err)
+		}
 		return err
 	}
 	out, err := listingRun(ctx, git, repo)("rev-parse", "--verify", "HEAD^{commit}")
@@ -245,7 +251,7 @@ func (p *Publication) advance(ctx context.Context, git *gitcmd.Runner, repo gitc
 	if err != nil {
 		return err
 	}
-	applied, err := f.at(f.tree)
+	applied, err := f.all(f.tree, f.same)
 	if err != nil {
 		return err
 	}
@@ -255,16 +261,23 @@ func (p *Publication) advance(ctx context.Context, git *gitcmd.Runner, repo gitc
 			if err := p.blocked(ctx, git, m); err != nil {
 				return p.drop(err)
 			}
-		} else if before, err := f.at(f.head); err != nil || !before {
+		} else if before, err := f.all(f.head, f.same); err != nil || !before {
 			// Only this proves that Git wrote nothing. A file that it removed or
 			// wrote in part looks like an edit.
 			return errors.Join(ErrMergeUnresolved, err)
 		}
 		err := Apply(ctx, git, Move{Repo: repo, From: m.Head, To: m.Commit, Keep: p.Lock()})
 		var blocked *InTheWayError
-		// Both say that Git wrote nothing.
-		if errors.As(err, &blocked) || errors.Is(err, gitcmd.ErrIndexLocked) {
+		if errors.As(err, &blocked) {
 			return p.drop(err)
+		}
+		// Another program has the lock, or Git was stopped and left it. Git writes
+		// the files before the index, so the files show whether it wrote something.
+		if errors.Is(err, gitcmd.ErrIndexLocked) {
+			if before, failed := f.all(f.head, f.disk); failed == nil && before {
+				return p.drop(err)
+			}
+			return errMerge
 		}
 		if err != nil {
 			return err
@@ -404,18 +417,18 @@ func (f *moveFiles) disk(name string, want entry) (bool, error) {
 	return same, nil
 }
 
-// same says whether index and disk are as in the tree at a path.
-func (f *moveFiles) same(name string, tree map[string]entry) (bool, error) {
-	if f.index[name] != tree[name] {
+// same says whether index and disk are as in want at a path.
+func (f *moveFiles) same(name string, want entry) (bool, error) {
+	if f.index[name] != want {
 		return false, nil
 	}
-	return f.disk(name, tree[name])
+	return f.disk(name, want)
 }
 
-// at says whether the workspace has the tree at all paths of the move.
-func (f *moveFiles) at(tree map[string]entry) (bool, error) {
+// all says whether is, which is same or disk, holds at all paths of the move.
+func (f *moveFiles) all(tree map[string]entry, is func(string, entry) (bool, error)) (bool, error) {
 	for _, name := range f.paths {
-		if ok, err := f.same(name, tree); err != nil || !ok {
+		if ok, err := is(name, tree[name]); err != nil || !ok {
 			return false, err
 		}
 	}

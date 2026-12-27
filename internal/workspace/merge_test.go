@@ -183,15 +183,23 @@ func TestMergeConflictPaths(t *testing.T) {
 		base, ours, theirs layout
 		want               string
 	}{
-		"our file":        {mergeBase, file, dir, "a.txt"},
-		"their file":      {mergeBase, dir, file, "a.txt"},
+		"our file":   {mergeBase, file, dir, "a.txt"},
+		"their file": {mergeBase, dir, file, "a.txt"},
+		// The split has no stage, and the file has one.
+		"split and file": {layout{"c": "base\n", "d/1": "content of 1\n", "d/2": "content of 2\n", "d/3": "content of 3\n", "d/4": "content of 4\n"},
+			layout{"c": "ours\n", "d/b": "", "d/1": "", "d/2": "", "d/3": "", "d/4": "",
+				"e/1": "content of 1\n", "e/2": "content of 2\n", "g/3": "content of 3\n", "g/4": "content of 4\n"},
+			layout{"c": "theirs\n", "d/new": "new\n"}, "c d"},
+		// Git names the old path too, but only the new one needs a person.
+		"renamed and removed": {layout{"old": "some content\nof a file\n"}, layout{"old": "", "new": "some content\nof a file\n"},
+			layout{"old": ""}, "new"},
 		"directory split": {layout{"d/1": "content of 1\n", "d/2": "content of 2\n", "d/3": "content of 3\n", "d/4": "content of 4\n"}, split, layout{"d/new": "new\n"}, "d"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newMerge(t, test.base, test.ours, test.theirs)
 			before := f.all()
 			_, conflicts, err := f.merge(t.Context())
-			if err != nil || !slices.Equal(conflicts, []string{test.want}) || f.all() != before {
+			if err != nil || strings.Join(conflicts, " ") != test.want || f.all() != before {
 				t.Errorf("conflicts %q, %v", conflicts, err)
 			}
 			f.open(false)
@@ -270,6 +278,42 @@ func TestMergeIndexLockedByGit(t *testing.T) {
 	if f.all() != before {
 		t.Error("the workspace changed")
 	}
+	f.open(false)
+}
+
+// A stopped Git can leave the lock after it wrote a part of the files.
+func TestMergeStoppedGit(t *testing.T) {
+	f := newMerge(t, mergeBase, ourSide, layout{"b": "new\n", "c": "added\n"})
+	lock := filepath.Join(f.output(f.dir, "rev-parse", "--absolute-git-dir"), "index.lock")
+	f.shim("read-tree", "printf 'new\\n' >'"+filepath.Join(f.dir, "b")+"'; : >'"+lock+"'; kill -9 $$")
+	if _, _, err := f.merge(t.Context()); err == nil || errors.Is(err, gitcmd.ErrIndexLocked) {
+		t.Errorf("error %v", err)
+	}
+	f.open(true)
+	f.do(os.Remove(lock))
+	if err := f.resume(); !errors.Is(err, ErrMergeUnresolved) {
+		t.Errorf("error %v", err)
+	}
+	f.open(true)
+}
+
+// Also a plan that changes nothing is refused if HEAD has moved.
+func TestMergeNothingHeadMoved(t *testing.T) {
+	f := newMerge(t, mergeBase, ourSide, theirSide)
+	m, _, err := f.merge(t.Context())
+	f.do(err)
+	p := f.begin()
+	defer p.Close()
+	again, _, err := p.PlanMerge(t.Context(), f.git, m.Commit, m.Commit, f.target, mergeEnv)
+	if err != nil || again.Commit != m.Commit {
+		t.Fatalf("plan %+v, %v", again, err)
+	}
+	f.do(p.Merge(t.Context(), f.git, again))
+	f.commitIn(f.dir, layout{"mine": "x\n"})
+	if err := p.Merge(t.Context(), f.git, again); !errors.Is(err, errHeadMoved) {
+		t.Errorf("error %v", err)
+	}
+	p.Close()
 	f.open(false)
 }
 

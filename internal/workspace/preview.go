@@ -124,9 +124,10 @@ func (v *View) Report(ctx context.Context, git *gitcmd.Runner, tip string, check
 }
 
 // Own reports whether pr-guard made head the commit of the workspace: the base,
-// the result of the last refresh, or a commit of the publication last.
+// the result of the last refresh, also of an interrupted one, or a commit of the
+// publication last.
 func (v *View) Own(head string, last *Pending) bool {
-	own := head == v.Base || head == v.entry.Refreshed
+	own := head == v.Base || head == v.entry.Refreshed || v.entry.Merge != nil && head == v.entry.Merge.Commit
 	for p := last; p != nil; p = p.Previous {
 		own = own || head == p.Commit
 	}
