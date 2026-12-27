@@ -358,28 +358,30 @@ Not yet:
 [`retire`](contract.md#retire) removes a workspace: its directory, its entry in the
 private clone and its record. It needs `[forge]` with the read token, `state_dir`,
 `workspace_dir` and `principal`, no write token, and Git to be done with the workspace.
-`discard` is not supported yet: no snapshot is accepted. No remote branch is deleted.
+No remote branch is deleted.
 
 It removes nothing, and says why, while:
 
 - a pull request from the branch of the workspace is open, into any branch, or the pull
   requests cannot be read;
-- there are uncommitted changes, also ones that `git status` hides, or a merge, rebase
-  or pick is not finished;
-- a commit exists only in this workspace: it has not landed in the target branch, and
-  neither the remote branch of the workspace nor a ref of the private clone has it. This
-  includes commits that only a reflog of the workspace, its `ORIG_HEAD`, its
-  `BISECT_HEAD` or its record names. What only `FETCH_HEAD` names does not count;
-- there is an ignored file. No setting marks files that can be created again, so move
-  or delete each one, build output too;
+- a merge, rebase or pick is not finished;
+- there are uncommitted changes, also ones that `git status` hides, unless you
+  [discard](#discard-the-work) them;
+- without `discard`, a commit exists only in this workspace: it has not landed in the
+  target branch, and neither the remote branch of the workspace nor a ref of the private
+  clone has it. This includes commits that only a reflog of the workspace, its
+  `ORIG_HEAD`, its `BISECT_HEAD` or its record names. What only `FETCH_HEAD` names does
+  not count;
+- there is an ignored file, also with `discard`. No setting marks files that can be
+  created again, so move or delete each one, build output too;
 - there is a submodule repository;
 - a program has its working directory or an open file in the workspace, or pr-guard
   cannot tell: `busy`, see [the limits of this check](../SECURITY.md).
 
-`kept` names the remote branch and the refs of the private clone that have commits which
-are not in the target branch. All workspaces of a repository share one stash, so `kept`
-names `refs/stash` as long as it exists, also if the work there is from another
-workspace. Before it removes anything, pr-guard also writes this list, also an empty one,
+`kept` names the archive of `discard`, the remote branch and the refs of the private
+clone that have commits which are not in the target branch. All workspaces of a
+repository share one stash, so `kept` names `refs/stash` as long as it exists, also if
+the work there is from another workspace. Before it removes anything, pr-guard also writes this list, also an empty one,
 to `retired/<handle>.json` below `state_dir`, where it stays.
 
 A commit that is made while `retire` runs stops it, or stays reachable. If `retire` is
@@ -388,15 +390,86 @@ it or, before the last check, decides again and can leave the workspace whole. U
 keep `workspace_dir` as it was: with another directory, the answer is `uncertain`.
 
 A `refresh` that was interrupted during its merge gives `unresolved`. Only `refresh` ends
-it.
+it, `discard` does not.
 
-An unfinished publication gives `unresolved`, unless its commit is on the remote branch
-or has landed in the target branch. Finish it with `publish` first. That holds also if you
-have moved `HEAD` away from the commit: `publish` with empty `paths` then closes the
-publication without it. If Git no longer
-has the recorded commit, and neither branch brings it back, `publish` and `retire`
-answer `unresolved`, `claim` and `preview` still work, and the way out is to
-[remove the workspace by hand](#remove-a-workspace-by-hand).
+Without `discard`, an unfinished publication gives `unresolved`, unless its commit is on
+the remote branch or has landed in the target branch. Finish it with `publish` first. That
+holds also if you have moved `HEAD` away from the commit: `publish` with empty `paths` then
+closes the publication without it. If Git no longer has the recorded commit, and neither
+branch brings it back, `publish` answers `unresolved`, `claim` and `preview` still work,
+and `retire` removes the workspace only with `discard`.
+
+##### Discard the work
+
+`discard` is the `snapshot` of a [`preview`](#preview-the-changes). If the workspace or
+the remote branch changed since, the answer is `stale_revision`. `preview` gives no
+snapshot while `HEAD` has a commit that was [made by hand](#preview-the-changes). Ask the
+operator. `git reset --soft` to the `base` keeps the files, and the archive still gets the
+commit, which the reflog names.
+
+Before it removes the workspace, pr-guard writes an archive to
+`archives/<name>.tar` below `state_dir`, readable only by its account. `kept` names it
+with the kind `archive`. It has:
+
+- the changed and untracked files with their modes and links, also all files of nested
+  repositories and their `.git` directories;
+- the index, and the deleted files;
+- the commits that exist only in the workspace, also those of an unfinished publication
+  and of the last `refresh`. `kept` also names a recorded commit of these, if it is not
+  `HEAD`.
+  `refs/stash` is shared by all workspaces, so it stays in the clone and is not archived.
+
+Nothing is removed if:
+
+- a file has the name of a credential file, such as `.env`, `id_rsa` or `*.pem`; the
+  templates `.env.example`, `.env.sample` and `.env.template` do not count. The problem
+  names the file and says where it is: a changed or untracked file, to move or delete; a
+  version in the index, to take out with `git restore --staged`; or a commit that only
+  the workspace has, also in its reflog, for which you
+  [remove the workspace by hand](#remove-a-workspace-by-hand). A version that the target
+  branch or the remote branch has at the same path does not count in the index, and
+  commits of the remote branch do not count;
+- a nested repository keeps a part of itself elsewhere: its `.git` is a file or a link,
+  as a linked worktree has it, or has a link, `commondir` or `objects/info/alternates`
+  inside. Move or remove it;
+- the [`secret_scan`](#checks) refuses a file or a commit: `requirements_not_met`, and
+  the problem names one of them. Without a choice about the scan, `discard` gives
+  `backend_unavailable`. The scan sees a compressed file as it is, for example the Git
+  objects of a nested repository, so it finds nothing inside. It takes at most 10000
+  files and 64 MiB: with the scan on, you cannot discard more than that;
+- the archive would be larger than `archive_limit_mb`, or cannot be written completely.
+
+An archive is removed after `archive_days`: the next `retire`, of any workspace, does
+it. The archive of an interrupted `retire` stays until a repeat finishes that request,
+and its days start again then. While a record cannot be read, no archive is removed.
+
+##### Read an archive
+
+No command of pr-guard restores an archive. Copy the file to a place of your own, and
+treat its content as you treat the agent that made it: do not run Git or anything else
+inside a restored nested repository before you have read its `.git/config` and hooks.
+`tar -xOf "$ARCHIVE" manifest.json` shows the workspace, the base commit and the
+`commits`, which you can read with `git log` after these commands. Run them in an empty
+directory. `REMOTE` is a clone URL or path of the repository and `ARCHIVE` the absolute
+path of the file:
+
+```sh
+set -e
+git clone --quiet --no-checkout "$REMOTE" restored
+cd restored
+tar -xf "$ARCHIVE" -C .git objects
+# The empty tree as the source of attributes: files come back byte for byte.
+git --attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904 -c core.autocrlf=false \
+	checkout --quiet --detach "$(tar -xOf "$ARCHIVE" head)"
+tar -xOf "$ARCHIVE" index | git update-index -z --index-info
+tar -xOf "$ARCHIVE" deleted | xargs -0 rm -f --
+find . -mindepth 1 ! -path './.git' ! -path './.git/*' -type d -empty -delete
+tar -xf "$ARCHIVE" --strip-components=1 files
+git fsck --no-dangling >/dev/null
+```
+
+The commands need `tar`, `xargs` and Git 2.41 or later. Empty directories are not
+saved: if Git does not accept a restored nested repository, run `git init` in it.
 
 #### Run a program in a workspace
 
@@ -709,6 +782,8 @@ alias = "sample"
 | `state_dir` | The [state directory](#state-directory), as an absolute path without `.` or `..` parts and without a trailing `/`. It can be absent. With it, `lanes`, `claim` and `doctor` need `principal`. |
 | `forge` | The table [`[forge]`](#forge). It can be absent. |
 | `workspace_dir` | Where the [workspaces](#workspaces) are, in the form of `state_dir` and not equal to, inside or around it. pr-guard compares the text of the two paths and does not follow links. Its parent directory must exist. If it exists itself, the rules of the [state directory](#state-directory) hold: no link, and only your account or root may write it. It can be absent. |
+| `archive_limit_mb` | The largest size of one [archive](#discard-the-work), from 1 to 1024 MiB. The default is 64. |
+| `archive_days` | How long an archive stays, from 1 to 3650 days. The default is 30. |
 | `principal` | Who owns the workspaces, in the form of an [alias](contract.md#repositories). See [Holder and lease](contract.md#holder-and-lease). It can be absent. |
 | `repositories` | A list of tables, one for each repository. It can be absent. |
 | `repositories.alias` | Required. An [alias](contract.md#repositories) that no other entry has. |
@@ -827,8 +902,8 @@ error for an empty list.
 ### Checks
 
 A check is your own command that judges new commits before they leave the machine.
-Only [`publish`](#publish) runs checks, and [`hold`](#holds) runs `secret_scan` on a
-reason. [`config check`](#check-the-file) reads these
+[`publish`](#publish) runs checks. [`hold`](#holds) runs `secret_scan` on a reason, and
+[`retire` with `discard`](#discard-the-work) on the work. [`config check`](#check-the-file) reads these
 keys and runs none, and [`preview`](#preview-the-changes) lists the names as `missing`.
 
 ```toml
@@ -897,6 +972,11 @@ more than the changes.
 `files/title` and `files/body`, `commits` is empty and `texts` lists them:
 `"texts":[{"field":"title","file":"files/title"}]`. The reason of a [hold](#holds) is
 `files/reason` in the same way.
+
+On `discard`, `secret_scan` also gets the files that are in no commit. They come as the
+changes of one entry in `commits` whose `id` is 40 zeros and whose commit file is
+empty. It gets the commits that are only local as usual. After a refusal it runs on
+parts of the list, to find one file or commit to name.
 
 The answer is one JSON object on stdout, with exit status 0:
 `{"version":1,"result":"passed"}` or `{"version":1,"result":"refused","text":"why"}`.

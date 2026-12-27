@@ -14,9 +14,11 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/gitcmd"
+	"github.com/mikomiel/pr-guard/internal/hook"
 	"github.com/mikomiel/pr-guard/internal/secret"
 	"github.com/mikomiel/pr-guard/internal/store"
 )
@@ -34,6 +36,7 @@ func newRetire(t *testing.T) *retireFixture {
 	f.do(os.Symlink(f.outside, filepath.Join(f.seed, "link")))
 	f.plain(f.seed, "add", ".gitignore", "link")
 	f.push()
+	f.setup.ArchiveLimit = 1 << 20
 	return f
 }
 
@@ -205,7 +208,8 @@ func TestRetireRefused(t *testing.T) {
 		// An unfinished preparation.
 		{change: func(r *record) { r.Unresolved = true }, discard: "x", pull: errPull, want: ErrPending},
 		{change: func(r *record) { r.Unresolved, r.Inode = true, 0 }, want: ErrPending},
-		{discard: strings.Repeat("0", 64), pull: errPull, want: ErrNoDiscard},
+		{discard: strings.Repeat("0", 64), pull: errPull, want: errPull},
+		{discard: strings.Repeat("0", 64), want: ErrNotConfirmed},
 		{pull: errPull, want: errPull},
 		{change: func(r *record) { r.Repository = "another" }, want: ErrUnavailable},
 	} {
@@ -462,7 +466,7 @@ func TestRetireKilled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setup := Setup{StateDir: state, WorkspaceDir: os.Getenv("RETIRE_TEST_DIR"), Principal: "agent", MaxWorkspaces: 20,
+	setup := Setup{ArchiveLimit: 1 << 20, StateDir: state, WorkspaceDir: os.Getenv("RETIRE_TEST_DIR"), Principal: "agent", MaxWorkspaces: 20,
 		Remote: Remote{Alias: "sample", URL: os.Getenv("RETIRE_TEST_URL"), Branch: "main", Token: token}}
 	step = func(now string) {
 		if now == when {
@@ -470,15 +474,15 @@ func TestRetireKilled(t *testing.T) {
 			select {}
 		}
 	}
-	_, err = Retire(t.Context(), git, setup, testLabel, os.Getenv("RETIRE_TEST_HANDLE"), "", pulls(nil))
+	_, err = Retire(t.Context(), git, setup, testLabel, os.Getenv("RETIRE_TEST_HANDLE"), os.Getenv("RETIRE_TEST_DISCARD"), pulls(nil))
 	t.Fatal("the process was not killed: ", err)
 }
 
-func (f *retireFixture) kill(at, handle string) {
+func (f *retireFixture) kill(at, handle string, discard ...string) {
 	f.t.Helper()
 	helper := exec.Command(os.Args[0], "-test.run=^TestRetireKilled$", "-test.v")
 	helper.Env = append(os.Environ(), retireKill+"="+at, "RETIRE_TEST_STATE="+f.state, "RETIRE_TEST_HANDLE="+handle,
-		"RETIRE_TEST_DIR="+f.setup.WorkspaceDir, "RETIRE_TEST_URL="+f.remote.URL)
+		"RETIRE_TEST_DISCARD="+strings.Join(discard, ""), "RETIRE_TEST_DIR="+f.setup.WorkspaceDir, "RETIRE_TEST_URL="+f.remote.URL)
 	out, err := helper.CombinedOutput()
 	if status, ok := helper.ProcessState.Sys().(syscall.WaitStatus); !ok || status.Signal() != syscall.SIGKILL {
 		f.t.Fatalf("not killed at %s: %v %s", at, err, out)
@@ -937,5 +941,266 @@ func TestRetireNote(t *testing.T) {
 	f.do(notes.Read(handle, recordVersion, &note))
 	if note.Repository != "sample" || len(note.Kept) != 0 {
 		t.Error(note)
+	}
+}
+
+// snapshot is what a preview reports for a workspace without a remote branch.
+func (f *retireFixture) snapshot(dir string) string {
+	f.t.Helper()
+	repo := gitcmd.Repo{Dir: filepath.Join(f.state, "clones", "sample.git"),
+		GitDir: f.output(dir, "rev-parse", "--absolute-git-dir"), WorkTree: dir}
+	state, err := Take(f.t.Context(), f.git, repo, contract.TipAbsent)
+	f.do(err)
+	return state.Snapshot
+}
+
+// dirty is a lane with work that is nowhere else.
+func (f *retireFixture) dirty() (handle, dir, snapshot string) {
+	f.t.Helper()
+	handle, dir = f.lane()
+	f.commit(dir, "only here")
+	f.do(os.WriteFile(filepath.Join(dir, "new"), []byte("x"), 0o600))
+	return handle, dir, f.snapshot(dir)
+}
+
+// discarded checks a removal with discard and returns the file of its archive.
+func (f *retireFixture) discarded(handle string, got contract.Retired, err error, more ...contract.Kept) string {
+	f.t.Helper()
+	if err != nil || len(got.Kept) != 1+len(more) || got.Kept[0].Kind != contract.KeptArchive || !slices.Equal(got.Kept[1:], more) {
+		f.t.Fatalf("got %+v, %v", got, err)
+	}
+	for _, name := range append(f.names(), f.hidden()...) {
+		if strings.Contains(name, handle) {
+			f.t.Error("left", name)
+		}
+	}
+	file := filepath.Join(f.state, "archives", got.Kept[0].Name+".tar")
+	if m := readManifest(f.t, file); m.Handle != handle {
+		f.t.Error("manifest", m)
+	}
+	return file
+}
+
+func TestRetireDiscard(t *testing.T) {
+	f := newRetire(t)
+	handle, dir, snapshot := f.dirty()
+	head := f.output(dir, "rev-parse", "HEAD")
+	got, err := Retire(t.Context(), f.git, f.setup, testLabel, handle, snapshot, pulls(nil))
+	file := f.discarded(handle, got, err)
+	if m := readManifest(t, file); !slices.Equal(m.Commits, []string{head}) || m.Snapshot != snapshot {
+		t.Error("manifest", m)
+	}
+
+	// A preview does not confirm what changed after it.
+	handle, dir, snapshot = f.dirty()
+	before := f.record(handle)
+	f.do(os.WriteFile(filepath.Join(dir, "new"), []byte("changed"), 0o600))
+	_, err = Retire(t.Context(), f.git, f.setup, testLabel, handle, snapshot, pulls(nil))
+	f.whole(handle, before, err, ErrNotConfirmed.Error())
+
+	// An ignored file is in no archive, so it stays in the workspace.
+	f.do(os.WriteFile(filepath.Join(dir, "a.log"), []byte("x"), 0o600))
+	_, err = Retire(t.Context(), f.git, f.setup, testLabel, handle, f.snapshot(dir), pulls(nil))
+	f.whole(handle, before, err, "ignored files")
+	f.do(os.Remove(filepath.Join(dir, "a.log")))
+
+	refused := errors.New("the scan refuses")
+	for want, change := range map[string]func(*Setup, *Guard){
+		"larger than an archive": func(s *Setup, _ *Guard) { s.ArchiveLimit = 100 },
+		refused.Error(): func(_ *Setup, g *Guard) {
+			g.Scan = func(clone string, lock *os.File) Scan {
+				if clone != filepath.Join(f.state, "clones", "sample.git") || lock == nil {
+					t.Error("scan of", clone)
+				}
+				return func(context.Context, []hook.File, []string) error { return refused }
+			}
+		},
+	} {
+		setup, guard := f.setup, pulls(nil)
+		change(&setup, &guard)
+		_, err = Retire(t.Context(), f.git, setup, testLabel, handle, f.snapshot(dir), guard)
+		f.whole(handle, before, err, want)
+	}
+	f.do(os.WriteFile(filepath.Join(dir, ".env"), []byte("x"), 0o600))
+	_, err = Retire(t.Context(), f.git, f.setup, testLabel, handle, f.snapshot(dir), pulls(nil))
+	f.whole(handle, before, err, "credential file")
+	f.do(os.Remove(filepath.Join(dir, ".env")))
+
+	// An archive that cannot be written.
+	archives := filepath.Join(f.state, "archives")
+	f.do(os.Rename(archives, archives+"-old"))
+	f.do(os.WriteFile(archives, nil, 0o600))
+	_, err = Retire(t.Context(), f.git, f.setup, testLabel, handle, f.snapshot(dir), pulls(nil))
+	f.whole(handle, before, err, errArchive.Error())
+	f.do(os.Remove(archives))
+
+	// What changes after the archive stops the removal.
+	defer func() { step = func(string) {} }()
+	for name, act := range map[string]func(){
+		"a file": func() {
+			f.do(os.WriteFile(filepath.Join(f.setup.WorkspaceDir, "."+handle+".removing", "new"), []byte("late"), 0o600))
+		},
+		"a commit": func() {
+			admin := filepath.Join(f.state, "clones", "sample.git", "worktrees", handle+".removing")
+			commit := f.output(f.seed, "--git-dir="+admin, "commit-tree", "-p", "HEAD", "-m", "late", "HEAD^{tree}")
+			f.plain(f.seed, "--git-dir="+admin, "update-ref", "refs/worktree/late", commit)
+		},
+	} {
+		want := ErrNotConfirmed.Error()
+		if name == "a commit" {
+			want = errChanged.Error()
+		}
+		step = func(now string) {
+			if now == "noted" {
+				act()
+			}
+		}
+		_, err = Retire(t.Context(), f.git, f.setup, testLabel, handle, f.snapshot(dir), pulls(nil))
+		step = func(string) {}
+		f.whole(handle, before, err, want)
+	}
+}
+
+// discard accepts a publication that stays unfinished, and names its commit if
+// the caller cannot see it at HEAD.
+func TestRetireDiscardUnfinished(t *testing.T) {
+	f := newRetire(t)
+	// Also a commit below a newer publication that has made none yet.
+	for _, below := range []bool{false, true} {
+		handle, dir := f.lane()
+		commit := f.commit(dir, "not pushed")
+		f.edit(handle, func(r *record) {
+			r.Unresolved, r.Publication = true, &Pending{Commit: commit, Parent: r.Base,
+				Request: contract.PublishRequest{Snapshot: "s", ExpectedTip: contract.TipAbsent}}
+			if below {
+				r.Publication = &Pending{Previous: r.Publication, Request: r.Publication.Request}
+			}
+		})
+		// Only the record names it now.
+		f.plain(dir, "reset", "--quiet", "--hard", "HEAD^")
+		f.plain(dir, "reflog", "expire", "--expire=now", "--all")
+		if !below {
+			if _, err := f.retire(handle, nil); err != ErrPending {
+				t.Fatal(err)
+			}
+		}
+		got, err := Retire(t.Context(), f.git, f.setup, testLabel, handle, f.snapshot(dir), pulls(nil))
+		file := f.discarded(handle, got, err, contract.Kept{Kind: contract.KeptCommit, Name: commit})
+		if m := readManifest(t, file); !slices.Equal(m.Commits, []string{commit}) {
+			t.Error("manifest", m)
+		}
+	}
+}
+
+// A commit that only a refresh recorded is archived and named once.
+func TestRetireDiscardRefreshed(t *testing.T) {
+	f := newRetire(t)
+	handle, dir := f.lane()
+	commit := f.commit(dir, "merged")
+	f.edit(handle, func(r *record) { r.Unpushed, r.Refreshed = commit, commit })
+	f.plain(dir, "reset", "--quiet", "--hard", "HEAD^")
+	f.plain(dir, "reflog", "expire", "--expire=now", "--all")
+	got, err := Retire(t.Context(), f.git, f.setup, testLabel, handle, f.snapshot(dir), pulls(nil))
+	file := f.discarded(handle, got, err, contract.Kept{Kind: contract.KeptCommit, Name: commit})
+	if m := readManifest(t, file); !slices.Equal(m.Commits, []string{commit}) {
+		t.Error("manifest", m)
+	}
+}
+
+// The age of an archive does not count while its removal is unfinished, and
+// starts again when a repeat finishes it.
+func TestRetireDiscardExpired(t *testing.T) {
+	f := newRetire(t)
+	age := 30 * 24 * time.Hour
+	past := time.Now().Add(-2 * age)
+	archives := func() []string {
+		files, err := filepath.Glob(filepath.Join(f.state, "archives", "*.tar"))
+		f.do(err)
+		return files
+	}
+	for _, at := range []string{"proven", "emptying"} {
+		handle, _, snapshot := f.dirty()
+		f.kill(at, handle, snapshot)
+		saved := archives()
+		f.do(os.Chtimes(saved[0], past, past))
+		f.do(Expire(f.state, age)) // As each retire does first.
+		got, err := f.retire(handle, nil)
+		if file := f.discarded(handle, got, err); !slices.Equal(saved, []string{file}) {
+			t.Fatal(at, saved, file)
+		}
+		f.do(Expire(f.state, age))
+		if len(archives()) != 1 {
+			t.Fatal(at, "expired after the repeat")
+		}
+		f.do(os.Remove(saved[0]))
+	}
+
+	// A record that cannot be read can name any archive.
+	handle, _, snapshot := f.dirty()
+	got, err := Retire(t.Context(), f.git, f.setup, testLabel, handle, snapshot, pulls(nil))
+	old := f.discarded(handle, got, err)
+	f.do(os.Chtimes(old, past, past))
+	damaged := filepath.Join(f.state, "workspaces", "damaged.json")
+	f.do(os.WriteFile(damaged, []byte("{"), 0o600))
+	if Expire(f.state, age) == nil || len(archives()) != 1 {
+		t.Error("expired beside a damaged record")
+	}
+	f.do(os.Remove(damaged))
+	f.do(os.Remove(old))
+
+	// An archive that cannot be checked is not one that is gone.
+	held, _, held2 := f.dirty()
+	f.kill("proven", held, held2)
+	store, aside := filepath.Join(f.state, "archives"), filepath.Join(f.state, "aside")
+	f.do(os.Rename(store, aside))
+	f.do(os.WriteFile(store, nil, 0o600))
+	before := f.record(held)
+	if _, err := f.retire(held, nil); !errors.Is(err, ErrUncertain) || !reflect.DeepEqual(f.record(held).Removal, before.Removal) {
+		t.Error(err, f.record(held).Removal)
+	}
+	f.do(os.Remove(store))
+	f.do(os.Rename(aside, store))
+	got, err = f.retire(held, nil)
+	f.do(os.Remove(f.discarded(held, got, err)))
+
+	// An archive that is gone is not named: the removal decides again.
+	handle, dir, snapshot := f.dirty()
+	f.kill("proven", handle, snapshot)
+	f.do(os.Remove(archives()[0]))
+	got, err = Retire(t.Context(), f.git, f.setup, testLabel, handle, snapshot, pulls(nil))
+	f.discarded(handle, got, err)
+	if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) || len(archives()) != 1 {
+		t.Error(err, archives())
+	}
+}
+
+// A kill at any step leaves the work in the workspace or in a complete archive,
+// and a repeat finishes.
+func TestRetireDiscardAfterKill(t *testing.T) {
+	f := newRetire(t)
+	for _, at := range []string{"recorded", "moved", "detached", "looked", "reading new", "written", "noted",
+		"proven", "emptying", "emptied", "removed", "pruned", "gone"} {
+		handle, dir, snapshot := f.dirty()
+		f.kill(at, handle, snapshot)
+		if at == "gone" {
+			if _, err := f.retire(handle, nil); err != ErrUnknown {
+				t.Error(at, err)
+			}
+		} else {
+			// The repeat of the same request, which takes over what is left.
+			got, err := Retire(t.Context(), f.git, f.setup, testLabel, handle, snapshot, pulls(nil))
+			f.discarded(handle, got, err)
+		}
+		found := 0
+		files, err := filepath.Glob(filepath.Join(f.state, "archives", "*.tar"))
+		f.do(err)
+		for _, file := range files {
+			if readManifest(t, file).Handle == handle {
+				found++
+			}
+		}
+		if _, err := os.Lstat(dir); found == 0 || !errors.Is(err, fs.ErrNotExist) {
+			t.Error(at, "archives:", found, err)
+		}
 	}
 }

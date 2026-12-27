@@ -20,7 +20,8 @@ import (
 
 // Why Retire refused, beside the errors of each request for a workspace.
 var (
-	ErrNoDiscard = errors.New("pr-guard cannot discard work yet")
+	// ErrNotConfirmed says that discard is not the snapshot of the workspace.
+	ErrNotConfirmed = errors.New("the workspace is not in the confirmed state")
 	// ErrInUse also stands for a check that could not tell.
 	ErrInUse = errors.New("a program uses the files of the workspace")
 
@@ -58,6 +59,10 @@ type Guard struct {
 	// Pulls returns an error unless all pull requests of the workspace were read
 	// and none is open.
 	Pulls func(ctx context.Context) error
+	// Scan returns the secret scan for what an archive of the private clone
+	// holds, or nil if the operator wants none. The programs that it starts hold
+	// lock open.
+	Scan func(clone string, lock *os.File) Scan
 }
 
 var step = func(string) {} // Tests act between two steps.
@@ -66,9 +71,10 @@ var step = func(string) {} // Tests act between two steps.
 // keep an entry whose directory is moved.
 const pruneLock = "pr-guard removes this workspace\n"
 
-// Retire removes a workspace that has no work of its own that is nowhere else,
-// and that no program uses. discard is refused. A repeat finishes a removal that
-// was interrupted.
+// Retire removes a workspace that no program uses. Without discard, it has no
+// work of its own that is nowhere else. discard is the snapshot of the work that
+// the caller gives up: Retire saves it in an archive first. A repeat finishes a
+// removal that was interrupted.
 //
 // With ErrUncertain, the workspace can be partly removed, and kept can be
 // incomplete.
@@ -94,8 +100,6 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 	// No request ends an unfinished preparation.
 	case t.entry.Unresolved && t.entry.Publication == nil && removing == nil:
 		return none, ErrPending
-	case discard != "":
-		return none, ErrNoDiscard
 	case t.entry.Repository != setup.Remote.Alias:
 		return none, ErrUnavailable
 	}
@@ -108,7 +112,7 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 	if err != nil {
 		return none, unavailable(errWorkspaceDir)
 	}
-	j := &retiring{turn: t, git: git, setup: setup, work: work, handle: handle,
+	j := &retiring{turn: t, git: git, setup: setup, work: work, handle: handle, discard: discard,
 		clone: filepath.Join(setup.StateDir, "clones", t.entry.Repository+".git")}
 
 	if removing != nil {
@@ -117,10 +121,16 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 		}
 		// A lost rename leaves the workspace at its path. Then decide again.
 		if removing.Delete && j.location(handle) == "" {
-			if err := j.free(ctx, j.away()); err != nil {
-				return none, err
+			switch err := j.renew(removing.Kept); {
+			case err == nil:
+				if err := j.free(ctx, j.away()); err != nil {
+					return none, err
+				}
+				return j.delete()
+			// The archive can still be there. The record must go on naming it.
+			case !errors.Is(err, fs.ErrNotExist):
+				return j.retired(), ErrUncertain
 			}
-			return j.delete()
 		}
 		// Make the workspace whole, then decide again.
 		if !j.restore() {
@@ -139,7 +149,9 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 	case err != nil:
 		return none, unavailable(err)
 	}
-	if t.entry.Unresolved {
+	// With discard, the record stays as it is: what Settle closes, no later
+	// request would know to keep.
+	if t.entry.Unresolved && discard == "" {
 		if err := j.publication(ctx, records, tip, guard); err != nil {
 			return none, err
 		}
@@ -147,7 +159,7 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 	if err := guard.Pulls(ctx); err != nil {
 		return none, err
 	}
-	kept, err := j.look(ctx, tip, handle, j.admin())
+	first, err := j.look(ctx, tip, handle, j.admin())
 	if err != nil {
 		return none, err
 	}
@@ -156,14 +168,29 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 	}
 
 	before := t.entry
-	t.entry.Unresolved, t.entry.Removal = true, &removal{Kept: kept, Root: inode(dir), Unfinished: before.Unresolved}
+	t.entry.Unresolved, t.entry.Removal = true, &removal{Kept: first.kept, Root: inode(dir), Unfinished: before.Unresolved}
 	if err := t.accept(); err != nil {
 		return none, err
 	}
 	step("recorded")
-	kept, err = j.lookAway(ctx, tip)
+	last, err := j.lookAway(ctx, tip)
+	if err == nil && discard != "" {
+		var scan Scan
+		if guard.Scan != nil {
+			scan = guard.Scan(j.clone, t.lock.File())
+		}
+		err = j.save(ctx, &last, scan)
+	}
 	if err == nil {
-		err = j.note(kept)
+		err = j.note(last.kept)
+	}
+	// The record of what is kept is written, and nothing has changed since.
+	if err == nil && discard != "" {
+		step("noted")
+		var again found
+		if again, err = j.look(ctx, tip, j.away(), j.adminAway()); err == nil && !slices.Equal(again.commits, last.commits) {
+			err = errChanged
+		}
 	}
 	if err != nil {
 		if !j.restore() || t.lock.Write(recordVersion, before) != nil {
@@ -171,7 +198,7 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 		}
 		return none, err
 	}
-	t.entry.Removal.Kept, t.entry.Removal.Delete = kept, true
+	t.entry.Removal.Kept, t.entry.Removal.Delete = last.kept, true
 	if t.lock.Write(recordVersion, t.entry) != nil {
 		return j.retired(), ErrUncertain
 	}
@@ -231,6 +258,21 @@ func (j *retiring) landed(ctx context.Context, commit, tip string) bool {
 	return l == NoOwnCommits || l.Landed()
 }
 
+// renew starts the age of each archive of kept again, so that what a repeat
+// names does not expire at once.
+func (j *retiring) renew(kept []contract.Kept) error {
+	now := time.Now()
+	for _, k := range kept {
+		if k.Kind != contract.KeptArchive {
+			continue
+		}
+		if err := os.Chtimes(filepath.Join(j.setup.StateDir, "archives", k.Name+".tar"), now, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // free returns ErrInUse unless no other program uses the directory at name. A
 // directory that is gone is free.
 func (j *retiring) free(ctx context.Context, name string) error {
@@ -278,11 +320,45 @@ type retiredNote struct {
 // retiring is one request that removes a workspace.
 type retiring struct {
 	*turn
-	git    *gitcmd.Runner
-	setup  Setup
-	work   *os.Root // workspace_dir.
-	handle string
-	clone  string
+	git     *gitcmd.Runner
+	setup   Setup
+	work    *os.Root // workspace_dir.
+	handle  string
+	clone   string
+	discard string
+}
+
+// found is what a look saw in a workspace that can be removed.
+type found struct {
+	kept  []contract.Kept
+	state State
+	// commits are those that only the workspace has, only with discard. lost are
+	// the commits of the record. remote is the tip of the remote branch.
+	commits, lost []string
+	remote        string
+}
+
+// save archives the work of the moved workspace and names it in f.kept.
+func (j *retiring) save(ctx context.Context, f *found, scan Scan) error {
+	published := f.remote
+	if published == contract.TipAbsent {
+		published = ""
+	}
+	name, err := saveArchive(ctx, j.git, j.setup.StateDir, j.setup.ArchiveLimit, work{
+		Repository: j.entry.Repository, Handle: j.handle, Base: j.entry.Base, State: f.state, Commits: f.commits, Published: published,
+		Repo: gitcmd.Repo{Dir: j.clone, GitDir: j.adminAway(), WorkTree: filepath.Join(j.setup.WorkspaceDir, j.away())},
+	}, scan)
+	if err != nil {
+		return err
+	}
+	f.kept = append(f.kept, contract.Kept{Kind: contract.KeptArchive, Name: name})
+	// The caller has seen HEAD, but perhaps not this commit, so it is named.
+	for _, lost := range f.lost {
+		if lost != f.state.Head && slices.Contains(f.commits, lost) {
+			f.kept = append(f.kept, contract.Kept{Kind: contract.KeptCommit, Name: lost})
+		}
+	}
+	return nil
 }
 
 // No handle has a dot, so these names are of no workspace.
@@ -303,12 +379,13 @@ func (j *retiring) retired() contract.Retired {
 
 // lookAway moves the workspace and its entry in the clone to other names, and
 // looks again. From then on no Git in the workspace can make a commit.
-func (j *retiring) lookAway(ctx context.Context, tip string) ([]contract.Kept, error) {
+func (j *retiring) lookAway(ctx context.Context, tip string) (found, error) {
+	var none found
 	if _, err := j.work.Lstat(j.away()); !errors.Is(err, fs.ErrNotExist) {
-		return nil, errMoved
+		return none, errMoved
 	}
 	if !j.hold() || j.work.Rename(j.handle, j.away()) != nil {
-		return nil, errMoved
+		return none, errMoved
 	}
 	if j.location(j.away()) == "" {
 		// What somebody else put at the path goes back there.
@@ -317,21 +394,21 @@ func (j *retiring) lookAway(ctx context.Context, tip string) ([]contract.Kept, e
 				j.work.Rename(j.away(), j.handle)
 			}
 		}
-		return nil, errMoved
+		return none, errMoved
 	}
 	step("moved")
 	if _, err := os.Lstat(j.adminAway()); !errors.Is(err, fs.ErrNotExist) || os.Rename(j.admin(), j.adminAway()) != nil {
-		return nil, errMoved
+		return none, errMoved
 	}
 	step("detached")
 	// Before the last look, so that the look sees what a program wrote that was
 	// still there. Nothing can enter through the old path now.
 	if err := j.free(ctx, j.away()); err != nil {
-		return nil, err
+		return none, err
 	}
-	kept, err := j.look(ctx, tip, j.away(), j.adminAway())
+	seen, err := j.look(ctx, tip, j.away(), j.adminAway())
 	step("looked")
-	return kept, err
+	return seen, err
 }
 
 // hold locks the entry in the clone. A lock that is there stays as it is.
@@ -378,63 +455,63 @@ func (j *retiring) restore() bool {
 	return true
 }
 
-// look proves that the workspace at name loses nothing, and returns the refs
+// look proves that the workspace at name loses nothing, or with discard only
+// what the caller has confirmed and what an archive can keep. It returns the refs
 // that keep its commits which are not in the target branch.
-func (j *retiring) look(ctx context.Context, tip, name, admin string) ([]contract.Kept, error) {
+func (j *retiring) look(ctx context.Context, tip, name, admin string) (found, error) {
+	var none found
 	if j.location(name) == "" {
-		return nil, errMoved
+		return none, errMoved
 	}
 	for _, state := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"} {
 		if _, err := os.Lstat(filepath.Join(admin, state)); !errors.Is(err, fs.ErrNotExist) {
-			return nil, LocalError("a merge, rebase or pick is in progress, end it first")
+			return none, LocalError("a merge, rebase or pick is in progress, end it first")
 		}
 	}
 	// Git keeps the repository of a submodule there, also after "deinit".
 	if _, err := os.Lstat(filepath.Join(admin, "modules")); !errors.Is(err, fs.ErrNotExist) {
-		return nil, LocalError("the workspace has a submodule repository, which would be lost")
+		return none, LocalError("the workspace has a submodule repository, which would be lost")
 	}
 	repo := gitcmd.Repo{Dir: j.clone, GitDir: admin, WorkTree: filepath.Join(j.setup.WorkspaceDir, name)}
-	// hide leaves the errors that the caller can act on.
-	hide := func(err error) error {
-		var refusal Refusal
-		switch {
-		case errors.As(err, &refusal):
-			return refusal
-		case errors.Is(err, gitcmd.ErrIndexLocked):
-			return gitcmd.ErrIndexLocked
-		}
-		return Hide(ctx, errRetire, err)
-	}
-	state, err := Take(ctx, j.git, repo, tip)
+	hide := func(err error) error { return shown(ctx, errRetire, err) }
+	remote, err := j.fetchBranch(ctx)
 	if err != nil {
-		return nil, hide(err)
+		return none, hide(err)
 	}
-	var paths []string
-	for _, change := range state.Changes {
-		paths = append(paths, change.Path)
+	// As a preview takes it, so its snapshot can be compared.
+	state, err := Take(ctx, j.git, repo, remote)
+	if err != nil {
+		return none, hide(err)
 	}
-	if len(paths) > 0 {
-		return nil, blocked("the workspace has uncommitted changes", paths)
+	if j.discard != "" && state.Snapshot != j.discard {
+		return none, ErrNotConfirmed
+	}
+	if j.discard == "" && len(state.Changes) > 0 {
+		var paths []string
+		for _, change := range state.Changes {
+			paths = append(paths, change.Path)
+		}
+		return none, blocked("the workspace has uncommitted changes", paths)
 	}
 	// A reset and an expired reflog leave only the record to name these.
-	kept, err := j.commits(ctx, repo, tip, state.Head, j.entry.commits())
+	seen := found{state: state, remote: remote, lost: j.entry.commits()}
+	// Each once, as kept names them.
+	slices.Sort(seen.lost)
+	seen.lost = slices.DeleteFunc(slices.Compact(seen.lost), func(commit string) bool { return commit == "" })
+	seen.kept, seen.commits, err = j.commits(ctx, repo, tip, remote, state.Head, seen.lost)
 	if err != nil {
-		var local LocalError
-		if errors.As(err, &local) {
-			return nil, local
-		}
-		return nil, hide(err)
+		return none, hide(err)
 	}
 	out, err := j.git.Run(ctx, gitcmd.Command{Repo: repo,
 		Args: []string{"ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"}})
 	if err != nil {
-		return nil, hide(err)
+		return none, hide(err)
 	}
 	if len(out) > 0 {
-		return nil, blocked("the workspace has ignored files, move or delete them",
+		return none, blocked("the workspace has ignored files, move or delete them",
 			strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"))
 	}
-	return kept, nil
+	return seen, nil
 }
 
 func blocked(what string, paths []string) LocalError {
@@ -446,11 +523,12 @@ func blocked(what string, paths []string) LocalError {
 }
 
 // commits looks at HEAD and at each commit that only this worktree can name, in
-// a reflog or a ref of its own, and at each of recorded that Git still has.
-// FETCH_HEAD does not count: what it names was made elsewhere.
-// Each must be in the target branch, on the remote branch of the workspace or in
-// a ref of the clone.
-func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, head string, recorded []string) ([]contract.Kept, error) {
+// a reflog or a ref of its own, and at each of lost that Git still has.
+// FETCH_HEAD does not count: what it names was made elsewhere. Without
+// discard, each must be in the target branch, on the remote branch of the
+// workspace or in a ref of the clone. With it, the second result has those that
+// are not.
+func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, remote, head string, lost []string) ([]contract.Kept, []string, error) {
 	run := func(repo gitcmd.Repo, args ...string) ([]string, error) {
 		out, err := j.git.Run(ctx, gitcmd.Command{Repo: repo, Args: args})
 		// A ref name can hold a Unicode space.
@@ -460,16 +538,16 @@ func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, head stri
 	contains := func(old, new string) (bool, error) { return IsAncestor(ctx, j.git, j.clone, old, new) }
 	names, err := run(repo, "for-each-ref", "--format=%(refname)", "refs/worktree", "refs/bisect", "refs/rewritten")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// A ref without a reflog adds nothing here.
 	logged, err := run(repo, append([]string{"rev-list", "--walk-reflogs", "HEAD"}, names...)...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	own, err := run(repo, "for-each-ref", "--format=%(objectname)", "refs/worktree", "refs/bisect", "refs/rewritten")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, name := range []string{"ORIG_HEAD", "BISECT_HEAD"} {
 		commit, err := run(repo, "rev-parse", "--verify", "--quiet", name+"^{commit}")
@@ -478,23 +556,16 @@ func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, head stri
 			own = append(own, commit...)
 		case *gitcmd.ExitError: // It does not exist, or Git has lost the commit.
 		default:
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	remote, err := j.fetchBranch(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, commit := range recorded {
-		if commit == "" {
-			continue
-		}
+	for _, commit := range lost {
 		switch _, err := run(clone, "cat-file", "-e", commit+"^{commit}"); err.(type) {
 		case nil:
 			own = append(own, commit)
 		case *gitcmd.ExitError: // Git has lost it.
 		default:
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	kept := []contract.Kept{}
@@ -510,12 +581,13 @@ func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, head stri
 	// known. It stays, and kept always names it.
 	stash, err := run(clone, "for-each-ref", "--format=%(refname)", "refs/stash")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, ref := range stash {
 		keep(ref)
 	}
 	seen := map[string]bool{}
+	only := []string{}
 	for _, commit := range slices.Concat([]string{head}, logged, own) {
 		// What HEAD contains is where HEAD is.
 		if seen[commit] {
@@ -523,7 +595,7 @@ func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, head stri
 		}
 		if commit != head {
 			if found, err := contains(commit, head); err != nil {
-				return nil, err
+				return nil, nil, err
 			} else if found {
 				continue
 			}
@@ -534,11 +606,11 @@ func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, head stri
 		}
 		// ProveLanded does not say why it has no proof. A Git that fails is no "no".
 		if _, err := contains(commit, tip); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		refs, err := run(clone, "for-each-ref", "--contains="+commit, "--format=%(refname)")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		// A name that is not UTF-8 cannot be reported, so it keeps nothing.
 		refs = slices.DeleteFunc(refs, func(ref string) bool {
@@ -547,18 +619,20 @@ func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, head stri
 		onRemote := false
 		if remote != contract.TipAbsent {
 			if onRemote, err = contains(commit, remote); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		if onRemote {
 			keep(Branch(j.handle))
 		}
-		if !onRemote && len(refs) == 0 {
+		if !onRemote && len(refs) == 0 && j.discard != "" {
+			only = append(only, commit)
+		} else if !onRemote && len(refs) == 0 {
 			where := "this workspace"
 			if commit != head {
 				where += ", in its reflog, in its record or in a ref of its own"
 			}
-			return nil, LocalError(fmt.Sprintf("the commit %s exists only in %s, to keep it run git branch NAME %[1]s", commit, where))
+			return nil, nil, LocalError(fmt.Sprintf("the commit %s exists only in %s, to keep it run git branch NAME %[1]s", commit, where))
 		}
 		for _, ref := range refs {
 			// Only a full name is valid for a branch such as "-x" or "@".
@@ -568,7 +642,7 @@ func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, head stri
 			keep(ref)
 		}
 	}
-	return kept, ctx.Err()
+	return kept, only, ctx.Err()
 }
 
 // delete removes what lookAway has moved, then the record. It follows no link.
