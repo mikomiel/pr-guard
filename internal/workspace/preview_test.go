@@ -5,6 +5,7 @@ package workspace
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -135,26 +136,25 @@ func TestPreviewPublished(t *testing.T) {
 		t.Errorf("an unfinished publication: %+v", lanes)
 	}
 
-	report := func() error {
-		_, err := view.Report(t.Context(), f.git, "", nil)
-		return err
+	// other is the commit that the report names as not made by pr-guard, or empty.
+	report := func(name, other string) {
+		t.Helper()
+		got, err := view.Report(t.Context(), f.git, "", nil)
+		f.do(err)
+		want := []contract.Requirement{}
+		if other != "" {
+			want = append(want, contract.Requirement{Name: otherHead(other), Evidence: "failed"})
+		}
+		if !slices.Equal(got.Requirements, want) {
+			t.Error(name, got.Requirements)
+		}
 	}
 	for _, id := range []string{second, first} {
 		git("reset", "--quiet", "--soft", id)
-		if err := report(); err != nil {
-			t.Error(err)
-		}
-	}
-	refused := func(name, want string) {
-		t.Helper()
-		if err := report(); err == nil || !strings.HasSuffix(err.Error(), want) {
-			t.Error(name, err)
-		}
+		report("a publication", "")
 	}
 	git("reset", "--quiet", "--soft", second)
-	commit("by hand")
-	refused("on the publication", "ask the operator")
+	report("on the publication", commit("by hand"))
 	git("reset", "--quiet", "--soft", view.Base)
-	commit("beside it")
-	refused("beside the publication", "ask the operator")
+	report("beside the publication", commit("beside it"))
 }

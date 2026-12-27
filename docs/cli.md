@@ -211,10 +211,13 @@ uses the workspace. No other connection can claim it then.
 - `requirements` has each name of `checks` of the repository as `missing`, because
   `preview` runs no [check](#checks). Without such names it is empty. There are no
   `inputs`. A repository that is no longer configured gives `backend_unavailable`.
-- Commit nothing by hand in a workspace: `preview` then answers `requirements_not_met`,
-  also after a checkout or a merge by hand. The problem names no command that undoes it,
-  because the clone cannot tell where a commit comes from. Ask the operator. A commit that
-  `publish` or `refresh` made is not a commit by hand: `changes` then compares with it.
+- Commit nothing by hand in a workspace: `publish` and `refresh` then answer
+  `requirements_not_met`, also after a checkout or a merge by hand. `changes` compares with
+  `HEAD`, so it does not show what is in that commit. The first of the `requirements` is
+  then `failed` and names the commit. It names no command that undoes it, because the clone
+  cannot tell where a commit comes from. Ask the operator, or give the commit up with
+  [`discard`](#discard-the-work). A commit that `publish` or `refresh` made is not a commit
+  by hand.
 - A nested repository, such as one that `git init` made in a directory, is reported: each
   of its files is a `??` change, and its `.git` is one more. Git does not look into it, so
   this includes the files that your `.gitignore` names. If the directory itself is
@@ -293,10 +296,11 @@ secret_scan = "secrets"
 - If the remote branch has commits that the workspace does not have, `publish` does not
   merge them. [`refresh`](#refresh) takes them over, but not with uncommitted changes.
 
-Not yet:
-
 - Empty `paths` without a record of a publication are refused, also if the pull request
   is open.
+
+Not yet:
+
 - Without a [text command](#text-command), a later `publish` does not fill in a
   description that the forge lost during an interrupted create.
 
@@ -461,10 +465,9 @@ A link is deleted, and what it points to stays and is not looked at.
 ##### Discard the work
 
 `discard` is the `snapshot` of a [`preview`](#preview-the-changes). If the workspace or
-the remote branch changed since, the answer is `stale_revision`. `preview` gives no
-snapshot while `HEAD` has a commit that was [made by hand](#preview-the-changes). Ask the
-operator. `git reset --soft` to the `base` keeps the files, and the archive still gets the
-commit, which the reflog names.
+the remote branch changed since, the answer is `stale_revision`. The snapshot also covers a
+commit that was [made by hand](#preview-the-changes). `changes` does not show what is in it,
+so look at the commit first. The archive gets it if it exists only in the workspace.
 
 Before it removes the workspace, pr-guard writes an archive to
 `archives/<name>.tar` below `state_dir`, readable only by its account. `kept` names it

@@ -722,6 +722,12 @@ A program answers, for example:
     with 1 to 4,000 characters and not blank. It has no effect until the client
     sends it.
 
+The current commit of the workspace can be one that the backend did not make, and
+`changes` can lack what is in it. If `publish` refuses such a commit, the backend says
+so in a requirement that is `failed`: its `name` tells that there is such a commit.
+The `snapshot` confirms that commit too, so look at it before you send
+[`discard`](#retire).
+
 An input never asks for a permission. Only the operator can give one, outside this
 contract. The client sends the values with [`publish`](#publication).
 
@@ -740,9 +746,9 @@ Run `go test -race ./internal/backend ./internal/workspace -run
 'TestPreview|TestChanges|TestSnapshot|TestRefused|TestNested'`. The
 [built-in backend](../internal/workspace/snapshot.go) reports each configured check
 as `missing` and has no inputs. It runs the checks during `publish`. It reports the
-tip if it can read the remote branch. It compares against HEAD,
-which must be the prepared commit or the
-[recorded one](#an-unfinished-publication). It reports a rename only for a staged
+tip if it can read the remote branch. It compares against HEAD.
+If that is neither the prepared commit nor one that `publish` or `refresh` made, the first
+requirement is `failed` and names the commit. It reports a rename only for a staged
 removal and addition with the same content. Other moves appear as separate removal
 and addition entries. The snapshot covers HEAD, `tip`, index entries, status and
 working files. It grants no permission: a publisher must recheck the current state
@@ -856,8 +862,9 @@ If no time is left for the push after the commit, the answer is `refused` with
 `backend_unavailable`: nothing was sent. A problem names the step that used the time. The
 publication is unfinished.
 
-Without a record, empty `paths` can only confirm a pull request that already exists.
-Otherwise the answer is `requirements_not_met`.
+Without a record, empty `paths` can only confirm a pull request that already exists. A
+backend can also refuse that. In every other case, and for that refusal, the answer is
+`requirements_not_met`. The built-in backend always refuses.
 
 Run `go test -race ./internal/backend ./internal/publish`. The
 [built-in backend](../internal/backend/publish.go) publishes to a local bare remote and
