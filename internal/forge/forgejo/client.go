@@ -83,7 +83,10 @@ func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pul
 	// first, so the ref is read before the pull request. That makes the gap
 	// small and does not close it: a read can come between those two steps.
 	// Without the ref, only the next step is missing.
-	ref, _ := c.pullRef(ctx, parts, number)
+	ref, err := c.pullRef(ctx, parts, number)
+	if stopRead(err) {
+		return forge.Pull{}, err
+	}
 	var reply pullEntry
 	path := c.base.JoinPath("api/v1/repos", parts[0], parts[1], "pulls", strconv.FormatInt(number, 10))
 	if _, err := c.get(ctx, what, path, &reply); err != nil {
@@ -290,7 +293,7 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 		return nil, errors.New("read statuses: bad repository name or commit ID")
 	}
 	path := c.base.JoinPath("api/v1/repos", parts[0], parts[1], "statuses", commit)
-	entries, err := readAll(what, ascending, func(page int) ([]forge.Status, string, error) {
+	entries, err := readPages(what, true, ascending, func(page int) ([]forge.Status, string, error) {
 		// Without page, Forgejo ignores limit. highestindex is ascending id.
 		path.RawQuery = fmt.Sprintf("sort=highestindex&page=%d&limit=%d", page, pageSize)
 		var reply *[]struct {
@@ -328,7 +331,7 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 	if err != nil {
 		return nil, err
 	}
-	return c.dropClosing(ctx, parts, commit, entries), nil
+	return c.dropClosing(ctx, parts, commit, entries)
 }
 
 // Reviews reads the reviews of a pull request with one request. A read in pages
@@ -409,6 +412,12 @@ func unique[T any](id func(T) int64) func() func(T) bool {
 // read is read again from the start: order makes the check of one read, which
 // rejects a row that cannot come next.
 func readAll[T any](what string, order func() func(T) bool, page func(int) (rows []T, count string, err error)) ([]T, error) {
+	return readPages(what, false, order, page)
+}
+
+// readPages implements readAll. When appendOnly is true, a total count that
+// grows between pages continues the read instead of restarting.
+func readPages[T any](what string, appendOnly bool, order func() func(T) bool, page func(int) (rows []T, count string, err error)) ([]T, error) {
 next:
 	for range maxReads {
 		all := []T{} // Never nil without an error.
@@ -423,7 +432,7 @@ next:
 			if err != nil || count > maxRows {
 				return nil, fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
 			}
-			if n > 1 && int64(count) != total {
+			if n > 1 && (int64(count) < total || !appendOnly && int64(count) != total) {
 				continue next
 			}
 			total = int64(count)
@@ -442,6 +451,10 @@ next:
 		}
 	}
 	return nil, fmt.Errorf("read %s: the list kept changing: %w", what, forge.ErrUnavailable)
+}
+
+func stopRead(err error) bool {
+	return errors.Is(err, forge.ErrRateLimited) || errors.Is(err, forge.ErrNotPermitted)
 }
 
 // CheckRepository returns nil if name has the form owner/name. Its error

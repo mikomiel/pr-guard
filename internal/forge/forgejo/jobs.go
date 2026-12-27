@@ -1,6 +1,7 @@
 package forgejo
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -127,25 +128,59 @@ func (c *Client) run(ctx context.Context, repo []string, index, number int64, co
 	if row.ID == 0 || row.Commit != commit || row.Ref != "#"+strconv.FormatInt(number, 10) {
 		return run{}, nil
 	}
-	r := run{id: row.ID, event: "pull_request"}
-	if row.Trigger == "pull_request_target" {
-		r.event = row.Trigger
-	}
+	r := run{id: row.ID, event: cmp.Or(row.Trigger, "pull_request")}
 	path := c.base.JoinPath("api/v1/repos", repo[0], repo[1], "actions/runs", strconv.FormatInt(row.ID, 10), "jobs")
-	if _, err := c.get(ctx, what, path, &r.jobs); err != nil {
-		// The forge just listed the run, so a 404 does not say that it has no job.
-		if errors.Is(err, forge.ErrNotFound) {
-			err = invalid
+	var last, total int64
+	hasTotal := false
+	for page := 1; ; page++ {
+		path.RawQuery = fmt.Sprintf("page=%d&limit=%d", page, pageSize)
+		var rows *[]runJob
+		header, err := c.get(ctx, what, path, &rows)
+		if err != nil {
+			// The forge just listed the run, so a 404 does not say that it has no job.
+			if errors.Is(err, forge.ErrNotFound) {
+				err = invalid
+			}
+			return run{}, err
 		}
-		return run{}, err
-	}
-	// A link counts the jobs by ID.
-	var last int64
-	for _, j := range r.jobs {
-		if j.ID <= last || j.Run != row.ID || j.Attempt <= 0 || j.Name == "" {
+		if rows == nil {
 			return run{}, invalid
 		}
-		last = j.ID
+		for _, j := range *rows {
+			// A link counts the jobs by ID.
+			if j.ID <= last || j.Run != row.ID || j.Attempt <= 0 || j.Name == "" {
+				return run{}, invalid
+			}
+			last = j.ID
+		}
+		r.jobs = append(r.jobs, *rows...)
+		if len(r.jobs) > maxRows {
+			return run{}, invalid
+		}
+		countHeader := header.Get("X-Total-Count")
+		if page > 1 && (countHeader != "") != hasTotal {
+			return run{}, invalid
+		}
+		if countHeader == "" {
+			if len(*rows) < pageSize {
+				break
+			}
+			continue
+		}
+		count, err := strconv.ParseUint(countHeader, 10, 63)
+		if err != nil || count > maxRows {
+			return run{}, invalid
+		}
+		if hasTotal && int64(count) != total {
+			return run{}, invalid
+		}
+		hasTotal, total = true, int64(count)
+		if int64(len(r.jobs)) == total {
+			break
+		}
+		if len(*rows) == 0 || int64(len(r.jobs)) > total {
+			return run{}, invalid
+		}
 	}
 	return r, nil
 }
