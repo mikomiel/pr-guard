@@ -709,7 +709,7 @@ write to it.
 ### Waiting
 
 `wait_event` reads the forge until it has [an event](contract.md#waiting-for-events)
-or the time is over. pr-guard keeps no watch and writes no file: each wait is one
+or the time is over. pr-guard keeps no watch and no file for it: each wait is one
 backend process, and the cursor is all that the next one needs.
 
 - With [`"until":"settled"`](contract.md#waiting-until-settled), the event is `settled`
