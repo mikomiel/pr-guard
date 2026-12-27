@@ -750,7 +750,7 @@ and evidence independently.
 
 A preview can first settle an [unfinished publication](#an-unfinished-publication),
 also for a connection that is not the holder. That changes only the record and the
-index of the workspace.
+index of the workspace, and can fetch commits into the clone.
 
 ### Publication
 
