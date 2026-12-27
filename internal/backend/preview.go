@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
-	"os/exec"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/config"
@@ -31,13 +30,9 @@ func preview(ctx context.Context, cfg *config.Config, req request) (contract.Res
 	if cfg.StateDir == "" || cfg.WorkspaceDir == "" || cfg.Principal == "" {
 		return refuse("preview needs state_dir, workspace_dir and principal"), nil
 	}
-	path, err := exec.LookPath("git")
+	git, err := newGit()
 	if err != nil {
-		return refuse("cannot find git"), nil
-	}
-	git, err := gitcmd.New(path)
-	if err != nil {
-		return refuse("cannot run git"), nil
+		return refuse(err.Error()), nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, readLimit)
 	defer cancel()

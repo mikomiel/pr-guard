@@ -69,8 +69,8 @@ see its stderr:
 `--config FILE` selects the built-in backend. **It is experimental.** It reads the
 Forgejo server or [github.com](#github), as its
 [configuration file](#configuration-file) says, and it creates, lists, claims
-and previews [workspaces](#workspaces) for Forgejo repositories, and [publishes](#publish)
-from them. It needs Forgejo 17 or later. GitHub Enterprise Server is not supported. The
+and previews [workspaces](#workspaces) for Forgejo repositories, [publishes](#publish)
+from them and [holds](#holds) their pull requests. It needs Forgejo 17 or later. GitHub Enterprise Server is not supported. The
 plan is in [#106](https://github.com/mikomiel/pr-guard/issues/106). To set it up, follow
 the [quick start](quick-start.md).
 
@@ -91,8 +91,8 @@ printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
 | `ci_status` | The current result of each check of the head, and `pending` for a required name without one. On Forgejo, also [`run`, `attempt` and `excerpt`](#runs-and-log-excerpts). |
 | `wait_event` | [`ci_completed`](#waiting) on Forgejo, [`settled`](#waiting) or `timeout`. |
 
-Every other operation, except [`prepare`, `claim`, `preview`](#workspaces) and
-[`publish`](#publish), is `refused` with `backend_unavailable` and has no effect.
+Every other operation, except [`prepare`, `claim`, `preview`](#workspaces),
+[`publish`](#publish), [`hold` and `release_hold`](#holds), is `refused` with `backend_unavailable` and has no effect.
 
 ```sh
 printf '%s\n' '{"pull_request":7}' | ./pr-guard read --config /etc/pr-guard/config.toml workflow_status
@@ -133,7 +133,9 @@ to run `backend` yourself. It is listed here because you can see it among the
 processes, and you can try it with one request on stdin.
 
 With `--config`, `mcp` offers only the [workspace tools](contract.md#workspace-operations)
-that the built-in backend implements: `prepare`, `claim`, `preview` and `publish`. `doctor`
+that the built-in backend implements: `prepare`, `claim`, `preview`, `publish`, `hold`
+and `release_hold`. They appear also without [`forge.hold_label`](#forge), and `hold`
+and `release_hold` are then refused. `doctor`
 reports `backend` as `program`. Its `ok` shows that the backend
 process answers, not that a forge works.
 
@@ -284,6 +286,64 @@ Not yet:
   is open.
 - A later `publish` does not fill in a description that the forge lost during an
   interrupted create.
+
+#### Holds
+
+[`hold` and `release_hold`](contract.md#holds) work on Forgejo with
+[`forge.hold_label`](#forge). They need what `preview` needs and a
+[`forge.write_token`](#forge). Without one of these they are refused with
+`backend_unavailable`. So are they with GitHub.
+
+- All holds of a pull request share this one label. Create it in each repository first.
+  A label whose name has a `%` or a `.` or `..` part, or an exclusive label with a `/`,
+  is refused.
+- pr-guard records each hold, with its owner and an ID that it never uses again, below
+  [`state_dir`](#state-directory). Every installation that writes with one account of
+  the forge must share this directory. Otherwise one of them can remove a label that
+  another one still needs.
+- The label counts as a hold of another owner if pr-guard did not add it: a person or
+  another program added it, or added it again. pr-guard does not remove it then. So
+  is it if the state directory is lost: a person has to remove the label.
+  pr-guard tells its own additions by the account. So give pr-guard an account of its
+  own if it offers holds: a label that a person or another program adds with that
+  account, while `hold` runs or after a label request with an unknown result, counts as
+  that of pr-guard. For a release request that arrives late, see the limit in
+  [Holds](contract.md#holds).
+- `hold` and `release_hold` use the issue routes of Forgejo. So the read token also
+  needs the scope `read:issue` and the write token `write:issue`, besides what they need
+  for other work. Tested on Forgejo 17.0.5: they work with `read:repository` and
+  `read:issue` on the read token and `write:issue` on the write token.
+- A label request that arrives after its hold was released counts as a hold of another
+  owner: `release_hold` keeps that label, and a person has to remove it. If it arrives
+  while a new hold is placed, it is the label of the new hold and goes with it.
+- If pr-guard cannot read the labels and their whole history, it assumes a hold.
+  `release_hold` is then refused or `uncertain`, and keeps the label. A history that is
+  too long for pr-guard stays unreadable: a person has to remove the label.
+- While a hold exists, do not change the account of the write token or the `repository`
+  of its alias. Otherwise a person has to remove the label.
+- Do not change `hold_label` or delete that label on the forge while a hold exists.
+  pr-guard finds a hold by the events of the label. Without them, `hold` and
+  `release_hold` are refused for everyone on each pull request with a recorded hold, and
+  its owner gets no `release_hold` step. After a change of `hold_label`, set the old name
+  again, release the holds, then change it. Forgejo deletes the events with a label, so
+  a new label of the same name does not help. Then remove the record of the pull request,
+  while no `hold` or `release_hold` runs, and its label by hand. This drops all its
+  holds. The record is `holds/p-<sum>.json` below `state_dir`, where this prints
+  `<sum>`, with `owner/name` in lowercase:
+
+  ```sh
+  printf '%s' 'owner/name#1' | shasum -a 256 | cut -c1-32
+  ```
+
+- Each new hold posts one comment on the pull request. The comment contains the
+  `reason`, if there is one. `secret_scan` judges the reason first, as `files/reason`,
+  so a `reason` needs a [choice about the secret scan](#checks). If the forge does not
+  confirm the comment, the outcome is `uncertain` and the label stays. Repeat the
+  request. The forge can notify people whom the reason mentions.
+- A workspace with an unfinished write refuses both with `unresolved`. Finish an
+  unfinished publication with `publish` first.
+- What keeps a held pull request from being merged is your setup: the merge queue or
+  the people who merge must respect the label.
 
 #### Run a program in a workspace
 
@@ -442,6 +502,7 @@ permission to merge.
 | `refresh` | On GitHub, the pull request has a conflict (`mergeable` is `false`). |
 | `fix_checks` | A required check failed. |
 | `address_review` | A review asks for changes, is not dismissed, and its author did not approve or ask for changes later, also not in a review that is dismissed now. A comment does not replace it. A review of the current head is answered only by a review of that head. After a push it still counts, unless a review of its author was requested again. |
+| `release_hold` | Nothing above, and the `principal` has a [hold](#holds) on the pull request. |
 | `wait` | A required check runs, is pending or has no entry yet, a name in [`waiting_checks`](#configuration-file) is pending, or a review is requested. |
 | `ask_maintainer` | Nothing of the above. For example, all required checks passed, or one is canceled, skipped, missing for too long or has a state that pr-guard does not know. |
 
@@ -460,8 +521,13 @@ permission to merge.
 - A draft whose required checks all passed, with nothing else to do, has no
   `next_step`: it must be marked as ready first.
 - Without `required_checks`, `ask_maintainer` is left out.
-- `release_hold` does not occur: pr-guard places no holds. On Forgejo, `refresh` does
-  not occur yet: Forgejo does not say which pull request has a conflict.
+- A hold of another owner changes nothing here: with nothing else running, the step is
+  `ask_maintainer`. If pr-guard cannot read the label of the own hold and its history,
+  only `refresh`, `fix_checks` and `address_review` still appear.
+- On GitHub, `release_hold` does not occur. `workflow_status` reads no holds and no
+  labels there, so a pull request with a label that holds it can get `ask_maintainer`.
+- On Forgejo, `refresh` does not occur yet: Forgejo does not say which pull request has
+  a conflict.
 
 `next_step` is absent for a closed or merged pull request, and if pr-guard cannot read
 all reviews and checks. On GitHub, it is also absent while GitHub computes whether
@@ -588,8 +654,9 @@ and the permissions are not checked at all.
 
 The built-in backend reads the forge of this table. The token must be able to
 read the configured repositories and their pull requests. On Forgejo, the tested scope
-is `read:repository`. For GitHub, see [below](#github). Only [`publish`](#publish)
-writes, with `write_token`, which needs the scope `write:repository` on Forgejo.
+is `read:repository`, and [holds](#holds) need more. For GitHub, see [below](#github).
+Only [`publish`](#publish) and [`hold` and `release_hold`](#holds) write, with
+`write_token`. On Forgejo, `publish` needs the scope `write:repository` for it.
 pr-guard uses no proxy from the environment.
 
 ```toml
@@ -617,6 +684,7 @@ With `[forge]`, `kind`, `url` and `token` are required.
 | `forge.token.command` | A list of arguments that prints the token. The first one is the absolute path of the program. No shell runs it. |
 | `forge.token.timeout_seconds` | Only with `command`. The time limit, from 1 to 30. The default is 10. |
 | `forge.write_token` | It can be absent. A second token, for changes on the forge, with the same keys as `forge.token`. It must not be the same file or the same command, and it must not give the same token. |
+| `forge.hold_label` | It can be absent. Only with `kind = "forgejo"`. The name of the label of a [hold](#holds), without space at the start or end. Without it, `hold` and `release_hold` are refused. |
 
 To use a command instead of a file:
 
@@ -678,7 +746,8 @@ error for an empty list.
 ### Checks
 
 A check is your own command that judges new commits before they leave the machine.
-Only [`publish`](#publish) runs checks. [`config check`](#check-the-file) reads these
+Only [`publish`](#publish) runs checks, and [`hold`](#holds) runs `secret_scan` on a
+reason. [`config check`](#check-the-file) reads these
 keys and runs none, and [`preview`](#preview-the-changes) lists the names as `missing`.
 
 ```toml
@@ -741,7 +810,8 @@ more than the changes.
 
 `secret_scan` also runs on the title and the body before a commit has them. They are
 `files/title` and `files/body`, `commits` is empty and `texts` lists them:
-`"texts":[{"field":"title","file":"files/title"}]`.
+`"texts":[{"field":"title","file":"files/title"}]`. The reason of a [hold](#holds) is
+`files/reason` in the same way.
 
 The answer is one JSON object on stdout, with exit status 0:
 `{"version":1,"result":"passed"}` or `{"version":1,"result":"refused","text":"why"}`.
@@ -818,7 +888,7 @@ Linux and macOS only. It creates the directory when a
   than yours or root can write. It does not check the parent directories or access
   control lists. Make sure that only you can read and change the files.
 - Do not remove or edit files in it, except to
-  [remove a workspace](#remove-a-workspace-by-hand) or to
+  [remove a workspace](#remove-a-workspace-by-hand), to [drop a hold record](#holds) or to
   [repair a configuration](#keep-the-git-configuration). pr-guard cannot tell a lost or
   unmounted directory from a new one: it creates an empty one and finds no records.
 

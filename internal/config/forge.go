@@ -25,6 +25,9 @@ type Forge struct {
 	Token secret.Source // where the token is, never the token
 	// WriteToken is nil if the file does not set it. Then nothing may write.
 	WriteToken *secret.Source
+	// HoldLabel is the label of a hold in every repository. Empty: hold is not
+	// supported.
+	HoldLabel string
 }
 
 func parseForge(value any) (*Forge, error) {
@@ -32,7 +35,7 @@ func parseForge(value any) (*Forge, error) {
 	if !ok {
 		return nil, errors.New("key forge must be a [forge] table")
 	}
-	if err := knownKeys(table, " in forge", "kind", "url", "token", "write_token"); err != nil {
+	if err := knownKeys(table, " in forge", "kind", "url", "token", "write_token", "hold_label"); err != nil {
 		return nil, err
 	}
 	for _, key := range []string{"kind", "url", "token"} {
@@ -53,6 +56,17 @@ func parseForge(value any) (*Forge, error) {
 		return nil, err
 	}
 	parsed := &Forge{Kind: kind, URL: address, Token: token}
+	if value, found := table["hold_label"]; found {
+		name, ok := value.(string)
+		if !ok || !contract.IsName(name) || strings.TrimSpace(name) != name {
+			return nil, errors.New("key forge.hold_label must be a label name without space at the start or end")
+		}
+		// Ignoring it would look like holds that are read.
+		if !forge.CanWrite(kind) {
+			return nil, errors.New("key forge.hold_label needs a forge that pr-guard can write to")
+		}
+		parsed.HoldLabel = name
+	}
 	if value, found := table["write_token"]; found {
 		write, err := parseToken(value, "forge.write_token")
 		if err != nil {

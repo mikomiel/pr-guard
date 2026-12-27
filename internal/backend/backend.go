@@ -1,6 +1,7 @@
 // Package backend is the built-in backend that --config selects. The adapter
 // starts it as a backend program, once for each request. It answers reads from a
-// forge, and it creates, lists, claims, previews and publishes workspaces.
+// forge, it creates, lists, claims, previews and publishes workspaces, and it
+// places and releases holds.
 package backend
 
 import (
@@ -50,6 +51,9 @@ var (
 		contract.OpRelease: release,
 		contract.OpPreview: preview,
 		contract.OpPublish: publication,
+		// Refused without forge.hold_label.
+		contract.OpHold:        placeHold,
+		contract.OpReleaseHold: releaseHold,
 	}
 )
 
