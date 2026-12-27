@@ -37,12 +37,12 @@ jobs:
     # Hosted arm64 runners can stay queued for a long time.
     runs-on: macos-15-intel
     timeout-minutes: 25
-    # The two slowest packages have their own runners. "rest" is every other
-    # package, also a new one.
+    # The two slowest packages share their tests between two runners each. "rest"
+    # is every other package, also a new one.
     strategy:
       fail-fast: false
       matrix:
-        part: [backend, workspace, rest]
+        part: [backend 0, backend 1, workspace 0, workspace 1, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -57,8 +57,12 @@ jobs:
         env:
           PART: ${{ matrix.part }}
         run: |
+          set -o pipefail
           if [ "$PART" != rest ]; then
-            go test -race -timeout 20m "./internal/$PART"
+            package=./internal/${PART% *}
+            tests=$(go test -race -list . "$package" | grep -E '^(Test|Fuzz|Example)' |
+              awk -v half="${PART#* }" 'NR % 2 == half' | paste -s -d '|' -)
+            go test -race -timeout 20m -run "^($tests)\$" "$package"
             exit
           fi
           go build ./...
