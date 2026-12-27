@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func write(t *testing.T, content string) string {
@@ -70,6 +71,26 @@ func TestLoad(t *testing.T) {
 	cfg, err := Load(write(t, "version=1\nstate_dir=\"/synthetic/state\""))
 	if err != nil || cfg.StateDir != "/synthetic/state" {
 		t.Errorf("state_dir: %+v, %v", cfg, err)
+	}
+	for content, want := range map[string]Config{
+		"version=1": {ArchiveLimit: 64 << 20, ArchiveAge: 30 * 24 * time.Hour},
+		"version=1\narchive_limit_mb=1024\narchive_days=1": {ArchiveLimit: 1 << 30, ArchiveAge: 24 * time.Hour},
+	} {
+		cfg, err := Load(write(t, content))
+		if err != nil || cfg.ArchiveLimit != want.ArchiveLimit || cfg.ArchiveAge != want.ArchiveAge {
+			t.Errorf("%s: %+v, %v", content, cfg, err)
+		}
+	}
+	for content, want := range map[string]string{
+		"archive_limit_mb=0":    "key archive_limit_mb must be a number from 1 to 1024",
+		"archive_limit_mb=1025": "key archive_limit_mb must be a number from 1 to 1024",
+		`archive_days="marker"`: "key archive_days must be a number from 1 to 3650",
+		"archive_days=3651":     "key archive_days must be a number from 1 to 3650",
+	} {
+		cfg, err := Load(write(t, "version=1\n"+content))
+		if cfg != nil || err == nil || err.Error() != want {
+			t.Errorf("%s: %+v, %v", content, cfg, err)
+		}
 	}
 	for _, value := range []string{`7`, `""`, `"marker"`, `"~/marker"`, `"/marker/"`, `"/a/../marker"`, `"/marker\u0000"`} {
 		cfg, err := Load(write(t, "version=1\nstate_dir="+value))

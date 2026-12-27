@@ -6,8 +6,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mikomiel/pr-guard/internal/store"
 )
@@ -51,8 +53,7 @@ func TestRetire(t *testing.T) {
 	}
 	f.stays(f.retire("one"), `"local_changes"`, "uncommitted changes")
 	f.stays(f.retire("two"), `"not_holder"`)
-	f.stays(call(t, f.loaded(), "one", "retire", `{"handle":"`+f.handle+`","discard":"`+strings.Repeat("0", 64)+`"}`),
-		`"invalid_request"`, `"invalid_value"`, `"field":"discard"`)
+	f.stays(f.discard(strings.Repeat("0", 64)), `"stale_revision"`, `"field":"discard"`)
 	if err := os.Remove(filepath.Join(f.dir, "a.txt")); err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +126,7 @@ func TestRetireOnlyLocal(t *testing.T) {
 	f := newPublishing(t)
 	f.refusePush = true
 	want(t, f.publish("one", f.request()), `"uncertain"`)
-	f.stays(f.retire("one"), `"unresolved"`, "publish with empty paths")
+	f.stays(f.retire("one"), `"unresolved"`, "publish with empty paths", "retire with discard")
 }
 
 // An interrupted refresh gets its own answer, not the one of a publication.
@@ -140,10 +141,11 @@ func TestRetireInterruptedRefresh(t *testing.T) {
 	if err := os.WriteFile(path, []byte(strings.Replace(string(raw), `"principal":`, merge, 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got := f.retire("one")
-	f.stays(got, `"unresolved"`, "Only refresh ends it.")
-	if strings.Contains(got, "publish") {
-		t.Error(got)
+	for _, got := range []string{f.retire("one"), f.discard(strings.Repeat("0", 64))} {
+		f.stays(got, `"unresolved"`, "Only refresh ends it, discard does not.")
+		if strings.Contains(got, "publish") {
+			t.Error(got)
+		}
 	}
 }
 
@@ -219,5 +221,117 @@ func TestRetireDroppedCommit(t *testing.T) {
 			f.pulls = nil
 			f.removed(f.retire("one"), kept)
 		})
+	}
+}
+
+func (f *publishing) discard(snapshot string) string {
+	f.t.Helper()
+	got := call(f.t, f.loaded(), "one", "retire", `{"handle":"`+f.handle+`","discard":"`+snapshot+`"}`)
+	if strings.Contains(got, writeMarker) || strings.Contains(got, marker) || strings.Contains(got, f.root) {
+		f.t.Error("the reply shows too much:", got)
+	}
+	return got
+}
+
+func (f *publishing) confirmed() string {
+	f.t.Helper()
+	got := call(f.t, f.loaded(), "one", "preview", `{"handle":"`+f.handle+`"}`)
+	found := regexp.MustCompile(`"snapshot":"([0-9a-f]+)"`).FindStringSubmatch(got)
+	if found == nil {
+		f.t.Fatal(got)
+	}
+	return found[1]
+}
+
+// The recorded commit is kept and named, also after a request that was refused,
+// and when only the record names it.
+func TestRetireDiscardRecorded(t *testing.T) {
+	for _, reflog := range []bool{true, false} {
+		f := newPublishing(t)
+		f.refusePush = true
+		want(t, f.publish("one", f.request()), `"uncertain"`)
+		commit := f.out("-C", f.dir, "rev-parse", "HEAD")
+		f.git("-C", f.dir, "reset", "--quiet", "--soft", f.base)
+		if !reflog {
+			f.git("-C", f.dir, "reflog", "expire", "--expire=now", "--all")
+		}
+		f.stays(f.discard(strings.Repeat("0", 64)), `"stale_revision"`)
+		want(t, f.discard(f.confirmed()), `"outcome":"ok"`, `"kind":"archive"`, `{"kind":"commit","name":"`+commit+`"}`)
+	}
+}
+
+func TestRetireDiscard(t *testing.T) {
+	f := newPublishing(t)
+	f.put(filepath.Join(f.dir, "b.txt"), "fine\n")
+	// Without a choice about the scan, nothing is archived.
+	old := f.configuration
+	f.configuration = strings.Replace(old, "secret_scan = \"scan\"\n", "", 1)
+	f.stays(f.discard(f.confirmed()), `"backend_unavailable"`, "has no secret_scan")
+	f.configuration = old
+
+	f.put(filepath.Join(f.dir, "c.txt"), "secret\n")
+	got := f.discard(f.confirmed())
+	f.stays(got, `"requirements_not_met"`, `check scan, the secret scan, refused the file \"c.txt\"`)
+	if strings.Contains(got, "a.txt") {
+		t.Error("another file is named:", got)
+	}
+	f.put(filepath.Join(f.dir, "c.txt"), "broken\n")
+	f.configuration = strings.Replace(old, "secret_scan = \"scan\"", "secret_scan = \"rule\"", 1)
+	f.stays(f.discard(f.confirmed()), `"backend_unavailable"`, "check rule, the secret scan, could not run")
+	f.configuration = old
+	if err := os.Remove(filepath.Join(f.dir, "c.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	// A commit that only the workspace has is scanned too.
+	f.put(filepath.Join(f.dir, "d.txt"), "secret\n")
+	f.git("-C", f.dir, "add", "d.txt")
+	f.git("-C", f.dir, "commit", "--quiet", "-m", "own")
+	commit := f.out("-C", f.dir, "rev-parse", "HEAD")
+	f.git("-C", f.dir, "reset", "--quiet", "--hard", f.base)
+	f.put(filepath.Join(f.dir, "a.txt"), "content\n")
+	f.stays(f.discard(f.confirmed()), `"requirements_not_met"`, "refused the commit "+commit)
+
+	// An old archive goes, also with a request that discards nothing.
+	archives := filepath.Join(f.state, "archives")
+	stale := filepath.Join(archives, "archive-"+strings.Repeat("a", 26)+".tar")
+	f.put(stale, "")
+	past := time.Now().Add(-31 * 24 * time.Hour)
+	if err := os.Chtimes(stale, past, past); err != nil {
+		t.Fatal(err)
+	}
+	f.configuration = strings.Replace(old, "secret_scan = \"scan\"", "secret_scan = \"off\"", 1)
+	got = f.discard(f.confirmed())
+	want(t, got, `"outcome":"ok"`, `"kept":[{"kind":"archive","name":"archive-`)
+	if _, err := os.Lstat(f.dir); !os.IsNotExist(err) {
+		t.Error("not removed", err)
+	}
+	found, err := filepath.Glob(filepath.Join(archives, "*"))
+	if err != nil || len(found) != 1 || found[0] == stale {
+		t.Error(found, err)
+	}
+}
+
+// The work of a nested repository, also its own commits, is in the archive.
+func TestRetireDiscardNested(t *testing.T) {
+	f := newPublishing(t)
+	nested := filepath.Join(f.dir, "inner")
+	f.git("init", "--quiet", nested)
+	f.put(filepath.Join(nested, "new.txt"), "nested\n")
+	f.git("-C", nested, "add", "new.txt")
+	f.git("-C", nested, "commit", "--quiet", "-m", "nested")
+	commit := f.out("-C", nested, "rev-parse", "HEAD")
+	f.stays(f.retire("one"), `"local_changes"`, "inner/.git")
+	want(t, f.discard(f.confirmed()), `"outcome":"ok"`, `"kind":"archive"`)
+	found, err := filepath.Glob(filepath.Join(f.state, "archives", "*.tar"))
+	if err != nil || len(found) != 1 {
+		t.Fatal(found, err)
+	}
+	names, err := exec.Command("tar", "-tf", found[0]).Output()
+	for _, name := range []string{"files/inner/new.txt", "files/inner/.git/HEAD",
+		"files/inner/.git/objects/" + commit[:2] + "/" + commit[2:]} {
+		if err != nil || !strings.Contains(string(names), name+"\n") {
+			t.Error("not in the archive:", name, err)
+		}
 	}
 }

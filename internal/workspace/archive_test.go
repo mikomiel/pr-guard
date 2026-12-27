@@ -69,21 +69,21 @@ func (f *archiveFixture) kept() []string {
 	return names
 }
 
-// The commands that a person runs in an empty directory. $REMOTE has the base
-// commit and $ARCHIVE is the file.
-const restoreScript = `set -e
-git clone --quiet --no-checkout "$REMOTE" restored
-cd restored
-tar -xf "$ARCHIVE" -C .git objects
-# The empty tree as the source of attributes: files come back byte for byte.
-git --attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904 -c core.autocrlf=false \
-	checkout --quiet --detach "$(tar -xOf "$ARCHIVE" head)"
-tar -xOf "$ARCHIVE" index | git update-index -z --index-info
-tar -xOf "$ARCHIVE" deleted | xargs -0 rm -f --
-find . -mindepth 1 ! -path './.git' ! -path './.git/*' -type d -empty -delete
-tar -xf "$ARCHIVE" --strip-components=1 files
-git fsck --no-dangling >/dev/null
-`
+// restoreScript returns the commands that the documentation gives a person.
+func restoreScript(t *testing.T) string {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Join("..", "..", "docs", "cli.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, after, found := strings.Cut(strings.ReplaceAll(string(text), "\r\n", "\n"), "##### Read an archive\n")
+	_, after, block := strings.Cut(after, "```sh\n")
+	script, _, end := strings.Cut(after, "```")
+	if !found || !block || !end {
+		t.Fatal("no script")
+	}
+	return script
+}
 
 func TestRestore(t *testing.T) {
 	for name, change := range map[string]func(*archiveFixture){
@@ -157,7 +157,7 @@ func TestRestore(t *testing.T) {
 
 			out, err := filepath.EvalSymlinks(t.TempDir())
 			f.do(err)
-			sh := exec.CommandContext(t.Context(), "sh", "-c", restoreScript)
+			sh := exec.CommandContext(t.Context(), "sh", "-c", restoreScript(t))
 			sh.Dir = out
 			sh.Env = append(sandbox.Git(t.Context(), out).Env, "REMOTE="+f.seed, "ARCHIVE="+file, "GIT_TEMPLATE_DIR=",
 				// A setting of the person that changes line ends.
