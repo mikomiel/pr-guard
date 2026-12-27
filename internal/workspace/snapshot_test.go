@@ -217,6 +217,10 @@ func TestSnapshotFollowsState(t *testing.T) {
 		{"content", "absent", func() { f.write("a", "new\n") }},
 		{"other content", "absent", func() { f.write("a", "newer\n") }},
 		{"staged", "absent", func() { f.run("add", "a") }},
+		{"untracked", "absent", func() { f.write("n", "n\n") }},
+		{"other untracked content", "absent", func() { f.write("n", "m\n") }},
+		{"staged and on disk", "absent", func() { f.write("a", "disk\n") }},
+		{"only the index", "absent", func() { f.write("a", "other\n"); f.run("add", "a"); f.write("a", "disk\n") }},
 		{"commit", "absent", func() { f.run("commit", "--quiet", "-m", "next") }},
 		{"same files, other commit", "absent", func() { f.run("commit", "--quiet", "--allow-empty", "-m", "empty") }},
 	} {

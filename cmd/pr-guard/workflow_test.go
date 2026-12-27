@@ -22,7 +22,7 @@ import (
 // which requests reach the backend, with which session, and what the client gets.
 // The example keeps no state and answers per handle, so this shows no effect of a
 // write: not that a repeat publishes once, that a lease moves, that a merge is
-// real or that a hold or a retirement stays. internal/sandbox has tests of the
+// real or that a hold or a retirement stays. internal/backend has tests of the
 // ownership and publication rules.
 func TestBuiltWorkflow(t *testing.T) {
 	dir := t.TempDir()

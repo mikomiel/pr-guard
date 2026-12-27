@@ -233,6 +233,9 @@ func TestLease(t *testing.T) {
 	for range 2 {
 		want(t, call(t, cfg, "two", "claim", arg), `"unresolved":true,"taken_over":true`)
 	}
+	// A late release does not affect the new holder.
+	call(t, cfg, "one", "release", `{}`)
+	want(t, call(t, cfg, "two", "lanes", `{}`), `"holder":"self"`)
 	// An ended lease stays with its holder until another claim, which wins.
 	f.setLease(handle, -time.Minute)
 	want(t, call(t, cfg, "two", "lanes", `{}`), `"holder":"self"`)
@@ -313,6 +316,27 @@ func TestLanesReplacedDirectory(t *testing.T) {
 	if strings.Contains(got, `"path"`) {
 		t.Error(got)
 	}
+	// Nor is a link to the old directory.
+	if err := errors.Join(os.RemoveAll(dir), os.Symlink(dir+"-old", dir)); err != nil {
+		t.Fatal(err)
+	}
+	if got := call(t, cfg, "one", "lanes", `{}`); strings.Contains(got, `"path"`) {
+		t.Error(got)
+	}
+	// Neither is remembered. The old directory resolves again.
+	if err := errors.Join(os.Remove(dir), os.Rename(dir+"-old", dir)); err != nil {
+		t.Fatal(err)
+	}
+	path := `"path":"` + dir + `"`
+	want(t, call(t, cfg, "one", "lanes", `{}`), path)
+	// A link in the place of the .git file is not followed.
+	file := filepath.Join(dir, ".git")
+	if err := errors.Join(os.Rename(file, dir+"-link"), os.Symlink(dir+"-link", file)); err != nil {
+		t.Fatal(err)
+	}
+	if got := call(t, cfg, "one", "lanes", `{}`); strings.Contains(got, path) {
+		t.Error(got)
+	}
 }
 
 // A stop of the process ends a fetch that hangs.
@@ -384,6 +408,7 @@ func TestParallelClaims(t *testing.T) {
 		switch got := <-replies; {
 		case strings.Contains(got, `"outcome":"ok"`):
 			won++
+			want(t, got, `"taken_over":true`)
 		case got != held && got != busy:
 			t.Error(got)
 		}

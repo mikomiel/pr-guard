@@ -46,9 +46,11 @@ func TestPublishLostDescription(t *testing.T) {
 				w.WriteHeader(http.StatusCreated)
 			}
 			r := f.request()
-			if got := f.publish("one", r); !test.reply {
-				want(t, got, `"outcome":"uncertain"`, `"commit":"`+f.remote()+`"`)
+			outcome := `"outcome":"ok"`
+			if !test.reply {
+				outcome = `"outcome":"uncertain"`
 			}
+			want(t, f.publish("one", r), outcome, `"commit":"`+f.remote()+`"`)
 			f.published(f.publish("one", r))
 			if body := f.pulls[0].body; body != test.body || edits != 1 {
 				t.Errorf("description %q, edits %d", body, edits)

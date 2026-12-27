@@ -635,10 +635,10 @@ it. Without that end, and with no write running, the workspace is `unresolved`.
 The operator of the built-in backend can hold this lock for another program with
 [`run`](cli.md#run-a-program-in-a-workspace). `claim` and writes then get `busy`.
 
-Run `go test -race ./internal/sandbox -run TestOwnership` to exercise two
-principals, several connections, a changed clock, a restarted backend and
-requests during a push. The [test backend](../internal/sandbox/ownership.go)
-keeps its records in memory.
+Run `go test -race ./internal/backend ./internal/workspace` to exercise two
+principals, several connections, leases that are too long after a clock change,
+damaged records and requests during a publication. The
+[built-in backend](../internal/workspace/holder.go) keeps its records on disk.
 
 ### Preparation
 
@@ -671,10 +671,11 @@ workspace of this repository with a handle that no earlier reply named. Its
 `holder` is `self` if you still have the same connection. If several match, ask
 the operator.
 
-Run `go test -race ./internal/... -run TestPrepare` to exercise two sessions
-and real linked Git worktrees. Only the [test backend](../internal/sandbox/sandbox.go)
-creates them, under an exclusively controlled temporary directory. It models
-substitution between calls, not a hostile process racing filesystem access.
+Run `go test -race ./internal/backend ./internal/workspace -run 'TestPrepare|TestCreate'`
+to exercise real linked Git worktrees, existing directories and links, and
+preparations that fail or are killed. The
+[built-in backend](../internal/workspace/create.go) creates them. The tests do not
+model a hostile process that races filesystem access.
 
 ### Preview
 
@@ -728,16 +729,17 @@ copy, the original path in `from`. Untracked files appear individually as
 `??`. Each requirement names its evidence state: `passed`, `failed` or `missing`.
 A successful preview means the report is available, not that checks passed.
 
-Run `go test -race ./internal/... -run TestPreview`. The disposable backend
-requires tests and adds a documentation check if either path touches `docs/`. With
-its remote, it also reports the tip and the inputs.
-It reports missing evidence rather than running checks. It compares against HEAD,
+Run `go test -race ./internal/backend ./internal/workspace -run
+'TestPreview|TestChanges|TestSnapshot|TestRefused|TestNested'`. The
+[built-in backend](../internal/workspace/snapshot.go) reports each configured check
+as `missing` and has no inputs. It runs the checks during `publish`. It reports the
+tip if it can read the remote branch. It compares against HEAD,
 which must be the prepared commit or the
-[recorded one](#an-unfinished-publication), and uses Git's rename detection.
-A move Git does not pair appears as separate removal and addition entries.
-The snapshot covers HEAD, `tip`, index entries, status and working files in
-this fixture. It grants no permission: a publisher must recheck the current
-state and evidence independently.
+[recorded one](#an-unfinished-publication). It reports a rename only for a staged
+removal and addition with the same content. Other moves appear as separate removal
+and addition entries. The snapshot covers HEAD, `tip`, index entries, status and
+working files. It grants no permission: a publisher must recheck the current state
+and evidence independently.
 
 ### Publication
 
