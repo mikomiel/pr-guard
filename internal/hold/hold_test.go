@@ -409,10 +409,29 @@ func TestLateAdd(t *testing.T) {
 	if !s.f.h.Present {
 		t.Fatal("the label is gone")
 	}
+
+	// It arrives while a new hold is placed. Then it is the label of that hold,
+	// and the release takes it off: the old hold was released, so nobody needs it.
+	s = newSetup(t)
+	s.f.fault["add"] = "request"
+	s.place("alice", ErrUncertain)
+	s.release("alice", s.place("alice", nil), contract.RemainingNone, nil)
+	s.f.before["add"] = func() { s.f.label(bot, true) }
+	b := s.place("bob", nil)
+	s.held("bob", true, nil)
+	a := s.place("alice", nil)
+	s.release("bob", b, contract.RemainingOther, nil)
+	if !s.f.h.Present {
+		t.Fatal("the label of a hold is gone")
+	}
+	s.release("alice", a, contract.RemainingNone, nil)
+	if s.f.h.Present {
+		t.Fatal("the label stays without a hold")
+	}
 }
 
 // After a change of the label, or a new label of the same name, the history
-// lacks the events of a record. docs/cli.md says how to remove the record.
+// lacks the events of a record. Only without the record can a new hold be placed.
 func TestEventsGone(t *testing.T) {
 	s := newSetup(t)
 	s.h.Repository = "Owner/Name"
