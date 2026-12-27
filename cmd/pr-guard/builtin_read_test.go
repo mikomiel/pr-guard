@@ -4,11 +4,13 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/adapter"
+	"github.com/mikomiel/pr-guard/internal/contract"
 )
 
 const pullReply = `{"number":7,"state":"open","merged":false,"draft":false,"head":{"sha":"0123456789abcdef0123456789abcdef01234567"},"base":{"ref":"main"}}`
@@ -133,12 +136,107 @@ func TestBackendStopsRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			waitAdapter(t, cmd, func() {})
-			const refused = `{"version":1,"outcome":"refused","reason":"backend_unavailable"}` + "\n"
-			if !cmd.ProcessState.Success() || out.String() != refused {
+			if cmd.ProcessState.ExitCode() != 130 || out.Len() != 0 {
 				t.Errorf("backend: %v, stdout %q", cmd.ProcessState, out.String())
 			}
 			if pid > 0 && syscall.Kill(pid, 0) != syscall.ESRCH {
 				t.Errorf("the token command %d still runs", pid)
+			}
+		})
+	}
+}
+
+// Canceling a built-in read or wait_event returns canceled (exit 130) instead
+// of refused: backend_unavailable.
+func TestBuiltInReadCanceled(t *testing.T) {
+	const canceledOut = `{"version":1,"outcome":"canceled"}` + "\n"
+	for _, tc := range []struct {
+		name      string
+		operation string
+		args      string
+		signal    os.Signal
+	}{
+		{"status SIGTERM", "status", `{"pull_request":7}`, syscall.SIGTERM},
+		{"status SIGINT", "status", `{"pull_request":7}`, syscall.SIGINT},
+		{"status SIGHUP", "status", `{"pull_request":7}`, syscall.SIGHUP},
+		{"wait_event SIGTERM", "wait_event", `{"pull_request":7,"after":0,"timeout_ms":60000,"until":"settled"}`, syscall.SIGTERM},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.signal == syscall.SIGHUP && signal.Ignored(syscall.SIGHUP) {
+				t.Skip("SIGHUP is ignored")
+			}
+			asked, release := make(chan struct{}, 4), make(chan struct{})
+			path := forgeConfig(t, "", func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Path, "/pulls/7") && !strings.Contains(r.URL.Path, "/reviews") {
+					io.WriteString(w, pullReply)
+					return
+				}
+				asked <- struct{}{}
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
+			})
+			t.Cleanup(func() { close(release) })
+			cmd := exec.Command(os.Args[0], "read", "--config", path, tc.operation)
+			cmd.Stdin = strings.NewReader(tc.args)
+			var out, diag bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &out, &diag
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { cmd.Process.Kill() })
+			select {
+			case <-asked:
+			case <-time.After(10 * time.Second):
+				t.Fatal("request did not reach forge")
+			}
+			if err := cmd.Process.Signal(tc.signal); err != nil {
+				t.Fatal(err)
+			}
+			waitAdapter(t, cmd, func() {})
+			if cmd.ProcessState.ExitCode() != 130 || out.String() != canceledOut || diag.String() != "pr-guard: canceled\n" {
+				t.Errorf("exit %d, stdout %q, stderr %q", cmd.ProcessState.ExitCode(), out.String(), diag.String())
+			}
+		})
+	}
+	for _, op := range []contract.Operation{contract.Status, contract.WaitEvent} {
+		t.Run("program "+string(op), func(t *testing.T) {
+			asked, release := make(chan struct{}, 4), make(chan struct{})
+			path := forgeConfig(t, "", func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Path, "/pulls/7") && !strings.Contains(r.URL.Path, "/reviews") {
+					io.WriteString(w, pullReply)
+					return
+				}
+				asked <- struct{}{}
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
+			})
+			t.Cleanup(func() { close(release) })
+			p, err := adapter.NewBuiltIn(t.Context(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var failures bytes.Buffer
+			p.Failures = &failures
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			req := contract.Request{Version: 1, Operation: op, PullRequest: 7}
+			if op == contract.WaitEvent {
+				req.TimeoutMS, req.Until = 60000, contract.UntilSettled
+			}
+			done := make(chan contract.Response, 1)
+			go func() { done <- p.Read(ctx, req) }()
+			select {
+			case <-asked:
+			case <-time.After(10 * time.Second):
+				t.Fatal("request did not reach forge")
+			}
+			cancel()
+			if res := <-done; res.Outcome != contract.Canceled || failures.Len() != 0 {
+				t.Errorf("got %+v, failures %q", res, failures.String())
 			}
 		})
 	}

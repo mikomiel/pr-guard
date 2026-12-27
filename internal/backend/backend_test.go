@@ -3,12 +3,14 @@ package backend
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/mikomiel/pr-guard/internal/config"
+	"github.com/mikomiel/pr-guard/internal/contract"
 )
 
 func watch() (context.Context, context.CancelFunc) {
@@ -69,4 +71,46 @@ func TestCheckConfig(t *testing.T) {
 			t.Errorf("%q: %v", path, err)
 		}
 	}
+}
+
+func TestServeCanceledRead(t *testing.T) {
+	cfg := &config.Config{Repositories: []config.Repository{{Alias: "alpha"}}}
+	t.Run("canceled read returns context.Canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		var out bytes.Buffer
+		err := Serve(cfg, strings.NewReader(`{"version":1,"operation":"lanes","arguments":{}}`), &out,
+			func() (context.Context, context.CancelFunc) { return ctx, cancel })
+		if !errors.Is(err, context.Canceled) || out.Len() != 0 {
+			t.Fatalf("err=%v, out=%q", err, out.String())
+		}
+	})
+	t.Run("deadline on read returns backend_unavailable", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 0)
+		defer cancel()
+		var out bytes.Buffer
+		err := Serve(cfg, strings.NewReader(`{"version":1,"operation":"status","arguments":{"pull_request":1}}`), &out,
+			func() (context.Context, context.CancelFunc) { return ctx, cancel })
+		const refused = `{"version":1,"outcome":"refused","reason":"backend_unavailable"}` + "\n"
+		if err != nil || out.String() != refused {
+			t.Fatalf("err=%v, out=%q", err, out.String())
+		}
+	})
+	t.Run("canceled write still writes reply", func(t *testing.T) {
+		old := workspaces[contract.OpPrepare]
+		t.Cleanup(func() { workspaces[contract.OpPrepare] = old })
+		workspaces[contract.OpPrepare] = func(context.Context, *config.Config, request) (contract.Response, error) {
+			return contract.Response{Outcome: contract.Uncertain}, nil
+		}
+		writeCfg := &config.Config{Forge: &config.Forge{Kind: "forgejo"}}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		var out bytes.Buffer
+		err := Serve(writeCfg, strings.NewReader(`{"version":1,"operation":"prepare","arguments":{}}`), &out,
+			func() (context.Context, context.CancelFunc) { return ctx, cancel })
+		const want = `{"version":1,"outcome":"uncertain"}` + "\n"
+		if err != nil || out.String() != want {
+			t.Fatalf("err=%v, out=%q", err, out.String())
+		}
+	})
 }

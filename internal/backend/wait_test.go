@@ -3,6 +3,7 @@
 package backend
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/config"
+	"github.com/mikomiel/pr-guard/internal/contract"
 )
 
 const nextHead = "89abcdef0123456789abcdef0123456789abcdef"
@@ -263,5 +265,48 @@ func TestWaitArguments(t *testing.T) {
 	}
 	if got := ask(t, cfg, "wait_event", `{"repository":"other","pull_request":7,`+settle+`}`); !strings.Contains(got, `"field":"repository"`) {
 		t.Error(got)
+	}
+}
+
+// If isSettled aborts on context deadline or cancellation during the final poll,
+// await must not report a timeout.
+func TestWaitSettledFinalPollContextDone(t *testing.T) {
+	shortPolls(t, time.Millisecond)
+	for name, kind := range map[string]string{
+		"deadline": "deadline",
+		"canceled": "canceled",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var cancel context.CancelFunc
+			f := &waitForge{head: head, state: "open", required: "pending", code: map[string]int{}}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/reviews") {
+					if kind == "canceled" {
+						cancel()
+					}
+					<-r.Context().Done()
+					return
+				}
+				f.serve(w, r)
+			}))
+			t.Cleanup(server.Close)
+			cfg, _ := load(t, strings.Replace(forgeFile(server.URL, "%TOKEN%"), `"test", "build"`, `"test"`, 1))
+			ctx := t.Context()
+			if kind == "deadline" {
+				ctx, cancel = context.WithTimeout(ctx, 50*time.Millisecond)
+			} else {
+				ctx, cancel = context.WithCancel(ctx)
+			}
+			defer cancel()
+			reader, token, err := connect(ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := await(ctx, cfg, reader, cfg.Repositories[0], token,
+				waitArguments{PullRequest: 7, Until: contract.UntilSettled}, time.Now().Add(-time.Millisecond))
+			if got != unavailable {
+				t.Errorf("got %+v, want unavailable", got)
+			}
+		})
 	}
 }

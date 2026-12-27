@@ -113,7 +113,7 @@ func await(ctx context.Context, cfg *config.Config, reader forge.Reader, reposit
 		if last {
 			// A timeout names the head at the end of the wait, and says that
 			// nothing happened.
-			if lost != nil {
+			if lost != nil || ctx.Err() != nil {
 				return unavailable
 			}
 			return event(contract.EventTimeout)
