@@ -6,10 +6,10 @@ Status: accepted by the maintainer on 2026-12-22 for
 leases. With a
 [backend program](../contract.md#backend-programs), `claim`, `publish`, `refresh`,
 `resolve` and `retire` are tools and the adapter sends `release`. The
-[built-in backend](../cli.md#workspaces) implements `claim`, `release`, the leases, the
-part for #17 (`wait_event`), the part for #18 (`publish`) and `retire`, the part for
-#20, as [decided on 2026-12-24](#decided-on-2026-12-24). It implements the part for
-#19 (`refresh` and `resolve`).
+[built-in backend](../cli.md#workspaces) implements `claim`, `release`, the leases and the
+parts for #15 (the pull request of `publish`), #16 (`hold` and `release_hold`), #17
+(`wait_event`), #18 (`publish`, as [decided on 2026-12-24](#decided-on-2026-12-24)), #19
+(`refresh` and `resolve`) and #20 (`retire`).
 
 ## Problem
 
@@ -132,8 +132,8 @@ looks for the effect and acts only if it is missing. The pull request step of
 `publish` is not such a write: it stays part of the record of `publish`.
 
 There is no separate operation to inspect or continue a publication. Before each
-claim, preview and write, the backend compares the record with the workspace and the
-remote, and closes the record if they prove the result. The
+claim and preview, and before a write that needs the result, the backend compares the record
+with the workspace and the remote, and closes the record if they prove the result. The
 [contract](../contract.md#an-unfinished-publication) lists the evidence. What is left is
 a commit that exists only in the workspace. The way out is one of these requests:
 
@@ -236,8 +236,16 @@ the workspace is gone.
 
 Use two principals and synthetic Git state. The tests of the built-in backend are in
 [`internal/backend`](../../internal/backend/ownership_test.go) and
-[`internal/workspace`](../../internal/workspace/create_test.go). The rows for #15, #16
-and #20 need operations that they do not cover.
+[`internal/workspace`](../../internal/workspace/create_test.go). For the rows of #15, #16
+and #20, see also:
+
+- #15: `TestPublishLostCreate` and `TestPublishLostDescription` in `internal/backend`.
+- #16: `TestHoldDroppedReplies` and `TestHoldRefused` in `internal/backend`. No test shows
+  that `claim` and `publish` go on after a lost reply to a hold. The contract has no
+  operation to comment or to rerun.
+- #20: `TestRetire` and `TestRetireRecreatable` in `internal/backend`, and
+  `TestRetireRefused`, `TestRetireCommits`, `TestRetireKilled` and `TestRetireAfterKill`
+  in `internal/workspace`. No test calls `retire` as another principal.
 
 | Area | Must show |
 | --- | --- |

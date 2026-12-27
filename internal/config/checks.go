@@ -28,10 +28,11 @@ const (
 	ReadLimit  = 30 * time.Second // Of one read of the remote branch.
 	// For tokens, fetch, commit, pull request and the stop of each check.
 	writeMargin = 30 * time.Second
-	// The checks of one publication get the rest, 3m. They must leave the time
-	// of the push and of one read before and after it.
+	// The checks and the text command of one publication get the rest, 3m. They
+	// must leave the time of the push and of one read before and after it.
 	checksLimit = WriteLimit - PushLimit - 2*ReadLimit - writeMargin
 	// A publication runs each check before the commit and before the push.
+	// parseScan adds the runs on the texts.
 	checkRuns = 2
 )
 

@@ -835,8 +835,9 @@ never publish a later edit.
 The backend records the request and the expected tip before the first effect. It
 records the commit before the push, or proves afterwards from the record, including the
 content, that the commit in the workspace is the recorded one. If no write is running,
-it compares this record with the workspace and the remote before each claim, preview and
-write:
+it compares this record with the workspace and the remote before each claim and preview,
+and before a write that needs the result. A `hold` or `release_hold` does not compare and
+is refused while the record is open:
 
 | Evidence | Meaning |
 | --- | --- |

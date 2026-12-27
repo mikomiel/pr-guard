@@ -21,8 +21,8 @@
 //	   {"path":"old.txt","mode":"000000"}]}]}
 //
 // The secret scan also judges the texts of a publication and the reason of a
-// hold. They are files below files/ with the name of their field, title, body or
-// reason, and no commit is listed:
+// hold. They are files below files/ with the name of their field: title, body,
+// reason or the message of a text command. No commit is listed:
 //
 //	{"version":1,"check":"scan","stage":"check","repository":"/path/clone.git",
 //	 "commits":[],"texts":[{"field":"title","file":"files/title"}]}
