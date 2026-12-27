@@ -24,6 +24,12 @@ var (
 	ErrNotConfirmed = errors.New("the workspace is not in the confirmed state")
 	// ErrInUse also stands for a check that could not tell.
 	ErrInUse = errors.New("a program uses the files of the workspace")
+	// ErrNoOwnCommits says that the workspace made no commit of its own.
+	ErrNoOwnCommits = errors.New("the workspace has no commit of its own")
+	// ErrNotLanded says that the target branch does not have the work yet.
+	ErrNotLanded = errors.New("the work has not landed in the target branch")
+	// ErrPullOpen says that a pull request from the workspace branch is open.
+	ErrPullOpen = errors.New("the workspace has an open pull request")
 
 	// ErrMerging is the ErrPending of a refresh that was interrupted. Only a
 	// refresh ends it.
@@ -49,6 +55,9 @@ type removal struct {
 	Unfinished bool `json:"unfinished,omitzero"`
 	// Delete says that the last look has passed, so only deleting is left.
 	Delete bool `json:"delete,omitzero"`
+	// Cleanup marks a removal started by Clean, so a repeat of Clean finishes
+	// it while an agent's interrupted retire stays unresolved.
+	Cleanup bool `json:"cleanup,omitzero"`
 }
 
 // Guard is what only the caller of Retire can do before the removal, under the
@@ -145,7 +154,14 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 			return none, ErrUncertain
 		}
 	}
-	_, tip, err := FetchTarget(ctx, git, setup.StateDir, setup.Remote)
+	return j.remove(ctx, records, dir, guard)
+}
+
+// remove runs the shared removal checks, records Removal, moves and re-checks
+// the workspace under lock, writes the retired note, and deletes it.
+func (j *retiring) remove(ctx context.Context, records *store.Dir, dir fs.FileInfo, guard Guard) (contract.Retired, error) {
+	var none contract.Retired
+	_, tip, err := FetchTarget(ctx, j.git, j.setup.StateDir, j.setup.Remote)
 	var rewritten *RewrittenError
 	switch {
 	case errors.As(err, &rewritten):
@@ -154,8 +170,8 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 		return none, unavailable(err)
 	}
 	// With discard, the record stays as it is: what Settle closes, no later
-	// request would know to keep.
-	if t.entry.unresolved() && discard == "" {
+	// request would know to keep. Clean rejects unresolved writes before remove.
+	if !j.requireOwn && j.entry.unresolved() && j.discard == "" {
 		if err := j.unfinished(ctx, records, tip, guard); err != nil {
 			return none, err
 		}
@@ -163,25 +179,31 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 	if err := guard.Pulls(ctx); err != nil {
 		return none, err
 	}
-	first, err := j.look(ctx, tip, handle, j.admin())
+	first, err := j.look(ctx, tip, j.handle, j.admin())
 	if err != nil {
 		return none, err
 	}
-	if err := j.free(ctx, handle); err != nil {
+	if err := j.free(ctx, j.handle); err != nil {
 		return none, err
 	}
 
-	before := t.entry
-	t.entry.Unresolved, t.entry.Removal = true, &removal{Kept: first.kept, Root: inode(dir), Unfinished: before.Unresolved}
-	if err := t.accept(); err != nil {
+	before := j.entry
+	j.entry.Unresolved = true
+	j.entry.Removal = &removal{Kept: first.kept, Root: inode(dir), Unfinished: before.Unresolved, Cleanup: j.requireOwn}
+	if j.requireOwn {
+		j.entry.Holder, j.entry.LeaseEnd = "", time.Time{}
+		if j.lock.Write(recordVersion, j.entry) != nil {
+			return none, ErrUncertain
+		}
+	} else if err := j.accept(); err != nil {
 		return none, err
 	}
 	step("recorded")
 	last, err := j.lookAway(ctx, tip)
-	if err == nil && discard != "" {
+	if err == nil && j.discard != "" {
 		var scan Scan
 		if guard.Scan != nil {
-			scan = guard.Scan(j.clone, t.lock.File())
+			scan = guard.Scan(j.clone, j.lock.File())
 		}
 		err = j.save(ctx, &last, scan)
 	}
@@ -189,7 +211,7 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 		err = j.note(last.kept)
 	}
 	// The record of what is kept is written, and nothing has changed since.
-	if err == nil && discard != "" {
+	if err == nil && j.discard != "" {
 		step("noted")
 		var again found
 		if again, err = j.look(ctx, tip, j.away(), j.adminAway()); err == nil && !slices.Equal(again.commits, last.commits) {
@@ -197,13 +219,13 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 		}
 	}
 	if err != nil {
-		if !j.restore() || t.lock.Write(recordVersion, before) != nil {
+		if !j.restore() || j.lock.Write(recordVersion, before) != nil {
 			return j.retired(), fmt.Errorf("%w: %w", ErrUncertain, err)
 		}
 		return none, err
 	}
-	t.entry.Removal.Kept, t.entry.Removal.Delete = last.kept, true
-	if t.lock.Write(recordVersion, t.entry) != nil {
+	j.entry.Removal.Kept, j.entry.Removal.Delete = last.kept, true
+	if j.lock.Write(recordVersion, j.entry) != nil {
 		return j.retired(), ErrUncertain
 	}
 	step("proven")
@@ -329,12 +351,13 @@ type retiredNote struct {
 // retiring is one request that removes a workspace.
 type retiring struct {
 	*turn
-	git     *gitcmd.Runner
-	setup   Setup
-	work    *os.Root // workspace_dir.
-	handle  string
-	clone   string
-	discard string
+	git        *gitcmd.Runner
+	setup      Setup
+	work       *os.Root // workspace_dir.
+	handle     string
+	clone      string
+	discard    string
+	requireOwn bool
 }
 
 // found is what a look saw in a workspace that can be removed.
@@ -502,6 +525,11 @@ func (j *retiring) look(ctx context.Context, tip, name, admin string) (found, er
 		}
 		return none, blocked("the workspace has uncommitted changes", paths)
 	}
+	if j.requireOwn {
+		if err := j.requireLanded(ctx, tip, remote, state.Head); err != nil {
+			return none, err
+		}
+	}
 	// A reset and an expired reflog leave only the record to name these.
 	seen := found{state: state, remote: remote, lost: j.entry.commits()}
 	// Each once, as kept names them.
@@ -515,6 +543,38 @@ func (j *retiring) look(ctx context.Context, tip, name, admin string) (found, er
 		return none, hide(err)
 	}
 	return seen, nil
+}
+
+// requireLanded verifies that head contains at least one commit of its own
+// that has landed in tip, and that any remote branch commits ahead of head have
+// landed as well.
+func (j *retiring) requireLanded(ctx context.Context, tip, remote, head string) error {
+	landing, err := ProveLanded(ctx, j.git, j.clone, Commits{Head: head, Start: j.entry.Base, Target: tip})
+	if err != nil {
+		return Hide(ctx, errRetire, err)
+	}
+	if landing == NoOwnCommits {
+		return ErrNoOwnCommits
+	}
+	if !landing.Landed() {
+		return ErrNotLanded
+	}
+	if remote != contract.TipAbsent && remote != head {
+		on, err := IsAncestor(ctx, j.git, j.clone, remote, head)
+		if err != nil {
+			return Hide(ctx, errRetire, err)
+		}
+		if !on {
+			rl, err := ProveLanded(ctx, j.git, j.clone, Commits{Head: remote, Start: j.entry.Base, Target: tip})
+			if err != nil {
+				return Hide(ctx, errRetire, err)
+			}
+			if !rl.Landed() && rl != NoOwnCommits {
+				return ErrNotLanded
+			}
+		}
+	}
+	return nil
 }
 
 const maxBlocked = 3 // Paths that a problem names.

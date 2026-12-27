@@ -12,6 +12,7 @@
 | `pr-guard read [--version N] NAME` | Runs one [read operation](contract.md#read-operations). |
 | `pr-guard mcp` | Serves one [MCP client](../README.md#connect-an-mcp-client) over stdio. |
 | `pr-guard config check --config FILE` | [Checks the configuration file](#configuration-file). |
+| `pr-guard cleanup --config FILE` | [Removes workspaces whose work has landed](#clean-up-landed-workspaces). |
 | `pr-guard run --config FILE HANDLE PROGRAM [ARG...]` | [Runs a program while it holds the lock of a workspace](#run-a-program-in-a-workspace). |
 | `pr-guard backend --config FILE` | Answers one request as the [built-in backend](#built-in-backend). pr-guard starts it itself. |
 
@@ -583,6 +584,58 @@ git fsck --no-dangling >/dev/null
 
 The commands need `tar`, `xargs` and Git 2.41 or later. Empty directories are not
 saved: if Git does not accept a restored nested repository, run `git init` in it.
+
+#### Clean up landed workspaces
+
+`cleanup` removes every workspace of `principal` whose work is proven landed in
+its target branch, using the same removal route and checks as [`retire`](#retire):
+
+```sh
+pr-guard cleanup --config /etc/pr-guard/config.toml
+```
+
+The command is for the operator. It is not an MCP tool, and no client can run it
+through pr-guard. It needs `[forge]` with `kind = "forgejo"`, the read token
+(no write token), `state_dir`, `workspace_dir` and `principal`, Linux or macOS,
+and the account of the MCP server. There is no force or discard option, and no
+remote branch is deleted.
+
+It removes a workspace only when it has at least one commit of its own that has
+landed in `target_branch` (as an ancestor or with the same result), and when any
+commits on the remote branch of the workspace ahead of `HEAD` have landed too. It
+deletes ignored files listed in [`recreatable`](#files-that-can-be-created-again)
+and writes `retired/<handle>.json` below `state_dir`, just like `retire`.
+
+It keeps a workspace when:
+
+- it has no commit of its own, or its work has not landed in `target_branch`;
+- it has uncommitted changes (including ones that `git status` hides), local-only
+  commits, non-recreatable ignored files, a submodule repository, or an unfinished
+  merge, rebase or pick;
+- a connection holds a live lease, or a write or program holds its lock;
+- an earlier `prepare`, `publish`, `refresh` or `retire` is unresolved, or a
+  merge with conflicts is held;
+- a pull request from its branch is open, into any branch;
+- a program uses its files, or pr-guard cannot tell (see
+  [the limits of this check](../SECURITY.md));
+- it belongs to another principal;
+- Git, the workspace record, the forge or a complete pull request list cannot be
+  read, or its repository is no longer configured.
+
+Each workspace is locked, read again and checked before removal, and checked again
+under its lock after moving the directory out of place. If a run is killed, run
+`cleanup` again to finish an interrupted cleanup removal or restore the workspace
+and decide again. An interrupted `retire` stays unresolved and is left for
+`retire`.
+
+`cleanup` writes JSON to stdout with `outcome`, `removed` (each removed
+workspace with `repository`, `handle` and `kept`) and `kept` (each kept
+workspace with `handle`, `repository`, `reason` and, when a check or removal
+failed, `failed: true`). A failure on one workspace does not hide the results of
+the others. It exits with 0 when every workspace was removed or safely kept, 2
+for invalid arguments, 3 when the configuration, token or directories cannot be
+used, 4 (`outcome: "uncertain"`) when at least one workspace failed to be checked
+or removed, and 130 when canceled.
 
 #### Run a program in a workspace
 
@@ -1359,7 +1412,7 @@ Linux and macOS only. It creates the directory when a
 
 - Use a directory on a local disk. Locks and safe replacement of files are not reliable
   on a network file system, and pr-guard will not detect one.
-- Run `doctor` and `read` with the account of the MCP server. A state directory that
+- Run `doctor`, `read` and `cleanup` with the account of the MCP server. A state directory that
   another account creates, also root, is one that the server cannot use.
 - Its parent directory must exist. pr-guard creates the directory and everything
   in it readable only by your account. It does not change the mode of an existing one.

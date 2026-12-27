@@ -1,0 +1,232 @@
+package workspace
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/gitcmd"
+	"github.com/mikomiel/pr-guard/internal/store"
+)
+
+// Kept describes one workspace that Clean left in place and why.
+type Kept struct {
+	Handle     string `json:"handle"`
+	Repository string `json:"repository,omitempty"`
+	Reason     string `json:"reason"`
+	Failed     bool   `json:"failed,omitempty"`
+}
+
+// CleanResult lists every workspace removed and kept by Clean.
+type CleanResult struct {
+	Removed []contract.Retired `json:"removed"`
+	Kept    []Kept             `json:"kept"`
+}
+
+// CleanHooks supplies repository configuration and forge pull-request checks to
+// Clean.
+type CleanHooks struct {
+	Setup func(alias string) (Setup, bool)
+	Pulls func(ctx context.Context, repository, handle string) error
+}
+
+const errCleanupIncomplete = "the removal did not finish cleanly; run cleanup again"
+
+// Clean removes every workspace of principal whose work is proven landed in its
+// target branch, using the same removal route as Retire. Workspaces that cannot
+// be proven safe to remove stay and are returned with their reasons. Only a
+// cancellation of ctx or an unreadable state or workspace root stops the sweep.
+func Clean(ctx context.Context, git *gitcmd.Runner, stateDir, workspaceDir, principal string, hooks CleanHooks) (CleanResult, error) {
+	res := CleanResult{Removed: []contract.Retired{}, Kept: []Kept{}}
+	if !contract.IsAlias(principal) {
+		return res, ErrUnavailable
+	}
+	restrictUmask()
+	records, err := store.Open(stateDir, recordKind)
+	if err != nil {
+		return res, unavailable(err)
+	}
+	defer records.Close()
+	work, err := store.OpenRoot(workspaceDir)
+	if err != nil {
+		return res, unavailable(errWorkspaceDir)
+	}
+	defer work.Close()
+	dirInfo, err := work.Stat(".")
+	if err != nil {
+		return res, unavailable(errWorkspaceDir)
+	}
+	names, err := records.Names()
+	if err != nil {
+		return res, unavailable(err)
+	}
+	for _, handle := range names {
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+		removed, kept, gone, err := cleanOne(ctx, git, records, work, dirInfo, stateDir, workspaceDir, principal, handle, hooks)
+		switch {
+		case err != nil:
+			return res, err
+		case gone:
+			continue
+		case removed != nil:
+			res.Removed = append(res.Removed, *removed)
+		case kept != nil:
+			res.Kept = append(res.Kept, *kept)
+		}
+	}
+	return res, nil
+}
+
+func cleanOne(ctx context.Context, git *gitcmd.Runner, records *store.Dir, work *os.Root, dirInfo fs.FileInfo,
+	stateDir, workspaceDir, principal, handle string, hooks CleanHooks) (*contract.Retired, *Kept, bool, error) {
+	keep := func(repo, reason string, failed bool) (*contract.Retired, *Kept, bool, error) {
+		return nil, &Kept{Handle: handle, Repository: repo, Reason: reason, Failed: failed}, false, nil
+	}
+	entry, err := load(records, handle)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil, true, nil
+	case err != nil:
+		// Never lock or rewrite a record that cannot be read.
+		return keep("", "cannot read the workspace record", true)
+	case entry.Principal != principal:
+		return keep(entry.Repository, "belongs to another principal", false)
+	}
+
+	lock, err := lockShortly(records, handle)
+	switch {
+	case errors.Is(err, store.ErrBusy):
+		return keep(entry.Repository, "a write or program holds the lock of the workspace", false)
+	case err != nil:
+		return keep(entry.Repository, "cannot lock the workspace", true)
+	}
+	defer lock.Close()
+
+	// Re-read the record under its lock before deciding.
+	entry, err = load(records, handle)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil, true, nil
+	case err != nil:
+		return keep("", "cannot read the workspace record", true)
+	case entry.Principal != principal:
+		return keep(entry.Repository, "belongs to another principal", false)
+	}
+
+	wctx, cancel := context.WithTimeout(ctx, createLimit)
+	defer cancel()
+
+	// Finish an interrupted removal started by an earlier cleanup run.
+	if entry.Removal != nil && entry.Removal.Cleanup {
+		j := &retiring{
+			turn:       &turn{lock, entry},
+			git:        git,
+			setup:      Setup{StateDir: stateDir, WorkspaceDir: workspaceDir, Principal: principal},
+			work:       work,
+			handle:     handle,
+			clone:      filepath.Join(stateDir, "clones", entry.Repository+".git"),
+			requireOwn: true,
+		}
+		if entry.Removal.Root != inode(dirInfo) {
+			return keep(entry.Repository, errCleanupIncomplete, true)
+		}
+		if entry.Removal.Delete && j.location(handle) == "" {
+			if err := j.free(wctx, j.away()); err != nil {
+				if ctx.Err() != nil {
+					return nil, nil, false, ctx.Err()
+				}
+				if err == ErrInUse {
+					return keep(entry.Repository, "a program uses the files of the workspace; run cleanup again", true)
+				}
+				return keep(entry.Repository, errUseUnknown.Error(), true)
+			}
+			retired, err := j.delete()
+			if err != nil {
+				return keep(entry.Repository, errCleanupIncomplete, true)
+			}
+			return &retired, nil, false, nil
+		}
+		if !j.restore() {
+			return keep(entry.Repository, errMoved.Error(), true)
+		}
+		entry.Removal, entry.Unresolved = nil, entry.Removal.Unfinished
+		if lock.Write(recordVersion, entry) != nil {
+			return keep(entry.Repository, errCleanupIncomplete, true)
+		}
+	}
+
+	now := time.Now()
+	if entry.cut(now) && lock.Write(recordVersion, entry) != nil {
+		return keep(entry.Repository, "cannot update the workspace record", true)
+	}
+	switch {
+	case entry.holds():
+		return keep(entry.Repository, "a merge with conflicts is held", false)
+	case entry.Merge != nil:
+		return keep(entry.Repository, "a refresh was interrupted", false)
+	case entry.Unpushed != "":
+		return keep(entry.Repository, "the push of a refresh is not confirmed", false)
+	case entry.Removal != nil:
+		return keep(entry.Repository, "an earlier retire is unresolved", false)
+	case entry.Unresolved && entry.Publication == nil:
+		return keep(entry.Repository, "an earlier prepare is unresolved", false)
+	case entry.Unresolved:
+		return keep(entry.Repository, "an earlier publish is unresolved", false)
+	case entry.Holder != "" && entry.LeaseEnd.After(now):
+		return keep(entry.Repository, "a connection holds a live lease", false)
+	}
+
+	setup, ok := hooks.Setup(entry.Repository)
+	if !ok {
+		return keep(entry.Repository, "the repository is not configured", true)
+	}
+	setup.StateDir, setup.WorkspaceDir, setup.Principal = stateDir, workspaceDir, principal
+
+	j := &retiring{
+		turn:       &turn{lock, entry},
+		git:        git,
+		setup:      setup,
+		work:       work,
+		handle:     handle,
+		clone:      filepath.Join(stateDir, "clones", entry.Repository+".git"),
+		requireOwn: true,
+	}
+	retired, err := j.remove(wctx, records, dirInfo, Guard{
+		Pulls: func(ctx context.Context) error {
+			return hooks.Pulls(ctx, entry.Repository, handle)
+		},
+	})
+	if err == nil {
+		return &retired, nil, false, nil
+	}
+	if ctx.Err() != nil && !errors.Is(err, ErrUncertain) {
+		return nil, nil, false, ctx.Err()
+	}
+	var local LocalError
+	switch {
+	case errors.Is(err, ErrUncertain):
+		return keep(entry.Repository, errCleanupIncomplete, true)
+	case errors.Is(err, ErrPullOpen):
+		return keep(entry.Repository, ErrPullOpen.Error(), false)
+	case errors.Is(err, ErrNoOwnCommits):
+		return keep(entry.Repository, ErrNoOwnCommits.Error(), false)
+	case errors.Is(err, ErrNotLanded):
+		return keep(entry.Repository, ErrNotLanded.Error(), false)
+	case errors.As(err, &local):
+		return keep(entry.Repository, local.Error(), false)
+	case errors.Is(err, gitcmd.ErrIndexLocked):
+		return keep(entry.Repository, "the Git index is locked", false)
+	case err == ErrInUse:
+		return keep(entry.Repository, ErrInUse.Error(), false)
+	case errors.Is(err, ErrInUse):
+		return keep(entry.Repository, errUseUnknown.Error(), true)
+	default:
+		return keep(entry.Repository, err.Error(), true)
+	}
+}

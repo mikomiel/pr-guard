@@ -113,9 +113,15 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 			problem = err.Error()
 		}
 		res.Outcome, result = report.Outcome, report
+	case len(args) > 0 && args[0] == "cleanup":
+		var err error
+		result, res.Outcome, err = cleanWorkspaces(ctx, args)
+		if err != nil {
+			problem = err.Error()
+		}
 	case len(args) == 0:
 		problem = "missing command" + helpHint
-	case !slices.Contains([]string{"help", "--help", "-h", "version", "doctor", "tools", "read", "mcp", "config"}, args[0]):
+	case !slices.Contains([]string{"help", "--help", "-h", "version", "doctor", "tools", "read", "mcp", "config", "cleanup"}, args[0]):
 		// Do not echo the argument. It can hold a mistyped secret.
 		problem = "unknown command" + helpHint
 	}
