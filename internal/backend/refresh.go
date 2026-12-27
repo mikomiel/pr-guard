@@ -89,7 +89,13 @@ func (p *publisher) refresh(ctx context.Context) contract.Response {
 	case err != nil:
 		return refusedPreview(err)
 	case conflicts != nil:
-		return p.refreshed(contract.OK, contract.RefreshConflicted, head, conflicts)
+		res := p.refreshed(contract.OK, contract.RefreshConflicted, head, conflicts)
+		// A conflict is ok, so a description that an earlier push has left behind is
+		// written first. That would close the record of an unfinished publication.
+		if s.unfinished {
+			return res
+		}
+		return p.redescribed(ctx, s.record, pull, p.turn.View.Base, s.tip, res)
 	}
 
 	// The checks run before the workspace moves, so that a refusal changes nothing.
@@ -135,7 +141,16 @@ func (p *publisher) refresh(ctx context.Context) contract.Response {
 		if pull != 0 {
 			p.turn.Pull(pull, move.Commit) // Others can have moved the branch.
 		}
-		return p.refreshed(contract.OK, result, move.Commit, nil)
+		// An earlier push can have left the description behind.
+		return p.redescribed(ctx, s.record, pull, target, move.Commit,
+			p.refreshed(contract.OK, result, move.Commit, nil))
+	}
+	// Before the push, so that a repeat knows of the missing write.
+	if p.text != nil && s.record != nil {
+		s.record.Undescribed = true
+		if p.turn.Store(s.record, s.unfinished) != nil {
+			return p.refreshed(contract.Uncertain, result, move.Commit, nil)
+		}
 	}
 	tip, err := publish.Push(ctx, delivery)
 	publishStep("pushed")
@@ -160,7 +175,27 @@ func (p *publisher) refresh(ctx context.Context) contract.Response {
 	if pull != 0 {
 		p.turn.Pull(pull, tip)
 	}
-	return p.refreshed(contract.OK, contract.RefreshUpdated, move.Commit, nil)
+	return p.redescribed(ctx, s.record, pull, target, tip,
+		p.refreshed(contract.OK, contract.RefreshUpdated, move.Commit, nil))
+}
+
+// redescribed ends a refresh with res. It writes the description of the pull
+// request for tip, the head of the remote branch, if the text command still has
+// to. A missing write makes res uncertain. Without a record, pr-guard does not
+// have the texts of the request, so the description stays.
+func (p *publisher) redescribed(ctx context.Context, record *workspace.Pending, pull int64, base, tip string,
+	res contract.Response) contract.Response {
+	if p.undescribed(record) {
+		body, err := p.description(ctx, record, base, tip)
+		if err == nil {
+			err = p.describe(ctx, record, pull, tip, body)
+		}
+		if err != nil {
+			tell(err.Error())
+			res.Outcome = contract.Uncertain
+		}
+	}
+	return res
 }
 
 // publishedPull refuses a workspace whose pull request has ended or whose
@@ -198,6 +233,10 @@ func (p *publisher) publishedPull(ctx context.Context, s settled) (int64, *contr
 			return stop(unmet("The pull request of the publication is not confirmed. " +
 				"Finish it first: call publish with empty paths."))
 		}
+	}
+	// Describe could not choose between them after the push.
+	if p.text != nil && s.record != nil && len(open) > 1 {
+		return stop(ambiguous())
 	}
 	return number(open), nil
 }

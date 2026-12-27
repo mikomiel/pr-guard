@@ -771,7 +771,9 @@ workspace, pushes the commit and opens a pull request if there is none:
 
 An open pull request also keeps its description, with the edits made on the forge, also
 when a publication moves its head. The exception is a backend whose operator has set it
-up to write the description for each head, for example with a command. It can then
+up to write the description for each head, for example with a command. Such a backend can
+also write the commit message and the title of a new pull request from `title`, `body`
+and `inputs`. It can then
 replace the description after `publish`, `refresh` or `resolve` has moved the head, and
 in a repeat that finishes such a write. This replaces edits made on the forge. The title
 stays. The backend reads the head again right before it writes, and never writes a text

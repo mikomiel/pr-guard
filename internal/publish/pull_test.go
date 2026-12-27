@@ -104,7 +104,11 @@ func (f *pullForge) EditPull(_ context.Context, _ string, number int64, title, b
 	if f.editErr != nil {
 		return f.editErr
 	}
-	_, err := f.fake.Edit(int(number), newHead, fake.Edit{Title: &title, Body: &body})
+	change := fake.Edit{Title: &title, Body: &body}
+	if title == "" { // As the forge: the title stays.
+		change.Title = nil
+	}
+	_, err := f.fake.Edit(int(number), newHead, change)
 	return err
 }
 

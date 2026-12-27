@@ -82,21 +82,29 @@ func (w *Writer) CreatePull(ctx context.Context, repo string, pull forge.NewPull
 	return *created.Number, nil
 }
 
-// EditPull sets the title and the description of a pull request.
+// EditPull sets the title and the description of a pull request. With an empty
+// title it sends only the description.
 func (w *Writer) EditPull(ctx context.Context, repo string, number int64, title, body string) error {
 	const what = "edit pull request"
 	parts, err := split(repo)
-	// Forgejo ignores an empty title.
-	if err != nil || number <= 0 || !isTitle(title) {
+	if err != nil || number <= 0 || title != "" && !isTitle(title) {
 		return errors.New(what + ": bad repository name, number or title")
 	}
 	path := w.client.base.JoinPath("api/v1/repos", parts[0], parts[1], "pulls", strconv.FormatInt(number, 10))
-	in := map[string]string{"title": title, "body": body}
+	// Forgejo ignores an empty title.
+	in := map[string]string{"body": body}
+	if title != "" {
+		in["title"] = title
+	}
 	if err := w.send(ctx, what, http.MethodPatch, path, in, nil, http.StatusCreated); err != nil {
 		return err
 	}
 	var got pullReply
-	if _, err := w.client.get(ctx, what, path, &got); err != nil || !got.shows(title, body) {
+	_, err = w.client.get(ctx, what, path, &got)
+	if title == "" && got.Title != nil {
+		title = *got.Title
+	}
+	if err != nil || !got.shows(title, body) {
 		return unknown(ctx, what)
 	}
 	return nil

@@ -90,8 +90,23 @@ type Pending struct {
 	Commit string `json:"commit,omitzero"`
 	// Before has the index entries of the paths until the index has the commit.
 	Before map[string]string `json:"before,omitzero"`
+	// Title and Body are what the text command wrote before the commit. Both are
+	// empty without one.
+	Title string `json:"title,omitzero"`
+	Body  string `json:"body,omitzero"`
+	// Undescribed: a push moves the head, and nothing proves yet that the text
+	// command has described the pull request for it.
+	Undescribed bool `json:"undescribed,omitzero"`
 	// Previous is the closed publication below this one. It has none itself.
 	Previous *Pending `json:"previous,omitzero"`
+}
+
+// Texts are the title and the description that the publication was made with.
+func (p *Pending) Texts() (title, body string) {
+	if p.Title != "" {
+		return p.Title, p.Body
+	}
+	return p.Request.Title, p.Request.Body
 }
 
 // CloneURL returns where Git fetches the repository of this name on a forge.

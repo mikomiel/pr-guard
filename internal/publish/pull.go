@@ -125,10 +125,18 @@ func OpenPull(ctx context.Context, reader forge.Reader, writer forge.Writer, wan
 		if read == pullReads {
 			return result, errNotSeen
 		}
-		select {
-		case <-ctx.Done():
-			return result, ctx.Err()
-		case <-time.After(pullWait):
+		if err := pause(ctx); err != nil {
+			return result, err
 		}
+	}
+}
+
+// pause waits for the forge between two reads.
+func pause(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(pullWait):
+		return nil
 	}
 }
