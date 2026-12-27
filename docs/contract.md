@@ -843,6 +843,10 @@ changed nothing: the forge refused before anything was sent, or it refused the b
 the branch has not changed. The publication is then unfinished, and `problems` says what
 to check. A push without a confirmed end and without this proof stays `uncertain`.
 
+If no time is left for the push after the commit, the answer is `refused` with
+`backend_unavailable`: nothing was sent. A problem names the step that used the time. The
+publication is unfinished.
+
 Without a record, empty `paths` can only confirm a pull request that already exists.
 Otherwise the answer is `requirements_not_met`.
 

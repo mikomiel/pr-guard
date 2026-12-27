@@ -4,6 +4,7 @@ package backend
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"io"
@@ -482,6 +483,29 @@ func TestPublishStopped(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestPublishOutOfTimeAfterCommit(t *testing.T) {
+	f := newPublishing(t)
+	t.Cleanup(func() { afterCommit = func(ctx context.Context) context.Context { return ctx } })
+	afterCommit = func(ctx context.Context) context.Context {
+		ctx, cancel := context.WithTimeout(ctx, config.PushLimit)
+		t.Cleanup(cancel)
+		return ctx
+	}
+	r := f.request()
+	want(t, f.publish("one", r), `"reason":"backend_unavailable"`, "not enough time", ": the commit used it",
+		"Publish it with empty paths")
+	want(t, f.lanes(), `"unresolved":true`)
+	if f.commits() != "1" || f.pushes != 0 {
+		t.Error(f.commits(), f.pushes)
+	}
+	// The way that the answer names works.
+	afterCommit = func(ctx context.Context) context.Context { return ctx }
+	f.published(f.publish("one", finishing(r)))
+	if f.commits() != "1" || f.pushes != 1 {
+		t.Error(f.commits(), f.pushes)
 	}
 }
 

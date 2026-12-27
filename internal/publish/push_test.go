@@ -51,6 +51,7 @@ type pushFixture struct {
 	backend   http.Handler
 	handler   http.Handler // The server: the token, the counter and the backend.
 	down      atomic.Bool
+	slow      atomic.Int64 // A delay of each request, as a time.Duration.
 	// denyPush answers 403 to the request for the refs of a push. gitOnly answers
 	// it to every client that is not Git.
 	denyPush, gitOnly bool
@@ -81,6 +82,7 @@ func newPush(t *testing.T) *pushFixture {
 	f.receive = f.backend.ServeHTTP
 	f.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.sync.Load()
+		time.Sleep(time.Duration(f.slow.Load()))
 		switch {
 		case r.Header.Get("Authorization") != "Basic "+pushHeader || strings.Contains(r.URL.String(), pushToken):
 			w.WriteHeader(http.StatusUnauthorized)
@@ -672,6 +674,18 @@ func TestPushNamesTheStepThatUsedTheTime(t *testing.T) {
 	f.d.Checks, f.d.NoChecks = nil, true
 	expect(reserve-time.Second, "an earlier step")
 	f.d.Checks, f.d.NoChecks = checks, false
+	// Nothing is read or checked for a push that cannot start.
+	f.d.Step = "the commit"
+	f.down.Store(true)
+	expect(pushLimit+readLimit-time.Second, "the commit")
+	f.down.Store(false)
+	// Slow reads of the remote branch use the time, unless the commit left too
+	// little for the checks already.
+	expect(reserve-time.Second, "the commit")
+	f.slow.Store(int64(time.Second))
+	expect(reserve+2*time.Second, "the read of the remote branch")
+	f.slow.Store(0)
+	f.d.Step = ""
 	// The check is cut before the reserve, long before its own limit.
 	f.check("sleep 60")
 	start := time.Now()
@@ -755,13 +769,13 @@ func TestPushResult(t *testing.T) {
 		}, tip: func(*pushFixture) string { return "" }, want: ErrUnknown},
 		"stopped after the server took it": {arrange: func(f *pushFixture, cancel context.CancelFunc) {
 			f.receive = f.abort(cancel)
-		}, tip: pushed},
+		}, tip: func(*pushFixture) string { return "" }, want: ErrUnknown},
 		"stopped before the server took it": {arrange: func(f *pushFixture, cancel context.CancelFunc) {
 			f.receive = func(http.ResponseWriter, *http.Request) {
 				cancel()
 				panic(http.ErrAbortHandler)
 			}
-		}, tip: absent, want: ErrUnknown, missing: true},
+		}, tip: func(*pushFixture) string { return "" }, want: ErrUnknown, missing: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newPush(t)
