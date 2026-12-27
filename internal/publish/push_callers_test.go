@@ -26,7 +26,6 @@ func TestPushCallers(t *testing.T) {
 		`internal/publish/push.go Push`:          1, // Its declaration.
 		// The test backend, which the program does not import.
 		`internal/sandbox/forge/forge.go Push`: 1, // Its own method.
-		`internal/sandbox/publish.go "push"`:   2,
 	}
 	got := map[string]int{}
 	root := filepath.Join("..", "..")

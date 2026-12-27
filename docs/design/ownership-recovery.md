@@ -6,16 +6,16 @@ Status: accepted by the maintainer on 2026-12-22 for
 leases. With a
 [backend program](../contract.md#backend-programs), `claim`, `publish`, `refresh`,
 `resolve` and `retire` are tools and the adapter sends `release`. The
-[built-in backend](../cli.md#workspaces) and the synthetic
-[test backend](../../internal/sandbox/ownership.go) implement `claim`, `release` and the
-leases. The test backend also implements the part for #18, as
-[decided on 2026-12-24](#decided-on-2026-12-24). The backend parts for #17, #19 and #20
-do not exist yet.
+[built-in backend](../cli.md#workspaces) implements `claim`, `release`, the leases, the
+part for #17 (`wait_event`) and the part for #18 (`publish`), as
+[decided on 2026-12-24](#decided-on-2026-12-24). It does not implement `refresh`,
+`resolve` or `retire`, which are the parts for #19 and #20. Its `claim` and `preview`
+do not settle an unfinished publication yet.
 
 ## Problem
 
-The adapter gives each connection a random label, and the test backend records
-that label as the owner of a workspace. The label ends with the connection.
+The adapter gives each connection a random label. A backend that records only that
+label as the owner of a workspace loses the owner when the connection ends.
 After a disconnect the files and commits still exist, but every request for
 them is refused. No client can then reconcile a publication (#18), continue a
 watch (#17) or retire the workspace (#20).
@@ -233,7 +233,10 @@ the workspace is gone.
 
 ## Tests
 
-Use two principals and synthetic Git state.
+Use two principals and synthetic Git state. The tests of the built-in backend are in
+[`internal/backend`](../../internal/backend/ownership_test.go) and
+[`internal/workspace`](../../internal/workspace/create_test.go). The rows for #15, #16
+and #20 need operations that they do not cover.
 
 | Area | Must show |
 | --- | --- |

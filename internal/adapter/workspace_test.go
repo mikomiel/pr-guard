@@ -304,6 +304,13 @@ func TestWriteLimits(t *testing.T) {
 		t.Errorf("the program still runs: %v", err)
 	}
 
+	// A publication that reached its limit is uncertain, and nothing repeats it.
+	p, dir = testProgram(t, `echo run >> "$d/runs"; exec sleep 30`)
+	r = p.call(t.Context(), programRequest{Version: 1, Operation: contract.OpPublish}, 300*time.Millisecond)
+	if runs, err := os.ReadFile(filepath.Join(dir, "runs")); err != nil || r.Outcome != contract.Uncertain || string(runs) != "run\n" {
+		t.Errorf("publish after the time limit: %+v, runs %q, %v", r, runs, err)
+	}
+
 	p, dir = testProgram(t, `touch "$d/started"`)
 	for range cap(p.slots) {
 		p.slots <- struct{}{}

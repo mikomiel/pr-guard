@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -114,7 +115,8 @@ func TestCreate(t *testing.T) {
 	got, err := Create(t.Context(), f.git, f.setup, testLabel, tip)
 	f.do(err)
 	path := filepath.Join(f.setup.WorkspaceDir, got.Handle)
-	if got.Repository != "sample" || got.Base != tip || got.Path != path || !strings.HasPrefix(got.Handle, "work-") {
+	// A random name does not show how many workspaces others have.
+	if got.Repository != "sample" || got.Base != tip || got.Path != path || !regexp.MustCompile(`^work-[a-z2-7]{26}$`).MatchString(got.Handle) {
 		t.Fatalf("got %+v", got)
 	}
 	content, err := os.ReadFile(filepath.Join(path, "note"))
@@ -146,6 +148,12 @@ func TestCreate(t *testing.T) {
 	f.do(err)
 	if second.Base != next || second.Handle == got.Handle || f.output(path, "rev-parse", "HEAD") != tip {
 		t.Errorf("second = %+v", second)
+	}
+	// An edit and its stage stay in one workspace.
+	f.do(os.WriteFile(filepath.Join(path, "note"), []byte("edited\n"), 0o600))
+	f.output(path, "add", "note")
+	if f.output(second.Path, "show", ":note") != "hello" || f.output(second.Path, "status", "--porcelain") != "" {
+		t.Error("the workspaces share files or an index")
 	}
 }
 

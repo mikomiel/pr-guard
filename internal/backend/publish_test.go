@@ -46,6 +46,11 @@ type publishing struct {
 	denyPush int
 	// unknownWriter answers 401 to every request with the write token.
 	unknownWriter bool
+	// blankCreate creates without the description. edit answers for a change of
+	// a description, and receive for a push. take is the server of Git.
+	blankCreate bool
+	edit        func(apply func(), w http.ResponseWriter)
+	receive     func(take http.Handler, w http.ResponseWriter, r *http.Request)
 }
 
 func newPublishing(t *testing.T) *publishing {
@@ -85,6 +90,10 @@ func newPublishing(t *testing.T) *publishing {
 				return
 			}
 			f.pushes++
+			if f.receive != nil {
+				f.receive(backend, w, r)
+				return
+			}
 		}
 		backend.ServeHTTP(w, r)
 	}))
@@ -186,12 +195,24 @@ func (f *publishing) api(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		if f.blankCreate {
+			in["body"] = ""
+		}
 		f.pulls = append(f.pulls, fakePull{title: in["title"], body: in["body"], branch: in["head"], head: f.remote()})
 		if f.loseCreate {
 			panic(http.ErrAbortHandler)
 		}
 		w.WriteHeader(http.StatusCreated)
 		answer = f.entry(len(f.pulls) - 1)
+	case r.Method == http.MethodPatch:
+		var in map[string]string
+		n, _ := strconv.Atoi(strings.TrimPrefix(path, "pulls/"))
+		if raw, _ := io.ReadAll(r.Body); json.Unmarshal(raw, &in) != nil || n < 1 || n > len(f.pulls) || f.edit == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		f.edit(func() { f.pulls[n-1].title, f.pulls[n-1].body = in["title"], in["body"] }, w)
+		return
 	case path == "pulls":
 		list := []any{}
 		for i := range f.pulls {
@@ -302,6 +323,9 @@ func TestPublish(t *testing.T) {
 	f := newPublishing(t)
 	r := f.request()
 	f.published(f.publish("one", r))
+	if parent, main := f.out("-C", f.dir, "rev-parse", "HEAD^"), f.out("-C", "owner/name.git", "rev-parse", "main"); parent != f.base || main != f.base {
+		t.Error("the parent or the target branch:", parent, main)
+	}
 	if got := f.out("-C", f.dir, "log", "-1", "--format=%an <%ae>|%cn|%B"); got !=
 		"agent <agent@pr-guard.invalid>|agent|Add a file\n\nBecause." {
 		t.Errorf("%q", got)
@@ -489,7 +513,9 @@ func TestPublishLostPush(t *testing.T) {
 func TestPublishLostCreate(t *testing.T) {
 	f := newPublishing(t)
 	f.loseCreate = true
-	f.published(f.publish("one", f.request())) // A read finds it.
+	r := f.request()
+	f.published(f.publish("one", r)) // A read finds it.
+	f.published(f.publish("one", r))
 }
 
 func TestPublishBranchMovedAfterCommit(t *testing.T) {
@@ -622,6 +648,10 @@ func TestPublishHeadNotMoved(t *testing.T) {
 		t.Error(got)
 	}
 	f.nothing(got)
+	if err := os.Remove(lock + ".lock"); err != nil {
+		t.Fatal(err)
+	}
+	f.published(f.publish("one", r))
 }
 
 // A branch with more than the commit is not the publication.
