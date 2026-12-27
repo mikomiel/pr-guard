@@ -434,8 +434,8 @@ branch, and the text command.
 
 [`retire`](contract.md#retire) removes a workspace: its directory, its entry in the
 private clone and its record. It needs `[forge]` with the read token, `state_dir`,
-`workspace_dir` and `principal`, no write token, and Git to be done with the workspace.
-No remote branch is deleted.
+`workspace_dir` and `principal`, and Git to be done with the workspace. It needs a write
+token only to [delete the remote branch](#delete-the-remote-branch), which is off by default.
 
 It removes nothing, and says why, while:
 
@@ -484,6 +484,21 @@ holds also if you have moved `HEAD` away from the commit: `publish` with empty `
 closes the publication without it. If Git no longer has the recorded commit, and neither
 branch brings it back, `publish` answers `unresolved`, `claim` and `preview` still work,
 and `retire` removes the workspace only with `discard`.
+
+##### Delete the remote branch
+
+With `delete_landed_branch = true` in a [repository](#configuration-file), `retire` also
+deletes the remote branch of the workspace, after the files and only if:
+
+- the server confirmed that `publish` created it, which a lost reply can prevent;
+- its work [has landed](contract.md#retire) in the target branch;
+- no open pull request has it as head or base.
+
+pr-guard reads the pull requests and the tip again right before the deletion, which names
+the proven commit. It does not see a pull request that opens after that read. A branch that
+has moved stays, and `kept` names it. If the forge refuses, the branch stays and `retire`
+succeeds. If the pull requests cannot all be read, `retire` is refused, or `uncertain` after
+the files are gone. Then, and after a lost reply, repeat the request.
 
 ##### Files that can be created again
 
@@ -913,6 +928,7 @@ alias = "sample"
 | `repositories.checks` | Only with `[forge]`. Names from `[[checks]]`, each once, in the order in which they run. It can be absent. |
 | `repositories.secret_scan` | Only with `[forge]`. The [choice about the secret scan](#checks): one of the names in this entry's `checks`, or `"off"`. It can be absent. |
 | `repositories.recreatable` | Only with `[forge]`. 1 to 50 different names or relative paths of [ignored files that can be created again](#files-that-can-be-created-again), so `retire` may delete them. Each has at most 255 bytes, no `*`, `?`, `[`, `\` or control character, no `/` at the start or end, and no `.`, `..` or `.git` part. It can be absent. |
+| `repositories.delete_landed_branch` | Only with `[forge]`. `true` lets `retire` [delete the remote branch](#delete-the-remote-branch) of landed work. It needs `kind = "forgejo"` and `forge.write_token`. The default is `false`. |
 | `repositories.text` | Only with `[forge]`. The name of the [text command](#text-command) in `[[checks]]`. It can be absent. |
 | `repositories.target_branch` | Only with `[forge]`. The branch that changes are for, as a Git branch name without `refs/heads/`. The default is `main`. |
 | `repositories.max_workspaces` | Only with `[forge]`. How many workspaces the repository may have, from 1 to 1000. The default is 20. |
@@ -931,9 +947,9 @@ and the permissions are not checked at all.
 The built-in backend reads the forge of this table. The token must be able to
 read the configured repositories and their pull requests. On Forgejo, the tested scope
 is `read:repository`, and [holds](#holds) need more. For GitHub, see [below](#github).
-Only [`publish`](#publish), [`refresh`](#refresh) and [`hold` and `release_hold`](#holds)
-write, with `write_token`. On Forgejo, `publish` and `refresh` need the scope
-`write:repository` for it.
+Only [`publish`](#publish), [`refresh`](#refresh), [`hold` and `release_hold`](#holds) and,
+if you allow it, [`retire`](#delete-the-remote-branch) write, with `write_token`. On
+Forgejo, all but the holds need the scope `write:repository` for it.
 pr-guard uses no proxy from the environment.
 
 ```toml

@@ -49,6 +49,9 @@ type removal struct {
 	Unfinished bool `json:"unfinished,omitzero"`
 	// Delete says that the last look has passed, so only deleting is left.
 	Delete bool `json:"delete,omitzero"`
+	// Branch is the tip of the remote branch if it can be deleted: the work up to
+	// this commit has landed. Empty: the branch stays.
+	Branch string `json:"branch,omitzero"`
 }
 
 // Guard is what only the caller of Retire can do before the removal, under the
@@ -65,6 +68,13 @@ type Guard struct {
 	// holds, or nil if the operator wants none. The programs that it starts hold
 	// lock open.
 	Scan func(clone string, lock *os.File) Scan
+	// Used reports whether an open pull request has the remote branch as its head
+	// or its base. An error says that not all of them were read.
+	Used func(ctx context.Context) (bool, error)
+	// Delete deletes the remote branch if it is at tip and returns where it is
+	// then, or contract.TipAbsent. After an error that is not known. The programs
+	// that it starts hold lock open. nil: the operator does not allow it.
+	Delete func(ctx context.Context, tip string, lock *os.File) (string, error)
 }
 
 var step = func(string) {} // Tests act between two steps.
@@ -130,7 +140,7 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 				if err := j.free(ctx, j.away()); err != nil {
 					return none, err
 				}
-				return j.delete()
+				return j.delete(ctx, guard)
 			// The archive can still be there. The record must go on naming it.
 			case !errors.Is(err, fs.ErrNotExist):
 				return j.retired(), ErrUncertain
@@ -178,6 +188,10 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 	}
 	step("recorded")
 	last, err := j.lookAway(ctx, tip)
+	branch := ""
+	if err == nil {
+		branch, err = j.deletable(ctx, tip, last, guard)
+	}
 	if err == nil && discard != "" {
 		var scan Scan
 		if guard.Scan != nil {
@@ -202,12 +216,57 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 		}
 		return none, err
 	}
-	t.entry.Removal.Kept, t.entry.Removal.Delete = last.kept, true
+	t.entry.Removal.Kept, t.entry.Removal.Delete, t.entry.Removal.Branch = last.kept, true, branch
 	if t.lock.Write(recordVersion, t.entry) != nil {
 		return j.retired(), ErrUncertain
 	}
 	step("proven")
-	return j.delete()
+	return j.delete(ctx, guard)
+}
+
+// deletable returns the tip of the remote branch if it can be deleted after the
+// workspace: pr-guard created the branch, its tip has landed, kept does not need
+// it and no open pull request uses it. Otherwise it returns "".
+func (j *retiring) deletable(ctx context.Context, tip string, seen found, guard Guard) (string, error) {
+	if guard.Delete == nil || !j.entry.BranchCreated || seen.remote == contract.TipAbsent ||
+		slices.Contains(seen.kept, contract.Kept{Kind: contract.KeptBranch, Name: Branch(j.handle)}) {
+		return "", nil
+	}
+	// An error leaves Unknown, which proves nothing.
+	l, _ := ProveLanded(ctx, j.git, j.clone, Commits{Head: seen.remote, Start: j.entry.Base, Target: tip})
+	if !l.Landed() {
+		return "", nil
+	}
+	if used, err := guard.Used(ctx); err != nil || used {
+		return "", err
+	}
+	return seen.remote, nil
+}
+
+// deleteBranch deletes the remote branch at the proven tip. A branch that has moved
+// since stays, and kept names it. An error says that the end is not known.
+func (j *retiring) deleteBranch(ctx context.Context, guard Guard) error {
+	proven := j.entry.Removal.Branch
+	if proven == "" || guard.Delete == nil {
+		return nil
+	}
+	now, _, err := j.setup.Remote.Tip(ctx, j.git, gitcmd.Repo{Dir: j.clone}, Branch(j.handle), 0)
+	if err != nil {
+		return Hide(ctx, errTip, err)
+	}
+	if now == proven {
+		if used, err := guard.Used(ctx); err != nil || used {
+			return err
+		}
+		if now, err = guard.Delete(ctx, proven, j.lock.File()); err != nil {
+			return err
+		}
+	}
+	if now == proven || now == contract.TipAbsent {
+		return nil
+	}
+	j.entry.Removal.Kept = append(j.entry.Removal.Kept, contract.Kept{Kind: contract.KeptBranch, Name: Branch(j.handle)})
+	return j.note(j.entry.Removal.Kept)
 }
 
 // unfinished lets the caller settle an unfinished publication. One that stays
@@ -663,10 +722,10 @@ func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, remote, h
 	return kept, only, ctx.Err()
 }
 
-// delete removes what lookAway has moved, then the record. It follows no link.
-func (j *retiring) delete() (contract.Retired, error) {
-	result := j.retired()
-	fail := func() (contract.Retired, error) { return result, ErrUncertain }
+// delete removes what lookAway has moved, then the remote branch if that is planned,
+// then the record. It follows no link.
+func (j *retiring) delete(ctx context.Context, guard Guard) (contract.Retired, error) {
+	fail := func() (contract.Retired, error) { return j.retired(), ErrUncertain }
 	switch _, err := j.work.Lstat(j.away()); {
 	case err == nil:
 		if !j.empty() {
@@ -680,11 +739,14 @@ func (j *retiring) delete() (contract.Retired, error) {
 		return fail()
 	}
 	step("pruned")
+	if err := j.deleteBranch(ctx, guard); err != nil {
+		return j.retired(), fmt.Errorf("%w: %w", ErrUncertain, err)
+	}
 	if removeRecord(j.lock) != nil {
 		return fail()
 	}
 	step("gone")
-	return result, nil
+	return j.retired(), nil
 }
 
 // empty removes the moved directory. The .git file goes last: it shows after a
