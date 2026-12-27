@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"slices"
+	"strings"
 
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -81,15 +82,25 @@ func (p *publisher) refresh(ctx context.Context) contract.Response {
 		}
 	}
 	who := p.identity()
-	move, conflicts, err := p.turn.PlanMerge(ctx, s.git, head, start, target, publish.Env(who, who))
+	move, err := p.turn.PlanMerge(ctx, s.git, head, start, target, publish.Env(who, who))
 	var blocked *workspace.InTheWayError
 	switch {
 	case errors.As(err, &blocked):
 		return p.inTheWay(head, blocked)
 	case err != nil:
 		return refusedPreview(err)
-	case conflicts != nil:
-		res := p.refreshed(contract.OK, contract.RefreshConflicted, head, conflicts)
+	case move.Waiting():
+		// Nothing is held, so only the plain name of "path~commit" is there.
+		var paths []string
+		for _, name := range move.Conflicts {
+			if at := strings.LastIndexByte(name, '~'); at > 0 && (name[at+1:] == start || name[at+1:] == target) {
+				name = name[:at]
+			}
+			if !slices.Contains(paths, name) {
+				paths = append(paths, name)
+			}
+		}
+		res := p.refreshed(contract.OK, contract.RefreshConflicted, head, paths)
 		// A conflict is ok, so a description that an earlier push has left behind is
 		// written first. That would close the record of an unfinished publication.
 		if s.unfinished {

@@ -530,7 +530,7 @@ func blocked(what string, paths []string) LocalError {
 // FETCH_HEAD does not count: what it names was made elsewhere. Without
 // discard, each must be in the target branch, on the remote branch of the
 // workspace or in a ref of the clone. With it, the second result has those that
-// are not.
+// are not. The first result also has the refs at an earlier commit.
 func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, remote, head string, lost []string) ([]contract.Kept, []string, error) {
 	run := func(repo gitcmd.Repo, args ...string) ([]string, error) {
 		out, err := j.git.Run(ctx, gitcmd.Command{Repo: repo, Args: args})
@@ -577,6 +577,15 @@ func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, remote, h
 			kept = append(kept, k)
 		}
 	}
+	keepRef := func(ref string) {
+		// Only a full name is valid for a branch such as "-x" or "@".
+		if name, ok := strings.CutPrefix(ref, "refs/heads/"); ok && !strings.HasPrefix(name, "-") && name != "@" {
+			ref = name
+		}
+		keep(ref)
+	}
+	// A name that is not UTF-8 cannot be reported, so it keeps nothing.
+	unnamed := func(ref string) bool { return strings.HasPrefix(ref, "refs/pr-guard/") || !utf8.ValidString(ref) }
 	if remote != contract.TipAbsent && !j.landed(ctx, remote, tip) {
 		keep(Branch(j.handle))
 	}
@@ -590,7 +599,7 @@ func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, remote, h
 		keep(ref)
 	}
 	seen := map[string]bool{}
-	only := []string{}
+	only, earlier := []string{}, []string{}
 	for _, commit := range slices.Concat([]string{head}, logged, own) {
 		// What HEAD contains is where HEAD is.
 		if seen[commit] {
@@ -604,6 +613,12 @@ func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, remote, h
 			}
 		}
 		seen[commit] = true
+		// Also if commit has landed: a squash does not have the ones below it.
+		below, err := run(clone, "for-each-ref", "--merged="+commit, "--no-merged="+tip, "--format=%(objectname) %(refname)")
+		if err != nil {
+			return nil, nil, err
+		}
+		earlier = append(earlier, below...)
 		if j.landed(ctx, commit, tip) {
 			continue
 		}
@@ -615,10 +630,7 @@ func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, remote, h
 		if err != nil {
 			return nil, nil, err
 		}
-		// A name that is not UTF-8 cannot be reported, so it keeps nothing.
-		refs = slices.DeleteFunc(refs, func(ref string) bool {
-			return strings.HasPrefix(ref, "refs/pr-guard/") || !utf8.ValidString(ref)
-		})
+		refs = slices.DeleteFunc(refs, unnamed)
 		onRemote := false
 		if remote != contract.TipAbsent {
 			if onRemote, err = contains(commit, remote); err != nil {
@@ -638,11 +650,12 @@ func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, remote, h
 			return nil, nil, LocalError(fmt.Sprintf("the commit %s exists only in %s, to keep it run git branch NAME %[1]s", commit, where))
 		}
 		for _, ref := range refs {
-			// Only a full name is valid for a branch such as "-x" or "@".
-			if name, ok := strings.CutPrefix(ref, "refs/heads/"); ok && !strings.HasPrefix(name, "-") && name != "@" {
-				ref = name
-			}
-			keep(ref)
+			keepRef(ref)
+		}
+	}
+	for _, line := range earlier {
+		if commit, ref, _ := strings.Cut(line, " "); !unnamed(ref) && !j.landed(ctx, commit, tip) {
+			keepRef(ref)
 		}
 	}
 	return kept, only, ctx.Err()

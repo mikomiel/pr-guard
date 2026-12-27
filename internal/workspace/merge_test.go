@@ -56,10 +56,15 @@ func (f *mergeFixture) commitIn(dir string, files layout) {
 
 func (f *mergeFixture) put(dir string, files layout) {
 	f.t.Helper()
+	// Removals first: a directory can take the place of a file.
+	for name, content := range files {
+		if content == "" {
+			f.do(os.Remove(filepath.Join(dir, name)))
+		}
+	}
 	for name, content := range files {
 		full := filepath.Join(dir, name)
 		if content == "" {
-			f.do(os.Remove(full))
 			continue
 		}
 		f.do(os.MkdirAll(filepath.Dir(full), 0o700))
@@ -96,11 +101,11 @@ func (f *mergeFixture) merge(ctx context.Context) (Merging, []string, error) {
 	f.t.Helper()
 	p := f.begin()
 	defer p.Close()
-	m, conflicts, err := p.PlanMerge(ctx, f.git, f.head, f.head, f.target, mergeEnv)
-	if err == nil && conflicts == nil {
+	m, err := p.PlanMerge(ctx, f.git, f.head, f.head, f.target, mergeEnv)
+	if err == nil && m.Conflicts == nil {
 		err = p.Merge(ctx, f.git, m)
 	}
-	return m, conflicts, err
+	return m, m.Conflicts, err
 }
 
 // open checks whether a move is left in the record.
@@ -174,7 +179,7 @@ func TestMergeConflict(t *testing.T) {
 	f.open(false)
 }
 
-// Where Git does not name a file in a stage, the paths are real ones too.
+// A file with a directory in its place has the name that Git gives it.
 func TestMergeConflictPaths(t *testing.T) {
 	file, dir := layout{"a.txt": "file\n"}, layout{"a.txt/y": "below\n"}
 	split := layout{"d/b": "", "d/1": "", "d/2": "", "d/3": "", "d/4": "",
@@ -183,8 +188,8 @@ func TestMergeConflictPaths(t *testing.T) {
 		base, ours, theirs layout
 		want               string
 	}{
-		"our file":   {mergeBase, file, dir, "a.txt"},
-		"their file": {mergeBase, dir, file, "a.txt"},
+		"our file":   {mergeBase, file, dir, "a.txt~OURS"},
+		"their file": {mergeBase, dir, file, "a.txt~THEIRS"},
 		// The split has no stage, and the file has one.
 		"split and file": {layout{"c": "base\n", "d/1": "content of 1\n", "d/2": "content of 2\n", "d/3": "content of 3\n", "d/4": "content of 4\n"},
 			layout{"c": "ours\n", "d/b": "", "d/1": "", "d/2": "", "d/3": "", "d/4": "",
@@ -205,7 +210,8 @@ func TestMergeConflictPaths(t *testing.T) {
 			f := newMerge(t, test.base, test.ours, test.theirs)
 			before := f.all()
 			_, conflicts, err := f.merge(t.Context())
-			if err != nil || strings.Join(conflicts, " ") != test.want || f.all() != before {
+			want := strings.NewReplacer("OURS", f.head, "THEIRS", f.target).Replace(test.want)
+			if err != nil || strings.Join(conflicts, " ") != want || f.all() != before {
 				t.Errorf("conflicts %q, %v", conflicts, err)
 			}
 			f.open(false)
@@ -259,7 +265,7 @@ func TestMergeChangedSincePlan(t *testing.T) {
 			f := newMerge(t, mergeBase, ourSide, layout{"a": "", "b": "new\n", "c": "added\n"})
 			p := f.begin()
 			defer p.Close()
-			m, _, err := p.PlanMerge(t.Context(), f.git, f.head, f.head, f.target, mergeEnv)
+			m, err := p.PlanMerge(t.Context(), f.git, f.head, f.head, f.target, mergeEnv)
 			f.do(err)
 			test.change(f)
 			if err := p.Merge(t.Context(), f.git, m); !test.is(err) {
@@ -329,7 +335,7 @@ func TestMergeNothingHeadMoved(t *testing.T) {
 	f.do(err)
 	p := f.begin()
 	defer p.Close()
-	again, _, err := p.PlanMerge(t.Context(), f.git, m.Commit, m.Commit, f.target, mergeEnv)
+	again, err := p.PlanMerge(t.Context(), f.git, m.Commit, m.Commit, f.target, mergeEnv)
 	if err != nil || again.Commit != m.Commit {
 		t.Fatalf("plan %+v, %v", again, err)
 	}
@@ -347,7 +353,7 @@ func TestMergeNothingHeadMoved(t *testing.T) {
 func TestMergeUnpushed(t *testing.T) {
 	f := newMerge(t, mergeBase, ourSide, theirSide)
 	p := f.begin()
-	m, _, err := p.PlanMerge(t.Context(), f.git, f.head, f.head, f.target, mergeEnv)
+	m, err := p.PlanMerge(t.Context(), f.git, f.head, f.head, f.target, mergeEnv)
 	f.do(err)
 	m.Send = true
 	old := mergeStep
@@ -409,7 +415,7 @@ func TestMergeRefused(t *testing.T) {
 			test.change(f)
 			before := f.all()
 			p := f.begin()
-			_, _, err := p.PlanMerge(t.Context(), f.git, f.head, f.head, f.target, mergeEnv)
+			_, err := p.PlanMerge(t.Context(), f.git, f.head, f.head, f.target, mergeEnv)
 			p.Close()
 			var blocked *InTheWayError
 			if !errors.As(err, &blocked) || len(blocked.Files) != 1 || blocked.Files[0] != (Obstacle{test.file, test.tracked}) {
@@ -461,7 +467,7 @@ func (f *mergeFixture) interrupted(step string) Merging {
 		p := f.begin()
 		defer p.Close()
 		var err error
-		m, _, err = p.PlanMerge(f.t.Context(), f.git, f.head, f.head, f.target, mergeEnv)
+		m, err = p.PlanMerge(f.t.Context(), f.git, f.head, f.head, f.target, mergeEnv)
 		f.do(err)
 		f.do(p.Merge(f.t.Context(), f.git, m))
 		f.t.Error("the step did not come")

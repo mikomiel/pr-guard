@@ -549,7 +549,8 @@ With a [backend program](#backend-programs), the MCP server also offers the tool
 `prepare`, `claim`, `preview`, `publish`, `hold`, `release_hold`, `refresh`, `resolve` and
 `retire`. With [`--config`](cli.md#built-in-backend), it offers only those that the
 built-in backend implements, so far `prepare`, `claim`, `preview`, `publish`, `refresh`,
-`hold`, `release_hold` and [`retire`](cli.md#retire). They have no command line form. The
+`hold`, `release_hold` and [`retire`](cli.md#retire). It offers `publish` and `refresh` only
+if a repository has a choice about the secret scan. They have no command line form. The
 [ownership design](design/ownership-recovery.md) explains why the rules below exist. A
 backend must check these conditions in this order, before those of the operation itself:
 
@@ -1184,7 +1185,7 @@ entry appears once:
 
 | `kind` | `name` |
 | --- | --- |
-| `branch` | A Git branch, or the full name of another ref, that contains the commits |
+| `branch` | A Git branch, or the full name of another ref, that contains the commits or some of them |
 | `commit` | The full ID of a commit that can still be fetched, for example from a closed pull request, or that is in an `archive` of the same list |
 | `archive` | A label under which the operator finds the saved files. It has up to 255 ASCII letters, digits, `.`, `_` and `-` and starts with a letter or digit. |
 

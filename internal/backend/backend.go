@@ -61,8 +61,18 @@ var (
 
 var errRequest = errors.New("cannot read the request")
 
-// Workspace returns the implemented workspace operations.
-func Workspace() []contract.Operation { return slices.Sorted(maps.Keys(workspaces)) }
+// The workspace operations that push. Each needs a choice about the secret scan.
+var pushes = []contract.Operation{contract.OpPublish, contract.OpRefresh}
+
+// Workspace returns the workspace operations that the MCP server offers with
+// cfg, which is nil if the file cannot be used. Those that push are left out
+// while no repository has a secret_scan.
+func Workspace(cfg *config.Config) []contract.Operation {
+	choice := cfg != nil && slices.ContainsFunc(cfg.Repositories, func(r config.Repository) bool { return r.SecretScan != "" })
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(workspaces)), func(op contract.Operation) bool {
+		return !choice && slices.Contains(pushes, op)
+	})
+}
 
 // CheckConfig accepts the absolute path of a regular file. Each backend process
 // reads the file with config.Load.
