@@ -54,15 +54,8 @@ func (p *publisher) complete(ctx context.Context, m workspace.Merging, keep []st
 	if p.delivery.Target != m.Base {
 		return stale("handle") // A refresh says what to do.
 	}
-	if s.tip != contract.TipAbsent && s.tip != m.Head {
-		below, err := p.delivery.Below(ctx, s.tip, m.Head)
-		switch {
-		case err != nil:
-			return refuse("cannot compare the workspace with the remote branch")
-		case !below:
-			return unmet("The remote branch has commits that the held merge does not have. " +
-				"Call resolve with abort, then refresh again.")
-		}
+	if stopped := p.overtaken(ctx, s, m); stopped != nil {
+		return *stopped
 	}
 	repo, err := p.turn.View.Worktree()
 	if err != nil {
@@ -87,6 +80,23 @@ func (p *publisher) complete(ctx context.Context, m workspace.Merging, keep []st
 	move := m
 	move.Commit = commit
 	return p.bring(ctx, s, pull, m.Head, move, false)
+}
+
+// overtaken refuses if the remote branch has commits that the held merge does
+// not have.
+func (p *publisher) overtaken(ctx context.Context, s settled, m workspace.Merging) *contract.Response {
+	if s.tip == contract.TipAbsent || s.tip == m.Head {
+		return nil
+	}
+	below, err := p.delivery.Below(ctx, s.tip, m.Head)
+	res := unmet("The remote branch has commits that the held merge does not have. " +
+		"Call resolve with abort, then refresh again.")
+	if err != nil {
+		res = refuse("cannot compare the workspace with the remote branch")
+	} else if below {
+		return nil
+	}
+	return &res
 }
 
 // abort needs nothing from the forge.

@@ -1,0 +1,112 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os/exec"
+	"path/filepath"
+	"slices"
+
+	"github.com/mikomiel/pr-guard/internal/config"
+	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/forge"
+	"github.com/mikomiel/pr-guard/internal/forge/open"
+	"github.com/mikomiel/pr-guard/internal/gitcmd"
+	"github.com/mikomiel/pr-guard/internal/secret"
+	"github.com/mikomiel/pr-guard/internal/workspace"
+)
+
+// cleanupReport is the JSON output of "cleanup". Empty slices are kept so the
+// output always lists both arrays.
+type cleanupReport struct {
+	Outcome contract.Outcome   `json:"outcome"`
+	Removed []contract.Retired `json:"removed"`
+	Kept    []workspace.Kept   `json:"kept"`
+}
+
+func cleanWorkspaces(ctx context.Context, args []string) (any, contract.Outcome, error) {
+	if len(args) != 3 || args[1] != "--config" || !filepath.IsAbs(args[2]) {
+		return nil, contract.Invalid, errors.New("use cleanup --config FILE with an absolute path" + helpHint)
+	}
+	refused := func(err error) (any, contract.Outcome, error) {
+		return map[string]contract.Outcome{"outcome": contract.Refused}, contract.Refused, err
+	}
+	cfg, err := config.Load(args[2])
+	if err != nil {
+		return refused(err)
+	}
+	if cfg.Forge == nil || !forge.CanWrite(cfg.Forge.Kind) || cfg.StateDir == "" || cfg.WorkspaceDir == "" || cfg.Principal == "" {
+		return refused(errors.New("cleanup needs [forge] with kind forgejo, state_dir, workspace_dir and principal"))
+	}
+	path, err := exec.LookPath("git")
+	if err != nil {
+		return refused(errors.New("cannot find git"))
+	}
+	git, err := gitcmd.New(path)
+	if err != nil {
+		return refused(errors.New("cannot run git"))
+	}
+	token, err := secret.Read(ctx, cfg.Forge.Token)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return map[string]contract.Outcome{"outcome": contract.Canceled}, contract.Canceled, errors.New(string(contract.Canceled))
+		}
+		return refused(errors.New("cannot read the token"))
+	}
+	reader, err := open.Reader(cfg.Forge.Kind, cfg.Forge.URL, token.Reveal())
+	if err != nil {
+		return refused(errors.New("cannot use the forge"))
+	}
+	repos := make(map[string]config.Repository, len(cfg.Repositories))
+	for _, r := range cfg.Repositories {
+		repos[r.Alias] = r
+	}
+	hooks := workspace.CleanHooks{
+		Setup: func(alias string) (workspace.Setup, bool) {
+			r, ok := repos[alias]
+			if !ok {
+				return workspace.Setup{}, false
+			}
+			return workspace.Setup{
+				StateDir:     cfg.StateDir,
+				WorkspaceDir: cfg.WorkspaceDir,
+				Principal:    cfg.Principal,
+				Recreatable:  r.Recreatable,
+				Remote: workspace.Remote{
+					Alias:  r.Alias,
+					URL:    workspace.CloneURL(cfg.Forge.URL, r.Repository),
+					Branch: r.TargetBranch,
+					Token:  token,
+				},
+			}, true
+		},
+		Pulls: func(ctx context.Context, alias, handle string) error {
+			r, ok := repos[alias]
+			if !ok {
+				return errors.New("the repository is not configured")
+			}
+			pulls, err := reader.Pulls(ctx, r.Repository, workspace.Branch(handle), "")
+			if err != nil {
+				return errors.New("cannot read pull requests from the forge")
+			}
+			if slices.ContainsFunc(pulls, func(p forge.Pull) bool { return p.State == contract.StateOpen }) {
+				return workspace.ErrPullOpen
+			}
+			return nil
+		},
+	}
+	res, err := workspace.Clean(ctx, git, cfg.StateDir, cfg.WorkspaceDir, cfg.Principal, hooks)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			if res.Removed != nil {
+				return cleanupReport{Outcome: contract.Canceled, Removed: res.Removed, Kept: res.Kept}, contract.Canceled, errors.New(string(contract.Canceled))
+			}
+			return map[string]contract.Outcome{"outcome": contract.Canceled}, contract.Canceled, errors.New(string(contract.Canceled))
+		}
+		return refused(err)
+	}
+	if slices.ContainsFunc(res.Kept, func(k workspace.Kept) bool { return k.Failed }) {
+		return cleanupReport{Outcome: contract.Uncertain, Removed: res.Removed, Kept: res.Kept}, contract.Uncertain, errors.New("some workspaces could not be checked or removed")
+	}
+	return cleanupReport{Outcome: contract.OK, Removed: res.Removed, Kept: res.Kept}, contract.OK, nil
+}

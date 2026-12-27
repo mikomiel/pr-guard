@@ -13,8 +13,8 @@ you write, the backend, does the work and decides what is allowed.
 [built-in one](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md#built-in-backend)
 for Forgejo (version 17 or later) and GitHub, and an
 [example for GitHub](https://github.com/mikomiel/pr-guard/blob/main/examples/gh-backend/README.md).
-They only read, except that the built-in one can publish from its own workspaces to
-Forgejo and put its pull requests on hold. Nothing that is included merges a pull
+They only read, except that the built-in one can work in its own workspaces, publish from
+them to Forgejo, bring in the target branch and put its pull requests on hold. Nothing that is included merges a pull
 request. Without a backend, every answer is example data.
 
 ## Do you need it?

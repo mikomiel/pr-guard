@@ -12,6 +12,7 @@
 | `pr-guard read [--version N] NAME` | Runs one [read operation](contract.md#read-operations). |
 | `pr-guard mcp` | Serves one [MCP client](../README.md#connect-an-mcp-client) over stdio. |
 | `pr-guard config check --config FILE` | [Checks the configuration file](#configuration-file). |
+| `pr-guard cleanup --config FILE` | [Removes workspaces whose work has landed](#clean-up-landed-workspaces). |
 | `pr-guard run --config FILE HANDLE PROGRAM [ARG...]` | [Runs a program while it holds the lock of a workspace](#run-a-program-in-a-workspace). |
 | `pr-guard backend --config FILE` | Answers one request as the [built-in backend](#built-in-backend). pr-guard starts it itself. |
 
@@ -327,8 +328,27 @@ when it pushes.
   merge, with markers in text conflicts, and `HEAD` does not move. A file that has a
   directory or another type in its place has the name `path~commit`. Until
   [`resolve`](#resolve) ends the merge, the workspace is `unresolved`. A repeat returns
-  the same merge. If the target branch has moved, it is refused with
-  `requirements_not_met` and changes nothing: abort, then refresh again.
+  the same merge.
+- If the target branch has moved, `refresh` moves the held merge to the new tip. Edits
+  are kept for files whose merge inputs have not changed, also unfinished ones and
+  deletions; send `keep` again if a file needs it.
+- A file whose input changed gets the new merge result and is in `paths` again (also if
+  Git could merge it alone or it was not in conflict before): edit it, delete it, or name
+  it in `keep`.
+- Earlier resolutions stay in the private clone, as trees below
+  `refs/pr-guard/resolution/<handle>/`. pr-guard never pushes these refs, and only
+  [`retire`](#retire) deletes them. To read one, run
+  `git for-each-ref refs/pr-guard/resolution/<handle>` and `git show <ref>:<path>`.
+- That move is refused with `requirements_not_met` and changes nothing if there are
+  several merge bases, if an edited file is above 100 MiB, if an edited file collides
+  with a directory of the new merge or is a `path~commit` that the new merge no longer
+  has, if no conflict is left, or if the remote branch has commits that the merge does
+  not have. Save your edits, abort, then refresh again.
+- If that move was stopped, only `refresh` ends it. A file that has changed since then can
+  be newer work, so `refresh` changes nothing: `local_changes`. Save your change. Then run
+  `git restore --source=refs/pr-guard/merge/<handle>:old --staged --worktree -- <file>`,
+  or remove the file, also from the index, if that tree does not have it. The tree has
+  your edits from before the move.
 - `conflicted` lists `paths` and changes nothing: uncommitted changes of tracked files
   are where the target branch changes them.
 - `refused` with `local_changes`: the workspace has a remote branch and uncommitted
@@ -353,9 +373,9 @@ branch, and the text command.
   file, after you have saved what you need of it. To keep it, move it to `path` in place
   of the directory. A submodule in conflict can only be kept or removed. A file in
   conflict above 100 MiB can only be removed.
-- If the target branch has moved, `complete` is `stale_revision`: abort, then refresh
-  again. If the remote branch has commits that the merge does not have, do the same.
-- A refusal changes nothing. After an uncertain result of `complete`, call `refresh`.
+- If the target branch has moved, `complete` is `stale_revision`: call `refresh`. If the
+  remote branch has commits that the merge does not have, abort, then refresh again.
+- A refusal changes nothing. After an uncertain result, call `refresh`.
 - After the pull request has closed, only `abort` ends a held merge.
 - `abort` brings back `HEAD`, index and files as before the merge. It gives up every edit
   in the files of the merge and reads nothing from the forge.
@@ -434,7 +454,7 @@ branch, and the text command.
 #### Retire
 
 [`retire`](contract.md#retire) removes a workspace: its directory, its entry in the
-private clone and its record. It needs `[forge]` with the read token, `state_dir`,
+private clone, its [saved edits](#refresh) and its record. It needs `[forge]` with the read token, `state_dir`,
 `workspace_dir` and `principal`, and Git to be done with the workspace. It needs a write
 token only to [delete the remote branch](#delete-the-remote-branch), which is off by default.
 
@@ -601,6 +621,64 @@ git fsck --no-dangling >/dev/null
 The commands need `tar`, `xargs` and Git 2.41 or later. Empty directories are not
 saved: if Git does not accept a restored nested repository, run `git init` in it.
 
+#### Clean up landed workspaces
+
+`cleanup` removes every workspace of `principal` whose work is proven landed in
+its target branch, using the same removal route and checks as [`retire`](#retire):
+
+```sh
+pr-guard cleanup --config /etc/pr-guard/config.toml
+```
+
+The command is for the operator. It is not an MCP tool, and no client can run it
+through pr-guard. It needs `[forge]` with `kind = "forgejo"`, the read token
+(no write token), `state_dir`, `workspace_dir` and `principal`, Linux or macOS,
+and the account of the MCP server. There is no force or discard option, and no
+remote branch is deleted, even if `delete_landed_branch` is set for `retire`.
+
+It removes a workspace only when it has at least one commit of its own that has
+landed in `target_branch` (as an ancestor or with the same result), and when any
+commits on the remote branch of the workspace ahead of `HEAD` have landed too.
+An unlanded commit that a ref of the private clone still holds (for example, an
+earlier commit saved on a branch in the clone, or `refs/stash`) does not keep
+the workspace once `HEAD` and the remote branch have landed; nothing is lost and
+`kept` names that ref, just like `retire`. It deletes ignored files listed in
+[`recreatable`](#files-that-can-be-created-again) and writes
+`retired/<handle>.json` below `state_dir`, just like `retire`.
+
+It keeps a workspace when:
+
+- it has no commit of its own, or its work has not landed in `target_branch`;
+- it has uncommitted changes (including ones that `git status` hides), a commit
+  that exists only in this workspace (not in `target_branch`, on its remote branch,
+  or in a ref of the private clone, including commits named only by its reflog,
+  `ORIG_HEAD`, `BISECT_HEAD` or record), non-recreatable ignored files, a
+  submodule repository, or an unfinished merge, rebase or pick;
+- a connection holds a live lease, or a write or program holds its lock;
+- an earlier `prepare`, `publish`, `refresh` or `retire` is unresolved, or a
+  merge with conflicts is held;
+- a pull request from its branch is open, into any branch;
+- a program uses its files, or pr-guard cannot tell (see
+  [the limits of this check](../SECURITY.md));
+- it belongs to another principal;
+- Git, the workspace record, the forge or a complete pull request list cannot be
+  read, or its repository is no longer configured.
+
+Each workspace is locked, read again and checked before removal, and checked again
+under its lock after moving the directory out of place. If a run is killed, run
+`cleanup` again to finish an interrupted cleanup removal or restore the workspace
+and decide again. An interrupted `retire` stays unresolved and is left for
+`retire`.
+
+`cleanup` writes JSON to stdout with `outcome`, `removed` (each removed
+workspace with `repository`, `handle` and `kept`) and `kept` (each kept
+workspace with `handle`, `repository`, `reason` and, when a check or removal
+failed, `failed: true`). A failure on one workspace does not hide the results of
+the others. It exits with 0 when every workspace was removed or safely kept, 2
+for invalid arguments, 3 when the configuration, token or directories cannot be
+used, 4 (`outcome: "uncertain"`) when at least one workspace failed to be checked
+or removed, and 130 when canceled.
+
 #### Run a program in a workspace
 
 An agent can start another program, for example a second coding agent, that still edits a
@@ -709,7 +787,7 @@ write to it.
 ### Waiting
 
 `wait_event` reads the forge until it has [an event](contract.md#waiting-for-events)
-or the time is over. pr-guard keeps no watch and writes no file: each wait is one
+or the time is over. pr-guard keeps no watch and no file for it: each wait is one
 backend process, and the cursor is all that the next one needs.
 
 - With [`"until":"settled"`](contract.md#waiting-until-settled), the event is `settled`
@@ -874,7 +952,9 @@ commit statuses. For GitHub, also read [its rules](#results-on-github).
   `pull_request_target` but not by a closing, and can have results of this head, for
   example after a reopen. It also counts if a list does not go back to the run of the
   closing. Every other skipped result counts as the newest one, also if the runs cannot
-  be read. So do the skipped results of a merge: its runs do not name the pull request.
+  be read. But `next_step` is then absent for a required check, unless it is `refresh` or
+  `fix_checks`. The skipped results of a merge count too: its runs do not name the pull
+  request.
 - A commit status names neither the pull request nor its base. A result of the same
   commit can come from another pull request.
 - Anyone who may write statuses can set a required name, also to `success`.

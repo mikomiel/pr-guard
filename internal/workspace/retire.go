@@ -24,6 +24,12 @@ var (
 	ErrNotConfirmed = errors.New("the workspace is not in the confirmed state")
 	// ErrInUse also stands for a check that could not tell.
 	ErrInUse = errors.New("a program uses the files of the workspace")
+	// ErrNoOwnCommits says that the workspace made no commit of its own.
+	ErrNoOwnCommits = errors.New("the workspace has no commit of its own")
+	// ErrNotLanded says that the target branch does not have the work yet.
+	ErrNotLanded = errors.New("the work has not landed in the target branch")
+	// ErrPullOpen says that a pull request from the workspace branch is open.
+	ErrPullOpen = errors.New("the workspace has an open pull request")
 
 	// ErrMerging is the ErrPending of a move that was interrupted, in a refresh or
 	// in a resolve with complete. Only a refresh ends it.
@@ -52,6 +58,9 @@ type removal struct {
 	// Branch is the tip of the remote branch if it can be deleted: the work up to
 	// this commit has landed. Empty: the branch stays.
 	Branch string `json:"branch,omitzero"`
+	// Cleanup marks a removal started by Clean, so a repeat of Clean finishes
+	// it while an agent's interrupted retire stays unresolved.
+	Cleanup bool `json:"cleanup,omitzero"`
 }
 
 // Guard is what only the caller of Retire can do before the removal, under the
@@ -155,7 +164,14 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 			return none, ErrUncertain
 		}
 	}
-	_, tip, err := FetchTarget(ctx, git, setup.StateDir, setup.Remote)
+	return j.remove(ctx, records, dir, guard)
+}
+
+// remove runs the shared removal checks, records Removal, moves and re-checks
+// the workspace under lock, writes the retired note, and deletes it.
+func (j *retiring) remove(ctx context.Context, records *store.Dir, dir fs.FileInfo, guard Guard) (contract.Retired, error) {
+	var none contract.Retired
+	_, tip, err := FetchTarget(ctx, j.git, j.setup.StateDir, j.setup.Remote)
 	var rewritten *RewrittenError
 	switch {
 	case errors.As(err, &rewritten):
@@ -164,8 +180,8 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 		return none, unavailable(err)
 	}
 	// With discard, the record stays as it is: what Settle closes, no later
-	// request would know to keep.
-	if t.entry.unresolved() && discard == "" {
+	// request would know to keep. Clean rejects unresolved writes before remove.
+	if !j.requireOwn && j.entry.unresolved() && j.discard == "" {
 		if err := j.unfinished(ctx, records, tip, guard); err != nil {
 			return none, err
 		}
@@ -173,17 +189,23 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 	if err := guard.Pulls(ctx); err != nil {
 		return none, err
 	}
-	first, err := j.look(ctx, tip, handle, j.admin())
+	first, err := j.look(ctx, tip, j.handle, j.admin())
 	if err != nil {
 		return none, err
 	}
-	if err := j.free(ctx, handle); err != nil {
+	if err := j.free(ctx, j.handle); err != nil {
 		return none, err
 	}
 
-	before := t.entry
-	t.entry.Unresolved, t.entry.Removal = true, &removal{Kept: first.kept, Root: inode(dir), Unfinished: before.Unresolved}
-	if err := t.accept(); err != nil {
+	before := j.entry
+	j.entry.Unresolved = true
+	j.entry.Removal = &removal{Kept: first.kept, Root: inode(dir), Unfinished: before.Unresolved, Cleanup: j.requireOwn}
+	if j.requireOwn {
+		j.entry.Holder, j.entry.LeaseEnd = "", time.Time{}
+		if j.lock.Write(recordVersion, j.entry) != nil {
+			return none, ErrUncertain
+		}
+	} else if err := j.accept(); err != nil {
 		return none, err
 	}
 	step("recorded")
@@ -192,10 +214,10 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 	if err == nil {
 		branch, err = j.deletable(ctx, tip, last, guard)
 	}
-	if err == nil && discard != "" {
+	if err == nil && j.discard != "" {
 		var scan Scan
 		if guard.Scan != nil {
-			scan = guard.Scan(j.clone, t.lock.File())
+			scan = guard.Scan(j.clone, j.lock.File())
 		}
 		err = j.save(ctx, &last, scan)
 	}
@@ -203,7 +225,7 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 		err = j.note(last.kept)
 	}
 	// The record of what is kept is written, and nothing has changed since.
-	if err == nil && discard != "" {
+	if err == nil && j.discard != "" {
 		step("noted")
 		var again found
 		if again, err = j.look(ctx, tip, j.away(), j.adminAway()); err == nil && !slices.Equal(again.commits, last.commits) {
@@ -211,13 +233,13 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 		}
 	}
 	if err != nil {
-		if !j.restore() || t.lock.Write(recordVersion, before) != nil {
+		if !j.restore() || j.lock.Write(recordVersion, before) != nil {
 			return j.retired(), fmt.Errorf("%w: %w", ErrUncertain, err)
 		}
 		return none, err
 	}
-	t.entry.Removal.Kept, t.entry.Removal.Delete, t.entry.Removal.Branch = last.kept, true, branch
-	if t.lock.Write(recordVersion, t.entry) != nil {
+	j.entry.Removal.Kept, j.entry.Removal.Delete, j.entry.Removal.Branch = last.kept, true, branch
+	if j.lock.Write(recordVersion, j.entry) != nil {
 		return j.retired(), ErrUncertain
 	}
 	step("proven")
@@ -405,12 +427,13 @@ type retiredNote struct {
 // retiring is one request that removes a workspace.
 type retiring struct {
 	*turn
-	git     *gitcmd.Runner
-	setup   Setup
-	work    *os.Root // workspace_dir.
-	handle  string
-	clone   string
-	discard string
+	git        *gitcmd.Runner
+	setup      Setup
+	work       *os.Root // workspace_dir.
+	handle     string
+	clone      string
+	discard    string
+	requireOwn bool
 }
 
 // found is what a look saw in a workspace that can be removed.
@@ -583,6 +606,11 @@ func (j *retiring) look(ctx context.Context, tip, name, admin string) (found, er
 	// Each once, as kept names them.
 	slices.Sort(seen.lost)
 	seen.lost = slices.DeleteFunc(slices.Compact(seen.lost), func(commit string) bool { return commit == "" })
+	if j.requireOwn {
+		if err := j.requireLanded(ctx, tip, remote, state.Head, seen.lost); err != nil {
+			return none, err
+		}
+	}
 	seen.kept, seen.commits, err = j.commits(ctx, repo, tip, remote, state.Head, seen.lost)
 	if err != nil {
 		return none, hide(err)
@@ -591,6 +619,50 @@ func (j *retiring) look(ctx context.Context, tip, name, admin string) (found, er
 		return none, hide(err)
 	}
 	return seen, nil
+}
+
+// requireLanded verifies that head contains at least one commit of its own
+// that has landed in tip, and that any remote branch commits ahead of head have
+// landed as well.
+func (j *retiring) requireLanded(ctx context.Context, tip, remote, head string, recorded []string) error {
+	landing, err := ProveLanded(ctx, j.git, j.clone, Commits{Head: head, Start: j.entry.Base, Target: tip})
+	if err != nil {
+		return Hide(ctx, errRetire, err)
+	}
+	if landing == NoOwnCommits {
+		return ErrNoOwnCommits
+	}
+	if !landing.Landed() {
+		return ErrNotLanded
+	}
+	if landing == Ancestor && len(recorded) == 0 {
+		// HEAD can also be a newer commit of the target branch that somebody
+		// checked out. It looks the same as own work that landed by a fast-forward.
+		out, err := j.git.Run(ctx, gitcmd.Command{Repo: gitcmd.Repo{Dir: j.clone},
+			Args: []string{"rev-list", "--first-parent", tip, "^" + j.entry.Base}})
+		if err != nil {
+			return Hide(ctx, errRetire, err)
+		}
+		if slices.Contains(strings.Fields(string(out)), head) {
+			return ErrNoOwnCommits
+		}
+	}
+	if remote != contract.TipAbsent && remote != head {
+		on, err := IsAncestor(ctx, j.git, j.clone, remote, head)
+		if err != nil {
+			return Hide(ctx, errRetire, err)
+		}
+		if !on {
+			rl, err := ProveLanded(ctx, j.git, j.clone, Commits{Head: remote, Start: j.entry.Base, Target: tip})
+			if err != nil {
+				return Hide(ctx, errRetire, err)
+			}
+			if !rl.Landed() && rl != NoOwnCommits {
+				return ErrNotLanded
+			}
+		}
+	}
+	return nil
 }
 
 const maxBlocked = 3 // Paths that a problem names.
@@ -740,7 +812,7 @@ func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, remote, h
 }
 
 // delete removes what lookAway has moved, then the remote branch if that is planned,
-// then the record. It follows no link.
+// then the saved resolutions and the record. It follows no link.
 func (j *retiring) delete(ctx context.Context, guard Guard) (contract.Retired, error) {
 	fail := func() (contract.Retired, error) { return j.retired(), ErrUncertain }
 	switch _, err := j.work.Lstat(j.away()); {
@@ -759,7 +831,7 @@ func (j *retiring) delete(ctx context.Context, guard Guard) (contract.Retired, e
 	if err := j.deleteBranch(ctx, guard); err != nil {
 		return j.retired(), fmt.Errorf("%w: %w", ErrUncertain, err)
 	}
-	if removeRecord(j.lock) != nil {
+	if dropResolutions(ctx, j.git, gitcmd.Repo{Dir: j.clone}, j.handle) != nil || removeRecord(j.lock) != nil {
 		return fail()
 	}
 	step("gone")

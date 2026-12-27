@@ -9,9 +9,7 @@ package publish
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -19,7 +17,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/gitcmd"
@@ -27,10 +24,10 @@ import (
 )
 
 // ErrStale says that the workspace is not what the snapshot saw.
-var ErrStale = errors.New("the workspace changed after the snapshot")
+var ErrStale = workspace.ErrStale
 
 const (
-	maxFile = 100 << 20 // Bytes. Each file is read into memory.
+	maxFile = workspace.MaxFile
 	zeroID  = "0000000000000000000000000000000000000000"
 )
 
@@ -163,7 +160,7 @@ func (w writer) build(ctx context.Context, req contract.PublishRequest) (draft, 
 			fmt.Fprintf(&lines, "0 %s\t%s\x00", zeroID, name)
 			continue
 		}
-		mode, content, err := read(root, name)
+		mode, content, err := workspace.ReadFile(root, name)
 		if err != nil {
 			return draft{}, err
 		}
@@ -306,39 +303,4 @@ func sameNames(a, b []string, onlyA, onlyB string) error {
 		}
 	}
 	return nil
-}
-
-// read returns the Git mode and the content of a file, or the target of a link.
-func read(root *os.Root, name string) (string, []byte, error) {
-	info, err := root.Lstat(name)
-	if err != nil {
-		return "", nil, ErrStale
-	}
-	if info.Mode()&fs.ModeSymlink != 0 {
-		target, err := root.Readlink(name)
-		if err != nil {
-			return "", nil, ErrStale
-		}
-		return "120000", []byte(target), nil
-	}
-	// Without O_NONBLOCK, a pipe that replaced the file would block.
-	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return "", nil, ErrStale
-	}
-	defer file.Close()
-	if now, err := file.Stat(); err != nil || !now.Mode().IsRegular() {
-		return "", nil, ErrStale
-	}
-	content, err := io.ReadAll(io.LimitReader(file, maxFile+1))
-	if err != nil {
-		return "", nil, ErrStale
-	}
-	if len(content) > maxFile {
-		return "", nil, refuse("the file is too large: %.200q", name)
-	}
-	if info.Mode()&0o100 != 0 {
-		return "100755", content, nil
-	}
-	return "100644", content, nil
 }

@@ -52,11 +52,12 @@ func TestRefreshHoldsConflict(t *testing.T) {
 		t.Error(f.content("a.txt"))
 	}
 
-	// pr-guard cannot move the merge to a newer target.
-	f.advance("n.txt", "new\n")
-	f.unmoved(func() {
-		f.refresh(`"outcome":"refused"`, `"reason":"requirements_not_met"`, "abort, then refresh again")
-	})
+	// Moving the target returns the edited file to conflict and saves the old edit.
+	target = f.advance("a.txt", "theirs again\n")
+	f.refresh(`"outcome":"ok"`, `"state":"resolving"`, `"paths":["a.txt"]`, `"base":"`+target+`"`)
+	if f.content("a.txt") == "both\n" || !strings.Contains(f.content("a.txt"), "theirs again\n") {
+		t.Error(f.content("a.txt"))
+	}
 
 	f.resolve("abort", `"outcome":"ok"`, `"state":"aborted"`, `"base":"`+target+`"`, `"head":"`+head+`"`, `"repository":"sample"`)
 	if f.head() != head || f.content("a.txt") != "content\n" || f.out("-C", f.dir, "status", "--porcelain") != "" {
@@ -469,15 +470,73 @@ func TestResolveMadeName(t *testing.T) {
 	}
 }
 
+// A resolution goes to a new tip that has not changed the file. A half one is
+// still no resolution there. Nothing private is pushed.
 func TestResolveTargetMoved(t *testing.T) {
 	f, _ := conflicting(t)
 	f.refresh(`"state":"resolving"`)
 	f.put(filepath.Join(f.dir, "a.txt"), "both\n")
 	f.advance("n.txt", "new\n")
 	f.unmoved(func() { f.complete(nil, `"reason":"stale_revision"`) })
-	f.unmoved(func() { f.refresh(`"reason":"requirements_not_met"`) })
-	if f.content("a.txt") != "both\n" {
+	f.refresh(`"state":"resolving"`, `"paths":["a.txt"]`)
+	if f.content("a.txt") != "both\n" || f.content("n.txt") != "new\n" {
+		t.Error(f.content("a.txt"), f.content("n.txt"))
+	}
+	f.complete(nil, `"outcome":"ok"`, `"state":"updated"`)
+	if refs := f.out("-C", "owner/name.git", "for-each-ref", "refs/pr-guard"); refs != "" || f.content("a.txt") != "both\n" {
+		t.Error("pushed", refs, f.content("a.txt"))
+	}
+
+	f, _ = conflicting(t)
+	f.refresh(`"state":"resolving"`)
+	f.put(filepath.Join(f.dir, "a.txt"), "<<<<<<< a\nhalf\n")
+	f.advance("n.txt", "new\n")
+	f.refresh(`"state":"resolving"`)
+	f.unmoved(func() { f.complete(nil, `"reason":"requirements_not_met"`, "conflict markers are left") })
+	f.advance("a.txt", "theirs again\n")
+	f.refresh(`"state":"resolving"`, `"paths":["a.txt"]`)
+	if f.content("a.txt") == "<<<<<<< a\nhalf\n" || !strings.Contains(f.content("a.txt"), "theirs again\n") {
 		t.Error(f.content("a.txt"))
+	}
+	f.unmoved(func() { f.complete(nil, `"reason":"requirements_not_met"`, "conflict markers are left") })
+	f.put(filepath.Join(f.dir, "a.txt"), "both\n")
+	f.advance("a.txt", "content\n")
+	f.refresh(`"state":"resolving"`, `"paths":["a.txt"]`)
+	if f.content("a.txt") != "content\n" {
+		t.Error(f.content("a.txt"))
+	}
+	f.unmoved(func() { f.complete(nil, `"reason":"requirements_not_met"`, "in conflict and unchanged") })
+	f.complete([]string{"a.txt"}, `"outcome":"ok"`, `"state":"updated"`)
+	if refs := f.out("-C", "owner/name.git", "for-each-ref", "refs/pr-guard"); refs != "" {
+		t.Error("pushed", refs)
+	}
+	clone := filepath.Join(f.state, "clones", "sample.git")
+	resRefs := strings.Fields(f.out("-C", clone, "for-each-ref", "--format=%(refname)", "refs/pr-guard/resolution/"+f.handle))
+	if len(resRefs) != 3 {
+		t.Errorf("resolution refs %v", resRefs)
+	}
+
+	// Mixed move: one edited file stays carried while the changed one returns.
+	f = publishedOnce(t)
+	f.put(filepath.Join(f.dir, "b.txt"), "ours\n")
+	r := f.request()
+	r.Paths = []string{"b.txt"}
+	want(t, f.publish("one", r), `"outcome":"ok"`)
+	f.advance("a.txt", "theirs\n")
+	f.advance("b.txt", "theirs\n")
+	f.refresh(`"state":"resolving"`)
+	f.put(filepath.Join(f.dir, "a.txt"), "a mine\n")
+	f.put(filepath.Join(f.dir, "b.txt"), "b mine\n")
+	f.advance("a.txt", "theirs 2\n")
+	f.refresh(`"state":"resolving"`, `"paths":["a.txt","b.txt"]`)
+	if f.content("b.txt") != "b mine\n" || !strings.Contains(f.content("a.txt"), "theirs 2\n") {
+		t.Error(f.content("a.txt"), f.content("b.txt"))
+	}
+	f.unmoved(func() { f.complete(nil, `"reason":"requirements_not_met"`, "conflict markers are left") })
+	f.put(filepath.Join(f.dir, "a.txt"), "a resolved\n")
+	f.complete(nil, `"outcome":"ok"`, `"state":"updated"`)
+	if f.content("a.txt") != "a resolved\n" || f.content("b.txt") != "b mine\n" {
+		t.Error(f.content("a.txt"), f.content("b.txt"))
 	}
 }
 
@@ -582,6 +641,55 @@ func TestResolveDirectoryOverFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A held merge without edits goes to the new tip, and complete then has that tip
+// as a parent. What stops the move changes nothing.
+func TestRefreshMovesHeld(t *testing.T) {
+	f, _ := conflicting(t)
+	f.refresh(`"state":"resolving"`)
+	head := f.head()
+	target := f.advance("n.txt", "new\n")
+	f.put(filepath.Join(f.dir, "n.txt"), "mine\n")
+	f.unmoved(func() { f.refresh(`"outcome":"refused"`, `"reason":"local_changes"`, "n.txt") })
+	f.git("-C", f.dir, "clean", "--quiet", "--force")
+	f.refresh(`"outcome":"ok"`, `"state":"resolving"`, `"paths":["a.txt"]`, `"base":"`+target+`"`, `"head":"`+head+`"`)
+	if f.content("n.txt") != "new\n" || !strings.Contains(f.content("a.txt"), ">>>>>>> "+target) {
+		t.Error(f.content("n.txt"), f.content("a.txt"))
+	}
+	f.put(filepath.Join(f.dir, "a.txt"), "both\n")
+	f.complete(nil, `"outcome":"ok"`, `"state":"updated"`, `"base":"`+target+`"`)
+	if parents := f.out("-C", f.dir, "show", "--no-patch", "--format=%P", "HEAD"); parents != head+" "+target {
+		t.Error("parents:", parents)
+	}
+
+	f, _ = conflicting(t)
+	f.refresh(`"state":"resolving"`)
+	f.advance("n.txt", "new\n")
+	f.moveBranch(f.remote())
+	f.unmoved(func() { f.refresh(`"reason":"requirements_not_met"`, "remote branch has commits") })
+}
+
+// Only refresh ends a stopped move, also after the pull request has closed.
+func TestRefreshStoppedMove(t *testing.T) {
+	f, _ := conflicting(t)
+	f.refresh(`"state":"resolving"`)
+	f.advance("n.txt", "new\n")
+	restore := f.stopGit("read-tree -m")
+	f.refresh(`"outcome":"uncertain"`)
+	restore()
+	f.unmoved(func() {
+		f.complete(nil, `"outcome":"refused"`, "call refresh")
+		f.resolve("abort", `"outcome":"refused"`, "call refresh")
+	})
+	want(t, call(t, f.loaded(), "one", "claim", `{"handle":"`+f.handle+`"}`), `"unresolved":true`)
+	f.stays(f.discard(f.confirmed()), `"unresolved"`, "Only refresh ends it")
+	f.pulls[0].closed = true
+	f.refresh(`"reason":"pull_request_closed"`)
+	if merge := f.record()["merge"].(map[string]any); merge["next"] != nil || f.content("n.txt") != "new\n" {
+		t.Error("the move has not ended:", merge)
+	}
+	f.resolve("abort", `"state":"aborted"`)
 }
 
 // A submodule that the merge brings is committed as the target has it.
