@@ -2,8 +2,8 @@
 
 Status: experimental. The backend reads pull requests and checks with a read token,
 and creates, lists, claims, previews and retires workspaces of a Forgejo repository. A preview
-reads one branch with that token. It publishes from a workspace with the write token and
-places and releases [holds](../cli.md#holds) with it. The
+reads one branch with that token. It publishes from a workspace, and pushes a refreshed
+one, with the write token and places and releases [holds](../cli.md#holds) with it. The
 rest is planned in [#106](https://github.com/mikomiel/pr-guard/issues/106). This page
 states its limits
 ([#107](https://github.com/mikomiel/pr-guard/issues/107)), so that you can decide

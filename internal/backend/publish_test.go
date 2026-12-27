@@ -64,6 +64,7 @@ type publishing struct {
 	hideBranch, hangFetch atomic.Bool
 	requests              atomic.Int64
 	hung                  atomic.Int64 // Requests that got no answer.
+	refuseList            bool         // Of the pull requests.
 }
 
 func newPublishing(t *testing.T) *publishing {
@@ -252,6 +253,9 @@ func (f *publishing) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.edit(func() { f.pulls[n-1].title, f.pulls[n-1].body = in["title"], in["body"] }, w)
+		return
+	case path == "pulls" && f.refuseList:
+		w.WriteHeader(http.StatusInternalServerError)
 		return
 	case path == "pulls":
 		list := []any{}
@@ -477,6 +481,12 @@ func TestPublishRefused(t *testing.T) {
 // stop publishes and ends the process behind one step, as a kill does.
 func (f *publishing) stop(at string, r contract.PublishRequest) {
 	f.t.Helper()
+	f.interrupt(at, func() { f.publish("one", r) })
+}
+
+// interrupt ends act behind one step.
+func (f *publishing) interrupt(at string, act func()) {
+	f.t.Helper()
 	publishStep = func(name string) {
 		if name == at {
 			panic(at)
@@ -488,7 +498,7 @@ func (f *publishing) stop(at string, r contract.PublishRequest) {
 			f.t.Fatal("did not stop at", at)
 		}
 	}()
-	f.publish("one", r)
+	act()
 }
 
 func TestPublishStopped(t *testing.T) {
