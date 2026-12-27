@@ -284,7 +284,7 @@ For `refused`:
 | `not_holder` | Your connection does not [hold](#holder-and-lease) the workspace. | | Claim it, then look at its current state. |
 | `held` | Another connection holds the workspace and its lease has not ended. | | Leave the files alone. Claim again later. |
 | `busy` | A write to the workspace is running, or a program still uses its files. | | Try again later. |
-| `unresolved` | An earlier write to the workspace has no confirmed end. | | If a `refresh` has left a merge, [finish it](#refresh-and-resolve). For a publication, see [how to finish it](#an-unfinished-publication). Do not repeat another write. |
+| `unresolved` | An earlier write to the workspace has no confirmed end. | | If a `refresh` has left a merge or an unconfirmed push, [finish it](#refresh-and-resolve). For a publication, see [how to finish it](#an-unfinished-publication). Do not repeat another write. |
 
 The last ten are only for [workspace operations](#workspace-operations).
 
@@ -546,13 +546,12 @@ exit status. Both can contain private data.
 ## Workspace operations
 
 With a [backend program](#backend-programs), the MCP server also offers the tools
-`prepare`, `claim`, `preview`, `publish`, `hold`, `release_hold`, `refresh`, `resolve`
-and `retire`. With [`--config`](cli.md#built-in-backend), it offers only those that
-the built-in backend implements, so far `prepare`, `claim`, `preview`, `publish`, `hold`,
-`release_hold` and [`retire`](cli.md#retire). They have no command line form. The
-[ownership design](design/ownership-recovery.md) explains why the rules below
-exist. A backend must check these conditions in this order, before those of the
-operation itself:
+`prepare`, `claim`, `preview`, `publish`, `hold`, `release_hold`, `refresh`, `resolve` and
+`retire`. With [`--config`](cli.md#built-in-backend), it offers only those that the
+built-in backend implements, so far `prepare`, `claim`, `preview`, `publish`, `refresh`,
+`hold`, `release_hold` and [`retire`](cli.md#retire). They have no command line form. The
+[ownership design](design/ownership-recovery.md) explains why the rules below exist. A
+backend must check these conditions in this order, before those of the operation itself:
 
 | Condition | Reason |
 | --- | --- |
@@ -1025,7 +1024,8 @@ is not complete, and left out otherwise. Never treat an unknown `state` as `curr
   their result to it, never forced. With `ok`, the push is confirmed. A commit that an
   interrupted publication left only in the workspace is pushed with it. The state is
   then `updated`, also if `base` has not moved. Neither operation creates a remote
-  branch or a pull request.
+  branch or a pull request. If the push has no confirmed end, the workspace is
+  `unresolved` until a `refresh` or a `publish` confirms it.
 - **Moved remote branch:** if the remote branch only has more commits than the
   workspace, for example because the forge merged the target branch into it,
   `refresh` first takes them over.
@@ -1214,14 +1214,14 @@ these in this order:
   defined above, also with `discard`. It may delete one whose tip is, and `kept` does not
   name that one. The backend deletes it last and only at the tip that it has checked. An earlier deletion would change the snapshot,
   and a repeat with `discard` would be refused.
-- Without `discard`, it is also accepted while a publication is unresolved, if the
-  recorded commit is on the remote branch or has landed in the target branch: it is
-  then not only in the workspace.
+- Without `discard`, it is also accepted while a publication or the push of a `refresh`
+  is unresolved, if the recorded commit is on the remote branch or has landed in the
+  target branch: it is then not only in the workspace.
 - A backend that cannot discard yet says so [as above](#one-reason-for-one-problem). It
   checks this before the conditions of this table.
 - With `discard`, it is also accepted while a [publication](#an-unfinished-publication)
-  is unresolved, if the backend can read the remote. A held merge must be
-  [completed or aborted](#refresh-and-resolve) first.
+  or the push of a `refresh` is unresolved, if the backend can read the remote. A held
+  merge must be [completed or aborted](#refresh-and-resolve) first.
 
 After `ok`, `lanes` no longer has the workspace. A backend must never use its handle
 again, so that a late repeat cannot remove another workspace.

@@ -28,6 +28,8 @@ var (
 	// ErrMerging is the ErrPending of a refresh that was interrupted. Only a
 	// refresh ends it.
 	ErrMerging = fmt.Errorf("%w: a refresh was interrupted", ErrPending)
+	// ErrUnpushed is the ErrPending of a refresh whose push is not confirmed.
+	ErrUnpushed = fmt.Errorf("%w: the push of a refresh is not confirmed", ErrPending)
 
 	errRetire = errors.New("cannot check the workspace")
 )
@@ -151,8 +153,8 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 	}
 	// With discard, the record stays as it is: what Settle closes, no later
 	// request would know to keep.
-	if t.entry.Unresolved && discard == "" {
-		if err := j.publication(ctx, records, tip, guard); err != nil {
+	if t.entry.unresolved() && discard == "" {
+		if err := j.unfinished(ctx, records, tip, guard); err != nil {
 			return none, err
 		}
 	}
@@ -206,34 +208,39 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 	return j.delete()
 }
 
-// publication lets the caller settle an unfinished publication. One that stays
-// unfinished stops the removal, unless its commit is on the remote branch or in
-// the target branch. Git can have lost the commit, which the fetch can bring back.
-func (j *retiring) publication(ctx context.Context, records *store.Dir, tip string, guard Guard) error {
+// unfinished lets the caller settle an unfinished publication. One that stays
+// unfinished stops the removal, and so does an unconfirmed push of a refresh,
+// unless the commit is on the remote branch or in the target branch. Git can have
+// lost the commit, which the fetch can bring back.
+func (j *retiring) unfinished(ctx context.Context, records *store.Dir, tip string, guard Guard) error {
 	remote, err := j.fetchBranch(ctx)
 	if err != nil {
 		return Hide(ctx, errRetire, err)
 	}
-	view, err := Look(j.setup.StateDir, j.setup.WorkspaceDir, j.setup.Principal, j.handle)
-	if err != nil {
-		return err
-	}
-	if err := guard.Settle(ctx, &Publication{View: view, records: records, turn: j.turn}, remote); err != nil {
-		return err
-	}
-	if !j.entry.Unresolved {
-		return nil
-	}
-	// An error here proves nothing: the commit can be missing.
-	if commit := j.entry.Publication.Commit; commit != "" {
-		if on, err := IsAncestor(ctx, j.git, j.clone, commit, remote); remote != contract.TipAbsent && err == nil && on {
-			return nil
+	elsewhere := func(commit string) bool {
+		if commit == "" {
+			return false
 		}
-		if j.landed(ctx, commit, tip) {
-			return nil
+		// An error here proves nothing: the commit can be missing.
+		on, err := IsAncestor(ctx, j.git, j.clone, commit, remote)
+		return remote != contract.TipAbsent && err == nil && on || j.landed(ctx, commit, tip)
+	}
+	if j.entry.Unresolved {
+		view, err := Look(j.setup.StateDir, j.setup.WorkspaceDir, j.setup.Principal, j.handle)
+		if err != nil {
+			return err
+		}
+		if err := guard.Settle(ctx, &Publication{View: view, records: records, turn: j.turn}, remote); err != nil {
+			return err
+		}
+		if j.entry.Unresolved && !elsewhere(j.entry.Publication.Commit) {
+			return ErrPending
 		}
 	}
-	return ErrPending
+	if j.entry.Unpushed != "" && !elsewhere(j.entry.Unpushed) {
+		return ErrUnpushed
+	}
+	return nil
 }
 
 // fetchBranch returns the tip of the remote branch of the workspace, or

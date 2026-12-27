@@ -225,6 +225,9 @@ func retired(got contract.Retired, err error) contract.Response {
 		return contract.Response{Outcome: contract.Refused, Reason: contract.NotHolder}
 	case errors.Is(err, workspace.ErrMerging):
 		return refusal(contract.Unresolved, "", "A refresh of this workspace was interrupted. Only refresh ends it, discard does not.")
+	case errors.Is(err, workspace.ErrUnpushed):
+		return refusal(contract.Unresolved, "", "The push of a refresh is not confirmed. Call refresh again, "+
+			"or give the work up by retire with discard.")
 	case errors.Is(err, workspace.ErrPending):
 		return refusal(contract.Unresolved, "", "A publication is finished by publish with empty paths, "+
 			"or given up by retire with discard. If the preparation is unfinished, ask the operator.")

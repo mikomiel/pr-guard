@@ -116,7 +116,7 @@ func Settle(ctx context.Context, repo gitcmd.Repo, d Delivery, p *workspace.Pend
 // After it, Settle with this tip asks the server for nothing, so the caller can
 // read before it takes a lock.
 func (d Delivery) Fetch(ctx context.Context, tip string) error {
-	_, err := d.below(ctx, tip, tip)
+	_, err := d.Below(ctx, tip, tip)
 	return err
 }
 
@@ -131,7 +131,7 @@ func (d Delivery) look(ctx context.Context, commit, tip string) Outcome {
 	case !fullID(tip):
 		return Unreadable
 	}
-	switch found, err := d.below(ctx, commit, tip); {
+	switch found, err := d.Below(ctx, commit, tip); {
 	case err != nil:
 		return Unreadable
 	case found:
