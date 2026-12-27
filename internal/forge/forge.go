@@ -174,6 +174,10 @@ type Status struct {
 	// Unread is why the driver could not read whether this result must be left
 	// out. It counts, but the next read can change it.
 	Unread error
+	// Queued: Conclusion is pending, and the forge says that no job of this name
+	// has started. False also if it does not say. A JobReader can leave it unset
+	// and say it in Job.
+	Queued bool
 }
 
 // JobReader is a Reader that can say which job wrote an entry and read its log.
@@ -195,4 +199,5 @@ type Job struct {
 	ID, Run, Attempt int64
 	Conclusion       string // a contract.Conclusion constant, or empty
 	Ran              bool   // false: it has no log
+	Queued           bool   // it waits to run, or for another job or a person
 }

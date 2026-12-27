@@ -506,16 +506,27 @@ permission to merge.
 | `fix_checks` | A required check failed. |
 | `address_review` | A review asks for changes, is not dismissed, and its author did not approve or ask for changes later, also not in a review that is dismissed now. A comment does not replace it. A review of the current head is answered only by a review of that head. After a push it still counts, unless a review of its author was requested again. |
 | `release_hold` | Nothing above, and the `principal` has a [hold](#holds) on the pull request. |
-| `wait` | A required check runs, is pending or has no entry yet, a name in [`waiting_checks`](#configuration-file) is pending, or a review is requested. |
-| `ask_maintainer` | Nothing of the above. For example, all required checks passed, or one is canceled, skipped, missing for too long or has a state that pr-guard does not know. |
+| `wait` | A required check runs, is pending or has no entry, and is not late (see below), a name in [`waiting_checks`](#configuration-file) is pending, or a review is requested. |
+| `ask_maintainer` | Nothing of the above. For example, all required checks passed, or one is canceled, skipped, missing or not started for too long, or has a state that pr-guard does not know. |
 
 - Only required checks and `waiting_checks` count. Another check that runs or fails
   changes nothing.
 - A required check without an entry is missing for too long when the pull request
   did not change for `start_limit_seconds`. Every change counts, also a comment.
   Without the key, pr-guard waits for it without a limit.
-- A check that has an entry and stays pending gives `wait` without a limit, also
-  with the key.
+- The same time rule holds for a pending required check that has not started. Its
+  conclusion stays `pending`. The time counts from the last change of the pull
+  request, not from when the job began to wait. So a job that waits for a long job
+  before it, or that was tried again, can be late at once.
+- A check that started, or of which the forge does not say this, gives `wait`
+  without a limit.
+- On Forgejo, pr-guard reads this only when the limit has passed: the job of the
+  result must be `waiting` or `blocked`. A result without a [run](#runs-and-log-excerpts)
+  of this pull request does not say it. If the run cannot be read, a step that would
+  be `wait` is left out.
+- On GitHub, a check run or a workflow run that is `queued`, `requested` or
+  `pending` has not started. A commit status does not say it. An app can keep its
+  check run `queued` while it works.
 - On GitHub, a required check whose result waits for a person does not run: the
   conclusion `action_required` and the status `waiting` of a deployment approval. A
   name in `waiting_checks` with such a result still gives `wait`.
@@ -649,7 +660,7 @@ alias = "sample"
 | `repositories.repository` | Required with `[forge]`, otherwise an error. `owner/name` on the forge: each part has letters, digits, `.`, `_` or `-` and is not `.` or `..`. A GitHub owner has no `.` and starts with a letter or digit. No two entries can have the same one, also in another case. |
 | `repositories.required_checks` | Only with `[forge]`. It can be absent. 1 to 50 different check names, not empty, without space at the start or end. |
 | `repositories.waiting_checks` | Only with `[forge]`. 1 to 50 names as in `required_checks`, whose `pending` means that somebody else is at work, for example a merge queue. Used by [`next_step`](#next-step). It can be absent. |
-| `repositories.start_limit_seconds` | Only with `[forge]`. From 1 to 604800. After this time without a change of the pull request, a required check without an entry no longer counts as running. Used by [`next_step`](#next-step). It can be absent. |
+| `repositories.start_limit_seconds` | Only with `[forge]`. From 1 to 604800. After this time without a change of the pull request, a required check without an entry, or one that has not started, no longer counts as running. Used by [`next_step`](#next-step). It can be absent. |
 | `checks` | A list of [`[[checks]]`](#checks) tables, one for each command. It can be absent. |
 | `repositories.checks` | Only with `[forge]`. Names from `[[checks]]`, each once, in the order in which they run. It can be absent. |
 | `repositories.secret_scan` | Only with `[forge]`. The [choice about the secret scan](#checks): one of the names in this entry's `checks`, or `"off"`. It can be absent. |

@@ -38,6 +38,11 @@ func review(author int64, state, commit string) change {
 	}
 }
 
+func waiting(f *facts) {
+	running(f)
+	f.statuses[len(f.statuses)-1].Queued, f.pull.Changed = true, now.Add(-2*time.Hour)
+}
+
 func dismissed(f *facts) { f.reviews[len(f.reviews)-1].Dismissed = true }
 func unknown(f *facts)   { f.statuses[len(f.statuses)-1].Unknown = true }
 
@@ -125,6 +130,13 @@ func TestRules(t *testing.T) {
 		"canceled, one runs":   {both(entry("test", contract.ConclusionCanceled), hidden), wait},
 		"unknown, one runs":    {both(failed, unknown, hidden), wait},
 		"queue failed, runs":   {both(entry("queue", contract.ConclusionFailure), hidden), wait},
+		"queued in time":       {both(waiting, func(f *facts) { f.pull.Changed = now }), wait},
+		"queued too long":      {waiting, ask},
+		"queued, no limit":     {both(waiting, func(f *facts) { f.repo.StartLimit = 0 }), wait},
+		"queued, no time":      {both(waiting, func(f *facts) { f.pull.Changed = time.Time{} }), wait},
+		"started, long ago":    {both(running, func(f *facts) { f.pull.Changed = now.Add(-2 * time.Hour) }), wait},
+		"queued, hold":         {both(waiting, held), contract.NextReleaseHold},
+		"queued, another runs": {both(waiting, queued), wait},
 		"missing":              {noEntry, wait},
 		"missing too long":     {late, ask},
 		"missing, no limit":    {both(late, func(f *facts) { f.repo.StartLimit = 0 }), wait},

@@ -123,8 +123,17 @@ func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, rep
 	if err != nil {
 		return state, err
 	}
+	now := time.Now()
+	var unread error
+	if nextstep.Late(pull, repository, now) {
+		unread = markQueued(ctx, reader, repository, rev, statuses)
+	}
 	held, err := holdsOf(cfg, repository, reader).Held(ctx, cfg.Principal, pull.Number)
-	state.NextStep = nextstep.Decide(pull, statuses, reviews, held, repository, time.Now())
+	state.NextStep = nextstep.Decide(pull, statuses, reviews, held, repository, now)
+	// What was not read can turn wait into ask_maintainer, and no other step.
+	if err == nil && state.NextStep == contract.NextWait {
+		err = unread
+	}
 	switch {
 	// The steps above release_hold do not depend on a hold.
 	case state.NextStep == contract.NextRefresh, state.NextStep == contract.NextFixChecks,

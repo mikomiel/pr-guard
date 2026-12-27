@@ -23,6 +23,32 @@ const (
 // For all runs and logs of one answer together. Tests shorten it.
 var runLimit = time.Minute
 
+// markQueued sets Queued on each pending required entry whose job waits to
+// start. It reads nothing for a reader that has no jobs: its entries say it.
+func markQueued(ctx context.Context, reader forge.Reader, repository config.Repository, rev contract.Revision,
+	entries []forge.Status) error {
+	jobReader, ok := reader.(forge.JobReader)
+	if !ok {
+		return nil
+	}
+	jobOf := jobReader.Jobs(ctx, repository.Repository, rev.PullRequest, rev.Head)
+	newest := checks.Newest(entries)
+	for _, name := range repository.RequiredChecks {
+		entry, found := newest[name]
+		if !found || entry.Conclusion != contract.ConclusionPending {
+			continue
+		}
+		job, proven, err := jobOf(entry)
+		if err != nil {
+			return err
+		}
+		if proven && job.Queued {
+			entries[slices.IndexFunc(entries, func(e forge.Status) bool { return e.ID == entry.ID })].Queued = true
+		}
+	}
+	return nil
+}
+
 // addRuns sets run, attempt and excerpt of the checks whose job the reader can
 // prove. It changes no conclusion, and what it cannot read stays absent.
 func addRuns(ctx context.Context, reader forge.Reader, repository config.Repository, rev contract.Revision,

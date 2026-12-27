@@ -78,7 +78,8 @@ func (c *Client) Jobs(ctx context.Context, repo string, number int64, commit str
 		if !strings.HasSuffix(" "+entry.Name, " / "+j.Name+" ("+r.event+")") {
 			return none, false, nil
 		}
-		return forge.Job{ID: j.ID, Run: r.id, Attempt: j.Attempt, Conclusion: jobStates[j.Status], Ran: j.Task > 0}, true, nil
+		return forge.Job{ID: j.ID, Run: r.id, Attempt: j.Attempt, Conclusion: jobStates[j.Status], Ran: j.Task > 0,
+			Queued: j.Status == "waiting" || j.Status == "blocked"}, true, nil
 	}
 }
 
