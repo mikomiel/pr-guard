@@ -99,6 +99,19 @@ jobs:
             "$scan_dir/gitleaks.tar.gz" | sha256sum --check -
           tar --extract --gzip --file "$scan_dir/gitleaks.tar.gz" --directory "$scan_dir" gitleaks
           PATH="$scan_dir:$PATH" bash scripts/scan.sh
+          echo "$scan_dir" >> "$GITHUB_PATH"
+      # The code of the pull request runs after the scan, so it cannot change it.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Test the documented secret scan
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The test skips itself without Gitleaks, so its name must be in the output.
+          go test -count=1 -run '^TestDocumentedGitleaks$' -v ./internal/hook | tee "$RUNNER_TEMP/gitleaks-test.txt"
+          grep --quiet '^--- PASS: TestDocumentedGitleaks ' "$RUNNER_TEMP/gitleaks-test.txt"
 
   dependency-review:
     if: github.event_name == 'pull_request'
