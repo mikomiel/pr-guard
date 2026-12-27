@@ -595,7 +595,8 @@ func TestRefreshMovesHeld(t *testing.T) {
 	f.unmoved(func() { f.refresh(`"outcome":"refused"`, `"reason":"local_changes"`, "n.txt") })
 	f.git("-C", f.dir, "clean", "--quiet", "--force")
 	f.refresh(`"outcome":"ok"`, `"state":"resolving"`, `"paths":["a.txt"]`, `"base":"`+target+`"`, `"head":"`+head+`"`)
-	if f.content("n.txt") != "new\n" || !strings.Contains(f.content("a.txt"), "		t.Error(f.content("n.txt"), f.content("a.txt"))
+	if f.content("n.txt") != "new\n" || !strings.Contains(f.content("a.txt"), ">>>>>>> "+target) {
+		t.Error(f.content("n.txt"), f.content("a.txt"))
 	}
 	f.put(filepath.Join(f.dir, "a.txt"), "both\n")
 	f.complete(nil, `"outcome":"ok"`, `"state":"updated"`, `"base":"`+target+`"`)
@@ -630,7 +631,6 @@ func TestRefreshStoppedMove(t *testing.T) {
 		t.Error("the move has not ended:", merge)
 	}
 	f.resolve("abort", `"state":"aborted"`)
->>>>>>> e07bf24 (feat: move a held merge without edits to a new target tip)
 }
 
 // A submodule that the merge brings is committed as the target has it.
