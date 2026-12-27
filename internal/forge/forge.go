@@ -47,6 +47,15 @@ type Writer interface {
 	Comment(ctx context.Context, repo string, number int64, body string) error
 }
 
+// BaseReader reads the pull requests into a branch. Only the Reader of Forgejo is
+// also one.
+type BaseReader interface {
+	// PullsInto returns every open pull request that has the branch base of the
+	// repository as its base, from any head, or an error. It is also an error if
+	// there are more than the driver can read at one moment.
+	PullsInto(ctx context.Context, repo, base string) ([]Pull, error)
+}
+
 // HistoryReader reads what a pull request has had of one label. A Reader of a
 // forge whose writer pr-guard uses for holds is also one. GitHub is not.
 type HistoryReader interface {
@@ -124,7 +133,7 @@ type Pull struct {
 	// A driver gives Conflict and Changed only if they belong to Head, as far as
 	// its forge can tell: right after a push they can be of the earlier head.
 	Changed time.Time
-	// Title and Body are set by Pulls. Pull of a driver can leave them empty.
+	// Title and Body are set by Pulls and PullsInto. Pull of a driver can leave them empty.
 	Title string
 	Body  string // the description
 }
