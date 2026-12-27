@@ -363,7 +363,8 @@ It removes nothing, and says why, while:
   or pick is not finished;
 - a commit exists only in this workspace: it has not landed in the target branch, and
   neither the remote branch of the workspace nor a ref of the private clone has it. This
-  includes commits that only the reflog of the workspace or its record names;
+  includes commits that only a reflog of the workspace, its `ORIG_HEAD`, its
+  `BISECT_HEAD` or its record names. What only `FETCH_HEAD` names does not count;
 - there is an ignored file. No setting marks files that can be created again, so move
   or delete each one, build output too;
 - there is a submodule repository;

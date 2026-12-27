@@ -214,6 +214,7 @@ func TestRetireDroppedCommit(t *testing.T) {
 			f.git("-C", f.dir, "reflog", "expire", "--expire=now", "--all")
 			f.stays(f.retire("one"), `"unresolved"`, "publish with empty paths")
 			f.stays(f.retire("one"), `"unresolved"`)
+			f.git("-C", f.dir, "update-ref", "-d", "ORIG_HEAD")
 			f.publish("one", finishing(r)) // It closes the record, and can open the pull request again.
 			f.pulls = nil
 			f.removed(f.retire("one"), kept)

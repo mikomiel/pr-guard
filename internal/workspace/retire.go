@@ -417,11 +417,7 @@ func (j *retiring) look(ctx context.Context, tip, name, admin string) ([]contrac
 		return nil, blocked("the workspace has uncommitted changes", paths)
 	}
 	// A reset and an expired reflog leave only the record to name these.
-	recorded := []string{j.entry.Unpushed, j.entry.Refreshed}
-	for p := j.entry.Publication; p != nil; p = p.Previous {
-		recorded = append(recorded, p.Commit)
-	}
-	kept, err := j.commits(ctx, repo, tip, state.Head, recorded)
+	kept, err := j.commits(ctx, repo, tip, state.Head, j.entry.commits())
 	if err != nil {
 		var local LocalError
 		if errors.As(err, &local) {
@@ -450,7 +446,8 @@ func blocked(what string, paths []string) LocalError {
 }
 
 // commits looks at HEAD and at each commit that only this worktree can name, in
-// its reflog or in a ref of its own, and at each of recorded that Git still has.
+// a reflog or a ref of its own, and at each of recorded that Git still has.
+// FETCH_HEAD does not count: what it names was made elsewhere.
 // Each must be in the target branch, on the remote branch of the workspace or in
 // a ref of the clone.
 func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, head string, recorded []string) ([]contract.Kept, error) {
@@ -461,13 +458,28 @@ func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, head stri
 	}
 	clone := gitcmd.Repo{Dir: j.clone}
 	contains := func(old, new string) (bool, error) { return IsAncestor(ctx, j.git, j.clone, old, new) }
-	logged, err := run(repo, "rev-list", "--walk-reflogs", "HEAD")
+	names, err := run(repo, "for-each-ref", "--format=%(refname)", "refs/worktree", "refs/bisect", "refs/rewritten")
+	if err != nil {
+		return nil, err
+	}
+	// A ref without a reflog adds nothing here.
+	logged, err := run(repo, append([]string{"rev-list", "--walk-reflogs", "HEAD"}, names...)...)
 	if err != nil {
 		return nil, err
 	}
 	own, err := run(repo, "for-each-ref", "--format=%(objectname)", "refs/worktree", "refs/bisect", "refs/rewritten")
 	if err != nil {
 		return nil, err
+	}
+	for _, name := range []string{"ORIG_HEAD", "BISECT_HEAD"} {
+		commit, err := run(repo, "rev-parse", "--verify", "--quiet", name+"^{commit}")
+		switch err.(type) {
+		case nil:
+			own = append(own, commit...)
+		case *gitcmd.ExitError: // It does not exist, or Git has lost the commit.
+		default:
+			return nil, err
+		}
 	}
 	remote, err := j.fetchBranch(ctx)
 	if err != nil {

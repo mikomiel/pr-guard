@@ -869,6 +869,7 @@ func TestRetireRecorded(t *testing.T) {
 	for name, set := range map[string]func(*record, string){
 		"unpushed":  func(r *record, commit string) { r.Unpushed = commit },
 		"refreshed": func(r *record, commit string) { r.Refreshed = commit },
+		"head":      func(r *record, commit string) { r.PullRequest, r.Head = 1, commit },
 		"published": func(r *record, commit string) { r.Publication = made(r, commit) },
 		"published before": func(r *record, commit string) {
 			r.Publication = made(r, r.Base)
@@ -880,6 +881,33 @@ func TestRetireRecorded(t *testing.T) {
 		f.edit(handle, func(r *record) { set(r, commit) })
 		f.plain(dir, "reset", "--quiet", "--hard", "HEAD^")
 		f.plain(dir, "reflog", "expire", "--expire=now", "--all")
+		f.plain(dir, "update-ref", "-d", "ORIG_HEAD")
+		before := f.record(handle)
+		_, err := f.retire(handle, nil)
+		f.whole(handle, before, err, "the commit "+commit+" exists only in")
+	}
+}
+
+// A commit that only another name in the entry of the worktree has is work too.
+func TestRetireNamed(t *testing.T) {
+	f := newRetire(t)
+	for name, set := range map[string]func(dir, commit string){
+		"ORIG_HEAD": func(dir, commit string) {},
+		"BISECT_HEAD": func(dir, commit string) {
+			f.plain(dir, "update-ref", "BISECT_HEAD", commit)
+			f.plain(dir, "update-ref", "-d", "ORIG_HEAD")
+		},
+		"the reflog of a ref": func(dir, commit string) {
+			f.plain(dir, "-c", "core.logAllRefUpdates=always", "update-ref", "-m", "x", "refs/worktree/x", commit)
+			f.plain(dir, "-c", "core.logAllRefUpdates=always", "update-ref", "-m", "x", "refs/worktree/x", "HEAD")
+			f.plain(dir, "update-ref", "-d", "ORIG_HEAD")
+		},
+	} {
+		handle, dir := f.lane()
+		commit := f.commit(dir, name)
+		f.plain(dir, "reset", "--quiet", "--hard", "HEAD^")
+		f.plain(dir, "reflog", "expire", "--expire=now", "--all")
+		set(dir, commit)
 		before := f.record(handle)
 		_, err := f.retire(handle, nil)
 		f.whole(handle, before, err, "the commit "+commit+" exists only in")
