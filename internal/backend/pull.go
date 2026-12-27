@@ -118,8 +118,11 @@ func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, rep
 	state.Findings = findings(reviews, rev.Head, token.Reveal())
 	// Until it ends, every other step would be refused. The forge can have seen no
 	// conflict, or not say it.
-	if cfg.StateDir != "" && workspace.HoldsMerge(cfg.StateDir, cfg.Principal, repository.Alias, pull.Number) {
-		pull.Conflict = forge.ConflictFound
+	if cfg.StateDir != "" {
+		handle, holds := workspace.OfPull(cfg.StateDir, cfg.Principal, repository.Alias, pull.Number)
+		if holds || handle != "" && plannable(cfg, repository, pull) && planConflict(ctx, cfg, repository, pull.Head, handle, token) {
+			pull.Conflict = forge.ConflictFound
+		}
 	}
 	// Otherwise the step is absent for any statuses.
 	if pull.State != contract.StateOpen || pull.Conflict == forge.ConflictUnknown {

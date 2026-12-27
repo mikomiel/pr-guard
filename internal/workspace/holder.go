@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -86,20 +85,28 @@ func (r record) pending() error {
 	return ErrPending
 }
 
-// HoldsMerge reports whether a workspace of the principal for this pull request
-// holds a merge with conflicts. It takes no lock, and a record that it cannot
-// read says nothing: the workspace can be one of another pull request.
-func HoldsMerge(stateDir, principal, repository string, number int64) bool {
+// OfPull returns a workspace of the principal for this pull request, or "", and
+// whether it holds a merge with conflicts. One that does comes first, and one
+// that is being removed does not count. It takes no lock, and a record that it
+// cannot read says nothing: the workspace can be one of another pull request.
+func OfPull(stateDir, principal, repository string, number int64) (found string, holds bool) {
 	records, err := store.Open(stateDir, recordKind)
 	if err != nil {
-		return false
+		return "", false
 	}
 	defer records.Close()
 	names, _ := records.Names()
-	return slices.ContainsFunc(names, func(handle string) bool {
+	for _, handle := range names {
 		entry, err := owned(records, principal, handle)
-		return err == nil && entry.Repository == repository && entry.PullRequest == number && entry.Merge.Waiting()
-	})
+		switch {
+		case err != nil || entry.Repository != repository || entry.PullRequest != number:
+		case entry.Merge.Waiting():
+			return handle, true
+		case entry.Removal == nil:
+			found = handle
+		}
+	}
+	return found, false
 }
 
 // owned is load for one principal. It does not tell a foreign workspace from none.

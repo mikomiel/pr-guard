@@ -165,6 +165,17 @@ func plainName(name, ours, theirs string) string {
 	return name
 }
 
+// Conflicts reports whether PlanMerge finds conflicts between the commits, which
+// the clone must have. It looks at no workspace. Git writes objects of the result
+// to the clone, which no ref names.
+func Conflicts(ctx context.Context, git *gitcmd.Runner, clone gitcmd.Repo, start, target string) (bool, error) {
+	_, conflicts, _, err := mergeTree(ctx, git, clone, start, target)
+	if err != nil {
+		return false, hideMerge(ctx, err)
+	}
+	return conflicts != nil, nil
+}
+
 // mergeTree merges two commits in the bare clone. No file of a workspace is
 // there, and gitcmd takes attributes from the empty tree. For conflicts, it also
 // returns their stages as input of "update-index --index-info". A file with a
