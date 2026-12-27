@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -27,7 +28,7 @@ func Decide(entries []forge.Status, required []string) ([]contract.Check, string
 	}
 	list := []contract.Check{}
 	for _, name := range slices.Sorted(maps.Keys(current)) {
-		list = append(list, contract.Check{Name: shown(name), Conclusion: current[name]})
+		list = append(list, contract.Check{Name: Shown(name), Conclusion: current[name]})
 	}
 	return list, summarize(current, required)
 }
@@ -44,18 +45,27 @@ func Newest(entries []forge.Status) map[string]forge.Status {
 	return newest
 }
 
-// shown is a name that the contract accepts. The contract refuses the whole
-// reply for one name that is empty or holds the replacement rune.
-func shown(name string) string {
-	if name == "" {
-		return "?"
-	}
-	return strings.Map(func(r rune) rune {
+// Shown is a name that the contract accepts. The contract refuses the whole
+// reply for one name that is empty, too long, or holds unsafe runes.
+func Shown(name string) string {
+	const maxName = 500
+	clean := strings.Map(func(r rune) rune {
 		if r == utf8.RuneError { // also a byte that is not UTF-8
 			return '?'
 		}
+		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp,
+			unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) {
+			return -1
+		}
 		return r
 	}, name)
+	if clean == "" {
+		return "?"
+	}
+	if utf8.RuneCountInString(clean) > maxName {
+		return string([]rune(clean)[:maxName])
+	}
+	return clean
 }
 
 // summarize takes the first of failure, canceled, skipped and pending that a

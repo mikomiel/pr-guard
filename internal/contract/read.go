@@ -162,10 +162,19 @@ func isRun(id, attempt int64) bool {
 	return id >= 1 && id <= maxInteger && attempt >= 1 && attempt <= maxInteger
 }
 
+const maxName = 500
+
+// isUnsafeNameRune reports whether a rune must not appear in a name or path.
+func isUnsafeNameRune(r rune) bool {
+	return r == utf8.RuneError || unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp,
+		unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
+}
+
 // IsName reports whether a client can show and compare the name of a check.
 // Invalid UTF-8 also counts as the replacement rune.
 func IsName(name string) bool {
-	return name != "" && !strings.ContainsRune(name, utf8.RuneError)
+	return name != "" && utf8.ValidString(name) && utf8.RuneCountInString(name) <= maxName &&
+		!strings.ContainsFunc(name, isUnsafeNameRune)
 }
 
 // isText reports whether a client can show text of 1 to limit characters. Lines

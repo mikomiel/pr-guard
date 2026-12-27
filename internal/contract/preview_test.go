@@ -117,3 +117,34 @@ func TestPreviewInputs(t *testing.T) {
 		}
 	}
 }
+
+func TestIsNameAndValidPathUnsafeRunes(t *testing.T) {
+	if !IsName(strings.Repeat("a", 500)) {
+		t.Fatal("500-rune name rejected")
+	}
+	if !IsName(strings.Repeat("x", 226)) {
+		t.Fatal("226-rune name rejected")
+	}
+	bad := []string{
+		"a\x1bb",
+		"a\u0085b",
+		"a\u202Eb",
+		"a\u200Bb",
+		"a\U000E0041b",
+		"a\u2028b",
+		"a\u2029b",
+		"a\uFE0Fb",
+		"a\xffb",
+	}
+	for _, s := range bad {
+		if IsName(s) {
+			t.Errorf("IsName accepted %q", s)
+		}
+		if validPath(s) {
+			t.Errorf("validPath accepted %q", s)
+		}
+	}
+	if IsName(strings.Repeat("a", 501)) {
+		t.Error("501-rune name accepted")
+	}
+}

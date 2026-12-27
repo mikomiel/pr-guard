@@ -94,3 +94,24 @@ func TestRequired(t *testing.T) {
 		t.Errorf("%s %#v", summary, list)
 	}
 }
+
+func TestShownSanitizesAndKeepsRawMatching(t *testing.T) {
+	if got := Shown("\x1b[31m\u0085a\u202E\u200B\U000E0041\uFE0F\u2028b"); got != "[31mab" {
+		t.Fatalf("got %q", got)
+	}
+	if got := Shown("\u200B\u202E\U000E0041\x1b"); got != "?" {
+		t.Fatalf("all invisible: got %q", got)
+	}
+	if got := Shown(strings.Repeat("ż", 501)); got != strings.Repeat("ż", 500) {
+		t.Fatalf("len %d", len([]rune(got)))
+	}
+	raw := "a\u200B"
+	list, summary := Decide([]forge.Status{{ID: 1, Name: raw, Conclusion: success}}, []string{raw})
+	if summary != success || !reflect.DeepEqual(list, []contract.Check{{Name: "a", Conclusion: success}}) {
+		t.Fatalf("%s %+v", summary, list)
+	}
+	_, summary = Decide([]forge.Status{{ID: 1, Name: "a", Conclusion: success}}, []string{raw})
+	if summary != pending {
+		t.Fatalf("stripped name must not satisfy raw required check: %s", summary)
+	}
+}

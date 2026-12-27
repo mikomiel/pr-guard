@@ -43,6 +43,7 @@ package hook
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -58,6 +59,7 @@ import (
 
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/procgroup"
+	"github.com/mikomiel/pr-guard/internal/store"
 )
 
 const (
@@ -125,17 +127,24 @@ func (r *Runner) run(ctx context.Context, c Check, fill func(string, *request) e
 // its stdout, of at most limit bytes. prepare writes the files of the directory
 // and returns what the command gets on stdin.
 func (r *Runner) start(ctx context.Context, c Check, limit int, prepare func(dir string) (any, error)) ([]byte, error) {
-	if len(c.Args) == 0 || !filepath.IsAbs(c.Args[0]) || !filepath.IsAbs(r.Dir) || c.Limit <= 0 {
+	if len(c.Args) == 0 || !filepath.IsAbs(c.Args[0]) || !filepath.IsAbs(r.Dir) || filepath.Clean(r.Dir) != r.Dir || c.Limit <= 0 {
 		return nil, errors.New("it needs an absolute program, an absolute directory and a time limit")
 	}
-	if err := os.MkdirAll(r.Dir, 0700); err != nil {
+	state, err := store.OpenRoot(filepath.Dir(r.Dir))
+	if err != nil {
 		return nil, err
 	}
-	unlock, err := lock(r.Dir, func() {
-		entries, _ := os.ReadDir(r.Dir)
+	state.Close()
+	checksRoot, err := store.OpenRoot(r.Dir)
+	if err != nil {
+		return nil, err
+	}
+	defer checksRoot.Close()
+	unlock, err := lock(checksRoot, func() {
+		entries, _ := fs.ReadDir(checksRoot.FS(), ".")
 		for _, entry := range entries {
 			if strings.HasPrefix(entry.Name(), "run-") {
-				remove(filepath.Join(r.Dir, entry.Name()))
+				remove(checksRoot, entry.Name())
 			}
 		}
 	})
@@ -143,11 +152,20 @@ func (r *Runner) start(ctx context.Context, c Check, limit int, prepare func(dir
 		return nil, err
 	}
 	defer unlock()
-	dir, err := os.MkdirTemp(r.Dir, "run-")
-	if err != nil {
-		return nil, err
+	var runName string
+	for {
+		candidate := "run-" + strings.ToLower(rand.Text())
+		err = checksRoot.Mkdir(candidate, 0o700)
+		if err == nil {
+			runName = candidate
+			break
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
 	}
-	defer remove(dir)
+	defer remove(checksRoot, runName)
+	dir := filepath.Join(r.Dir, runName)
 	req, err := prepare(dir)
 	if err != nil {
 		return nil, err
@@ -199,15 +217,20 @@ func (w *capped) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// remove also removes directories that a command made read-only.
-func remove(dir string) {
-	filepath.WalkDir(dir, func(path string, entry fs.DirEntry, _ error) error {
-		if entry != nil && entry.IsDir() {
-			os.Chmod(path, 0700)
-		}
-		return nil
-	})
-	os.RemoveAll(dir) // A later run tries again.
+// remove also removes directories that a command made read-only, without
+// following links inside root.
+func remove(root *os.Root, name string) {
+	if info, err := root.Lstat(name); err == nil && info.IsDir() {
+		fs.WalkDir(root.FS(), name, func(path string, entry fs.DirEntry, _ error) error {
+			if entry != nil && entry.IsDir() {
+				if info, err := root.Lstat(path); err == nil && info.IsDir() {
+					root.Chmod(path, 0o700)
+				}
+			}
+			return nil
+		})
+	}
+	root.RemoveAll(name) // A later run tries again.
 }
 
 func parse(raw []byte) (Result, error) {
@@ -232,8 +255,14 @@ func parse(raw []byte) (Result, error) {
 
 // oneLine makes the reason of a refusal fit a problem of the contract.
 func oneLine(reason string) string {
-	line := strings.Join(strings.FieldsFunc(reason, func(c rune) bool {
-		return unicode.IsSpace(c) || unicode.IsControl(c)
+	clean := strings.Map(func(c rune) rune {
+		if unicode.In(c, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) {
+			return -1
+		}
+		return c
+	}, reason)
+	line := strings.Join(strings.FieldsFunc(clean, func(c rune) bool {
+		return unicode.IsSpace(c) || unicode.IsControl(c) || unicode.In(c, unicode.Zl, unicode.Zp)
 	}), " ")
 	if utf8.RuneCountInString(line) > maxText {
 		line = string([]rune(line)[:maxText])

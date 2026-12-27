@@ -121,6 +121,10 @@ func (h Holds) read(records *store.Dir, number int64) (*turn, error) {
 		records.Close()
 		return nil, err
 	}
+	if t.record.Until != nil && t.record.Since == nil {
+		records.Close()
+		return nil, errors.New("a record of a hold is damaged")
+	}
 	return t, nil
 }
 
@@ -170,7 +174,7 @@ func (h Holds) Held(ctx context.Context, owner string, number int64) (bool, erro
 		return false, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	defer t.records.Close()
-	mine := func(e entry) bool { return e.Owner == owner }
+	mine := func(e entry) bool { return e.Owner == owner && e.Confirmed }
 	if !slices.ContainsFunc(t.record.Holds, mine) {
 		return false, nil
 	}
@@ -195,7 +199,7 @@ func (t *turn) look(ctx context.Context) (forge.History, error) {
 		return history, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	last, ok := lastEvent(history)
-	if ok && last.Added != history.Present {
+	if ok && last.Added != history.Present || !ok && history.Present && t.record.Since != nil {
 		return history, ErrUnavailable
 	}
 	for _, e := range t.record.Holds {
@@ -204,7 +208,7 @@ func (t *turn) look(ctx context.Context) (forge.History, error) {
 			return history, ErrUnavailable
 		}
 	}
-	if t.record.Until != nil && *t.record.Until == *t.record.Since {
+	if t.record.Until != nil && t.record.Since != nil && *t.record.Until == *t.record.Since {
 		t.record.Until = &last.ID
 	}
 	// The comment of the hold that asked for the label counts first. If it never

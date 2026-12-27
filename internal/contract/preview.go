@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 type PreviewRequest struct {
@@ -60,8 +61,12 @@ func (Report) Operation() Operation { return OpPreview }
 // Ordinary staged/unstaged pairs, conflicts and individual untracked files.
 var shortStatus = regexp.MustCompile(`^( [MTADRC]|[MTARC][ MTD]|D |DD|AU|UD|UA|DU|AA|UU|\?\?)$`)
 
+// IsPath reports whether a change path is safe to show and valid for the contract.
+func IsPath(path string) bool { return validPath(path) }
+
 func validPath(path string) bool {
-	return path != "." && fs.ValidPath(path) && !strings.ContainsRune(path, 0)
+	return path != "." && fs.ValidPath(path) && utf8.ValidString(path) &&
+		!strings.ContainsFunc(path, isUnsafeNameRune)
 }
 
 func (r Report) valid() bool {

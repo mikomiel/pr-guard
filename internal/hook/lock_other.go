@@ -2,6 +2,9 @@
 
 package hook
 
-import "errors"
+import (
+	"errors"
+	"os"
+)
 
-func lock(string, func()) (func(), error) { return nil, errors.ErrUnsupported }
+func lock(*os.Root, func()) (func(), error) { return nil, errors.ErrUnsupported }

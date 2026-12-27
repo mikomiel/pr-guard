@@ -28,6 +28,13 @@ func BeginRefresh(stateDir, workspaceDir, principal, label, handle string) (*Pub
 
 func begun(stateDir, workspaceDir, principal, label, handle string, refresh bool) (_ *Publication, err error) {
 	restrictUmask()
+	work, err := openWorkspaceRoot(workspaceDir)
+	if err != nil {
+		return nil, err
+	}
+	if work != nil {
+		work.Close()
+	}
 	records, err := store.Open(stateDir, recordKind)
 	if err != nil {
 		return nil, unavailable(err)

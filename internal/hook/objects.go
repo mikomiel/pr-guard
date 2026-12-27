@@ -20,10 +20,16 @@ import (
 
 const maxCommits = 1000
 
+// MaxScanFiles and MaxScanBytes limit the files and bytes that a check reads.
+const (
+	MaxScanFiles = 10_000   // Over all commits.
+	MaxScanBytes = 64 << 20 // Of all files together.
+)
+
 // Tests lower these.
 var (
-	maxChanges = 10_000   // Over all commits.
-	maxBytes   = 64 << 20 // Of all files together.
+	maxChanges = MaxScanFiles
+	maxBytes   = MaxScanBytes
 )
 
 var objectID = regexp.MustCompile(`^[0-9a-f]{40}$`)

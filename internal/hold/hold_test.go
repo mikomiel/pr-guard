@@ -647,3 +647,43 @@ func TestAddSeenLater(t *testing.T) {
 	s.release("alice", s.place("alice", nil), contract.RemainingNone, nil)
 	s.done(false, "comment", "add", "remove")
 }
+
+func TestHoldHardening(t *testing.T) {
+	t.Run("present without events after add request", func(t *testing.T) {
+		s := newSetup(t)
+		s.f.before["add"] = func() {
+			s.f.before["history"] = func() {
+				s.f.h.Present, s.f.h.Events = true, nil
+			}
+		}
+		s.place("alice", ErrUncertain)
+		s.f.h.Present, s.f.h.Events = true, nil
+		s.place("alice", ErrUnavailable)
+		s.release("alice", 1, "", ErrUnavailable)
+		s.done(true, "comment", "add")
+	})
+
+	t.Run("damaged until without since", func(t *testing.T) {
+		s := newSetup(t)
+		dir := filepath.Join(s.h.StateDir, "holds")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, s.h.recordName(7)+".json")
+		damaged := `{"version":1,"data":{"actor":0,"asked":0,"since":null,"until":1,"holds":[{"id":1,"owner":"alice","mark":0,"confirmed":false}]}}`
+		if err := os.WriteFile(path, []byte(damaged), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s.held("alice", false, ErrUnavailable)
+		s.place("alice", ErrUnavailable)
+		s.release("alice", 1, "", ErrUnavailable)
+	})
+
+	t.Run("unconfirmed hold is not held after human label", func(t *testing.T) {
+		s := newSetup(t)
+		s.f.fault["add"] = "fail"
+		s.place("alice", ErrUncertain)
+		s.f.label(person, true)
+		s.held("alice", false, nil)
+	})
+}
