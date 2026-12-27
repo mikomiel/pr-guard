@@ -82,6 +82,10 @@ type saver struct {
 // is complete or absent. A process that is killed can leave a ".tmp" file. scan
 // is nil if the operator wants none. It sees the bytes that the archive got, and
 // after its error there is no archive.
+//
+// The archive has what State names, and State names no ignored file. So the caller
+// refuses a workspace with ignored files, as Retire does, and looks at the
+// workspace again after the save, before it removes anything.
 func saveArchive(ctx context.Context, git *gitcmd.Runner, stateDir string, limit int64, w work, scan Scan) (string, error) {
 	hide := func(err error) error { return shown(ctx, errArchive, err) }
 	dir, err := openArchives(stateDir)
@@ -119,6 +123,7 @@ func saveArchive(ctx context.Context, git *gitcmd.Runner, stateDir string, limit
 		err = errors.Join(parent.Sync(), parent.Close())
 	}
 	if err != nil {
+		dir.Remove(name + ".tar")
 		return "", hide(err)
 	}
 	return name, nil
