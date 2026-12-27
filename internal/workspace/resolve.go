@@ -103,7 +103,7 @@ func (p *Publication) Abort(ctx context.Context, git *gitcmd.Runner) error {
 		}
 	}
 	if restore {
-		if err := p.restore(ctx, git, repo, m, f.paths); err != nil {
+		if err := p.restore(ctx, git, repo, m, f); err != nil {
 			return hideMerge(ctx, err)
 		}
 	}
@@ -220,8 +220,41 @@ func (f *moveFiles) outside(ctx context.Context, git *gitcmd.Runner, repo gitcmd
 }
 
 // restore takes the files and the index back to HEAD.
-func (p *Publication) restore(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, m Merging, paths []string) error {
-	back := Move{Repo: repo, From: m.Tree, To: m.Head, Discard: paths, Keep: p.Lock()}
+func (p *Publication) restore(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, m Merging, f *moveFiles) error {
+	// Returned clean-merged conflicts have no stage in m.Stages. Add a stage when
+	// Tree and Head agree so rehearse and "read-tree --reset -u" still restore
+	// edits made to them.
+	if len(m.Returned) > 0 {
+		var extra strings.Builder
+		zero := strings.Repeat("0", len(m.Head))
+		emptyID := ""
+		for _, name := range m.Returned {
+			if f.head[name] != f.tree[name] {
+				continue
+			}
+			e := f.head[name]
+			if e == (entry{}) {
+				absent, err := f.disk(name, entry{})
+				if err != nil {
+					return err
+				}
+				if absent {
+					continue
+				}
+				if emptyID == "" {
+					out, err := git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"hash-object", "-w", "--stdin"}})
+					if err != nil {
+						return err
+					}
+					emptyID = strings.TrimSpace(string(out))
+				}
+				e = entry{"100644", emptyID}
+			}
+			fmt.Fprintf(&extra, "0 %s\t%s\x00%s %s 1\t%s\x00", zero, name, e.mode, e.id, name)
+		}
+		m.Stages += extra.String()
+	}
+	back := Move{Repo: repo, From: m.Tree, To: m.Head, Discard: f.paths, Keep: p.Lock()}
 	if err := p.rehearse(ctx, git, repo, m, back); err != nil {
 		return err
 	}
@@ -236,7 +269,7 @@ func (p *Publication) restore(ctx context.Context, git *gitcmd.Runner, repo gitc
 	untouched := errors.Is(err, gitcmd.ErrIndexLocked)
 	if err == nil {
 		mergeStep("abort-staged")
-		before := stamps(repo.WorkTree, paths)
+		before := stamps(repo.WorkTree, f.paths)
 		err = Apply(ctx, git, back)
 		var blocked *InTheWayError
 		switch {
@@ -245,7 +278,7 @@ func (p *Publication) restore(ctx context.Context, git *gitcmd.Runner, repo gitc
 		case errors.Is(err, gitcmd.ErrIndexLocked):
 			// A Git that was stopped can leave the lock after it wrote a part of
 			// the files.
-			if untouched = stamps(repo.WorkTree, paths) == before; !untouched {
+			if untouched = stamps(repo.WorkTree, f.paths) == before; !untouched {
 				err = errMerge
 			}
 		}
@@ -261,11 +294,11 @@ func (p *Publication) restore(ctx context.Context, git *gitcmd.Runner, repo gitc
 		return err
 	}
 	mergeStep("restored")
-	f, err := readMove(ctx, git, repo, m)
+	after, err := readMove(ctx, git, repo, m)
 	if err != nil {
 		return err
 	}
-	if before, err := f.all(f.head, f.same); err != nil || !before {
+	if before, err := after.all(after.head, after.same); err != nil || !before {
 		return errors.Join(ErrMergeUnresolved, err)
 	}
 	return nil

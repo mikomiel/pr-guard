@@ -329,16 +329,21 @@ when it pushes.
   directory or another type in its place has the name `path~commit`. Until
   [`resolve`](#resolve) ends the merge, the workspace is `unresolved`. A repeat returns
   the same merge.
-- If the target branch has moved, `refresh` moves the held merge to the new tip and keeps
-  your edits, also unfinished ones and deletions. Then send `keep` again if a file needs it.
-- That move is refused with `requirements_not_met` and changes nothing if the new tip
-  changes the merge of a file that you have edited, if you have edited or deleted a file
-  `path~commit`, if there are several merge bases, if an edited file is above 100 MiB, if
-  the new merge has no conflict, or if the remote branch has commits that the merge does
+- If the target branch has moved, `refresh` moves the held merge to the new tip. Edits
+  are kept for files whose merge inputs have not changed, also unfinished ones and
+  deletions; send `keep` again if a file needs it.
+- A file whose input changed gets the new merge result and is in `paths` again (also if
+  Git could merge it alone or it was not in conflict before): edit it, delete it, or name
+  it in `keep`.
+- Earlier resolutions stay in the private clone, as trees below
+  `refs/pr-guard/resolution/<handle>/`. pr-guard never pushes these refs, and only
+  [`retire`](#retire) deletes them. To read one, run
+  `git for-each-ref refs/pr-guard/resolution/<handle>` and `git show <ref>:<path>`.
+- That move is refused with `requirements_not_met` and changes nothing if there are
+  several merge bases, if an edited file is above 100 MiB, if an edited file collides
+  with a directory of the new merge or is a `path~commit` that the new merge no longer
+  has, if no conflict is left, or if the remote branch has commits that the merge does
   not have. Save your edits, abort, then refresh again.
-- Before such a move, pr-guard saves the edited files in the private clone, as a tree below
-  `refs/pr-guard/resolution/<handle>/`. It never pushes these refs, and only
-  [`retire`](#retire) deletes them.
 - If that move was stopped, only `refresh` ends it. A file that has changed since then can
   be newer work, so `refresh` changes nothing: `local_changes`. Save your change. Then run
   `git restore --source=refs/pr-guard/merge/<handle>:old --staged --worktree -- <file>`,

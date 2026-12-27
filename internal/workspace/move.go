@@ -21,11 +21,12 @@ const (
 	errMoveClean = Refusal("the target branch has moved and has no conflict now: save your edits, call resolve with abort, then refresh again")
 )
 
-// MoveHeld makes the held merge again with target. HEAD stays, and so does each
-// edit in a file of the merge. It refuses if the new merge has another input for
-// an edited file. The record has both merges until the end, so that Resume can
-// finish an interrupted move. After an *InTheWayError, an OutsideError or a
-// Refusal, the old merge is held as before.
+// MoveHeld makes the held merge again with target. HEAD stays. Edits stay in
+// files whose merge inputs did not change; a file whose input changed gets the
+// new merge result and returns to Conflicts. All earlier edits are saved under
+// a private resolution ref. The record has both merges until the end, so that
+// Resume can finish an interrupted move. After an *InTheWayError, an
+// OutsideError or a Refusal, the old merge is held as before.
 func (p *Publication) MoveHeld(ctx context.Context, git *gitcmd.Runner, target string) error {
 	paths, same, err := p.Held(ctx, git)
 	if err != nil {
@@ -38,13 +39,59 @@ func (p *Publication) MoveHeld(ctx context.Context, git *gitcmd.Runner, target s
 	m := *p.turn.entry.Merge
 	next := Merging{Head: m.Head, Base: target, Held: true}
 	next.Tree, next.Conflicts, next.Stages, err = mergeTree(ctx, git, p.View.Clone, m.Head, target)
-	if err == nil && next.Conflicts == nil {
-		err = errMoveClean
-	}
-	if err == nil && len(edited) > 0 {
-		if err = p.sameInputs(ctx, git, m, next, edited); err == nil {
-			next.Saved, err = p.save(ctx, git, m, edited)
+	if err == nil && (len(edited) > 0 || len(m.Returned) > 0) {
+		var carried, returned, keepReturned []string
+		if carried, returned, keepReturned, err = p.classifyInputs(ctx, git, m, next, edited); err == nil {
+			for _, name := range slices.Concat(returned, keepReturned) {
+				if !slices.Contains(next.Conflicts, name) {
+					next.Conflicts = append(next.Conflicts, name)
+					next.Returned = append(next.Returned, name)
+				}
+			}
+			slices.Sort(next.Conflicts)
+			slices.Sort(next.Returned)
+			if len(next.Conflicts) == 0 {
+				err = errMoveClean
+			}
 		}
+		if err == nil && len(edited) > 0 {
+			var saved string
+			saved, err = p.saveTree(ctx, git, m, edited)
+			if err == nil && len(carried) > 0 {
+				var repo gitcmd.Repo
+				var edits, pure *moveFiles
+				var to string
+				if repo, err = p.View.Worktree(); err == nil {
+					edits, err = readMove(ctx, git, repo, Merging{Head: m.Tree, Tree: saved})
+				}
+				if err == nil {
+					to, err = p.treeOf(ctx, git, repo, next.Tree, Merging{Stages: entries(carried, edits.tree)})
+				}
+				if err == nil {
+					pure, err = readMove(ctx, git, repo, Merging{Head: next.Tree, Tree: to})
+				}
+				if err == nil {
+					for _, name := range pure.paths {
+						// A carried edit takes the place of a directory of the new merge, or the opposite.
+						if _, ok := slices.BinarySearch(carried, name); !ok {
+							err = changedInput(name)
+							break
+						}
+					}
+				}
+				if err == nil && to != next.Tree {
+					next.Carried = to
+				}
+			}
+			if err == nil {
+				if _, err = git.Run(ctx, gitcmd.Command{Repo: p.View.Clone,
+					Args: []string{"update-ref", resolutionRefs(p.View.Handle) + "/" + saved, saved}}); err == nil {
+					next.Saved = saved
+				}
+			}
+		}
+	} else if err == nil && len(next.Conflicts) == 0 {
+		err = errMoveClean
 	}
 	if err != nil {
 		return hideMerge(ctx, err)
@@ -55,8 +102,13 @@ func (p *Publication) MoveHeld(ctx context.Context, git *gitcmd.Runner, target s
 	heldID, _ := hex.DecodeString(m.Tree)
 	newID, _ := hex.DecodeString(next.Tree)
 	oldID, _ := hex.DecodeString(cmp.Or(next.Saved, m.Tree))
+	raw := fmt.Appendf(nil, "40000 held\x00%s40000 new\x00%s40000 old\x00%s", heldID, newID, oldID)
+	if next.Carried != "" {
+		toID, _ := hex.DecodeString(next.Carried)
+		raw = fmt.Appendf(raw, "40000 to\x00%s", toID)
+	}
 	both, err := git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"hash-object", "-t", "tree", "-w", "--stdin"},
-		Stdin: fmt.Appendf(nil, "40000 held\x00%s40000 new\x00%s40000 old\x00%s", heldID, newID, oldID)})
+		Stdin: raw})
 	if err == nil {
 		_, err = git.Run(ctx, gitcmd.Command{Repo: p.View.Clone,
 			Args: []string{"update-ref", p.mergeRef(), strings.TrimSpace(string(both))}})
@@ -79,24 +131,14 @@ func (p *Publication) MoveHeld(ctx context.Context, git *gitcmd.Runner, target s
 func (p *Publication) carry(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, m Merging, first bool) error {
 	next := *m.Next
 	saved := cmp.Or(next.Saved, m.Tree)
+	to := cmp.Or(next.Carried, next.Tree)
 	edits, err := readMove(ctx, git, repo, Merging{Head: m.Tree, Tree: saved})
-	if err != nil {
-		return err
-	}
-	to, err := p.treeOf(ctx, git, repo, next.Tree, Merging{Stages: entries(edits.paths, edits.tree)})
 	if err != nil {
 		return err
 	}
 	pure, err := readMove(ctx, git, repo, Merging{Head: next.Tree, Tree: to})
 	if err != nil {
 		return err
-	}
-	for _, name := range pure.paths {
-		// An edited file takes the place of a directory of the new merge, or the
-		// opposite. The trees decide this, so no earlier run has written either.
-		if _, ok := slices.BinarySearch(edits.paths, name); !ok {
-			return p.drop(changedInput(name))
-		}
 	}
 	f, err := readMove(ctx, git, repo, Merging{Head: saved, Tree: to,
 		Conflicts: slices.Concat(edits.paths, m.Conflicts, next.Conflicts)})
@@ -157,11 +199,11 @@ func (p *Publication) carry(ctx context.Context, git *gitcmd.Runner, repo gitcmd
 		return err
 	}
 	mergeStep("move-applied")
-	if p.stage(ctx, git, repo, Merging{Stages: entries(edits.paths, pure.head) + next.Stages}, "") != nil {
+	if p.stage(ctx, git, repo, Merging{Stages: entries(pure.paths, pure.head) + next.Stages}, "") != nil {
 		return errMerge // Not an ErrIndexLocked: the files have changed.
 	}
 	mergeStep("move-staged")
-	next.Saved = ""
+	next.Saved, next.Carried = "", ""
 	p.turn.entry.Merge = &next
 	return nil
 }

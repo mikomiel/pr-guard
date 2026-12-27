@@ -52,11 +52,12 @@ func TestRefreshHoldsConflict(t *testing.T) {
 		t.Error(f.content("a.txt"))
 	}
 
-	// pr-guard cannot move an edit of a file that the newer target changes.
-	f.advance("a.txt", "theirs again\n")
-	f.unmoved(func() {
-		f.refresh(`"outcome":"refused"`, `"reason":"requirements_not_met"`, "abort, then refresh again")
-	})
+	// Moving the target returns the edited file to conflict and saves the old edit.
+	target = f.advance("a.txt", "theirs again\n")
+	f.refresh(`"outcome":"ok"`, `"state":"resolving"`, `"paths":["a.txt"]`, `"base":"`+target+`"`)
+	if f.content("a.txt") == "both\n" || !strings.Contains(f.content("a.txt"), "theirs again\n") {
+		t.Error(f.content("a.txt"))
+	}
 
 	f.resolve("abort", `"outcome":"ok"`, `"state":"aborted"`, `"base":"`+target+`"`, `"head":"`+head+`"`, `"repository":"sample"`)
 	if f.head() != head || f.content("a.txt") != "content\n" || f.out("-C", f.dir, "status", "--porcelain") != "" {
@@ -493,7 +494,50 @@ func TestResolveTargetMoved(t *testing.T) {
 	f.refresh(`"state":"resolving"`)
 	f.unmoved(func() { f.complete(nil, `"reason":"requirements_not_met"`, "conflict markers are left") })
 	f.advance("a.txt", "theirs again\n")
-	f.unmoved(func() { f.refresh(`"reason":"requirements_not_met"`, "a.txt") })
+	f.refresh(`"state":"resolving"`, `"paths":["a.txt"]`)
+	if f.content("a.txt") == "<<<<<<< a\nhalf\n" || !strings.Contains(f.content("a.txt"), "theirs again\n") {
+		t.Error(f.content("a.txt"))
+	}
+	f.unmoved(func() { f.complete(nil, `"reason":"requirements_not_met"`, "conflict markers are left") })
+	f.put(filepath.Join(f.dir, "a.txt"), "both\n")
+	f.advance("a.txt", "content\n")
+	f.refresh(`"state":"resolving"`, `"paths":["a.txt"]`)
+	if f.content("a.txt") != "content\n" {
+		t.Error(f.content("a.txt"))
+	}
+	f.unmoved(func() { f.complete(nil, `"reason":"requirements_not_met"`, "in conflict and unchanged") })
+	f.complete([]string{"a.txt"}, `"outcome":"ok"`, `"state":"updated"`)
+	if refs := f.out("-C", "owner/name.git", "for-each-ref", "refs/pr-guard"); refs != "" {
+		t.Error("pushed", refs)
+	}
+	clone := filepath.Join(f.state, "clones", "sample.git")
+	resRefs := strings.Fields(f.out("-C", clone, "for-each-ref", "--format=%(refname)", "refs/pr-guard/resolution/"+f.handle))
+	if len(resRefs) != 3 {
+		t.Errorf("resolution refs %v", resRefs)
+	}
+
+	// Mixed move: one edited file stays carried while the changed one returns.
+	f = publishedOnce(t)
+	f.put(filepath.Join(f.dir, "b.txt"), "ours\n")
+	r := f.request()
+	r.Paths = []string{"b.txt"}
+	want(t, f.publish("one", r), `"outcome":"ok"`)
+	f.advance("a.txt", "theirs\n")
+	f.advance("b.txt", "theirs\n")
+	f.refresh(`"state":"resolving"`)
+	f.put(filepath.Join(f.dir, "a.txt"), "a mine\n")
+	f.put(filepath.Join(f.dir, "b.txt"), "b mine\n")
+	f.advance("a.txt", "theirs 2\n")
+	f.refresh(`"state":"resolving"`, `"paths":["a.txt","b.txt"]`)
+	if f.content("b.txt") != "b mine\n" || !strings.Contains(f.content("a.txt"), "theirs 2\n") {
+		t.Error(f.content("a.txt"), f.content("b.txt"))
+	}
+	f.unmoved(func() { f.complete(nil, `"reason":"requirements_not_met"`, "conflict markers are left") })
+	f.put(filepath.Join(f.dir, "a.txt"), "a resolved\n")
+	f.complete(nil, `"outcome":"ok"`, `"state":"updated"`)
+	if f.content("a.txt") != "a resolved\n" || f.content("b.txt") != "b mine\n" {
+		t.Error(f.content("a.txt"), f.content("b.txt"))
+	}
 }
 
 func TestResolveRemoteMoved(t *testing.T) {

@@ -62,11 +62,6 @@ func TestMoveRefused(t *testing.T) {
 		theirs  layout              // The files of the new target if all is resolved before.
 		act     func(*mergeFixture) // More than edit.
 	}{
-		"changed conflict": {nil, "", input, layout{"both": "theirs 2\n"}, nil},
-		"changed clean":    {nil, "", input, layout{"clean": "3\n"}, nil},
-		"made name": {nil, "", input, otherFiles, func(f *mergeFixture) {
-			f.do(os.Remove(filepath.Join(f.dir, "placed~"+f.head)))
-		}},
 		// The edited file is in the place of a directory that gets another file.
 		"directory": {layout{"placed": "mine\n"}, "", input, layout{"placed/more": "new\n"}, func(f *mergeFixture) {
 			f.do(os.RemoveAll(filepath.Join(f.dir, "placed")))
@@ -114,7 +109,9 @@ func TestMoveRefused(t *testing.T) {
 				t.Errorf("error %v", err)
 			}
 			now, rec := f.output(f.dir, "ls-files", "--stage"), f.record(f.handle).Merge
-			if now != index && name != "saved, untracked" || !maps.Equal(read(t, f.dir), files) || rec.Next != nil || !rec.Held || rec.Tree != tree {
+			preSave := name != "staged" && !strings.HasPrefix(name, "saved, ")
+			if now != index && name != "saved, untracked" || !maps.Equal(read(t, f.dir), files) || rec.Next != nil || !rec.Held || rec.Tree != tree ||
+				preSave && len(f.resolutions()) != 0 {
 				t.Errorf("not the old merge: %+v\n%s\n%s", rec, now, read(t, f.dir))
 			}
 		})

@@ -42,8 +42,11 @@ type Merging struct {
 	// The rest is set only for a merge with conflicts.
 	Tree      string   `json:"tree,omitzero"` // The result, with markers in text conflicts.
 	Conflicts []string `json:"conflicts,omitzero"`
-	Stages    string   `json:"stages,omitzero"` // Input of "update-index --index-info".
-	Held      bool     `json:"held,omitzero"`   // The files and the index have the conflicts.
+	// Paths in Conflicts that mergeTree merged cleanly, kept in Conflicts
+	// because an earlier resolution's inputs changed.
+	Returned []string `json:"returned,omitzero"`
+	Stages   string   `json:"stages,omitzero"` // Input of "update-index --index-info".
+	Held     bool     `json:"held,omitzero"`   // The files and the index have the conflicts.
 	// An abort has begun to write, so the files are no resolution any more.
 	Aborting bool `json:"aborting,omitzero"`
 	// The same merge with a newer Base, while the files move to it. Only Resume
@@ -51,6 +54,8 @@ type Merging struct {
 	Next *Merging `json:"next,omitzero"`
 	// Only in Next, if files were edited: Tree of the held merge with the edits.
 	Saved string `json:"saved,omitzero"`
+	// Only in Next, if edits are carried: Tree of Next overlaid with them.
+	Carried string `json:"carried,omitzero"`
 }
 
 // Waiting reports whether the move is a merge with conflicts that waits for a
@@ -60,7 +65,8 @@ func (m *Merging) Waiting() bool { return m != nil && m.Commit == "" }
 // valid reports whether a stored move has what each user of it needs.
 func (m *Merging) valid() bool {
 	n := m.Next
-	return contract.IsCommit(m.Head) && contract.IsCommit(m.Base) && (m.Saved == "" || contract.IsCommit(m.Saved)) &&
+	return contract.IsCommit(m.Head) && contract.IsCommit(m.Base) &&
+		(m.Saved == "" || contract.IsCommit(m.Saved)) && (m.Carried == "" || contract.IsCommit(m.Carried)) &&
 		(contract.IsCommit(m.Commit) || m.Waiting() && contract.IsCommit(m.Tree) && len(m.Conflicts) > 0) &&
 		(n == nil || m.Waiting() && m.Held && !m.Aborting &&
 			n.Waiting() && n.Held && !n.Aborting && n.Next == nil && n.Head == m.Head && n.valid())
