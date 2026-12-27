@@ -45,6 +45,7 @@ type Setup struct {
 	Principal              string
 	Remote                 Remote
 	MaxWorkspaces          int
+	ArchiveLimit           int64 // Bytes. Only Retire writes archives.
 }
 
 // record is one workspace. It is written before the first effect with

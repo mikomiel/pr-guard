@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -34,6 +38,79 @@ func retire(ctx context.Context, cfg *config.Config, req request) (contract.Resp
 	return contract.Retire(ctx, handle, req.Version, json.RawMessage(req.Arguments)), nil
 }
 
+// scanFailed says that an archive did not pass the secret scan, or that the scan
+// could not run. Its text names a path or a commit and no content.
+type scanFailed struct {
+	ran  bool
+	text string
+}
+
+func (s *scanFailed) Error() string { return s.text }
+
+// scan returns the secret scan of a repository for an archive, or nil if it is
+// off.
+func scan(cfg *config.Config, checks []hook.Check, git *gitcmd.Runner) func(string, *os.File) workspace.Scan {
+	return func(clone string, lock *os.File) workspace.Scan {
+		at := slices.IndexFunc(checks, func(c hook.Check) bool { return c.Scan })
+		if at < 0 {
+			return nil
+		}
+		check := checks[at]
+		runner := hook.Runner{Git: git, Repo: clone, Dir: filepath.Join(cfg.StateDir, "checks"), Keep: lock}
+		return func(ctx context.Context, files []hook.File, commits []string) error {
+			refused := func(what string) error {
+				return &scanFailed{true, fmt.Sprintf("check %s, the secret scan, refused %s", check.Name, what)}
+			}
+			failed := func(err error) error {
+				tell("the secret scan: " + err.Error())
+				return &scanFailed{false, fmt.Sprintf("check %s, the secret scan, could not run", check.Name)}
+			}
+			if len(files) > 0 {
+				run := func(part []hook.File) (hook.Result, error) { return runner.Files(ctx, check, part) }
+				if res, err := run(files); err != nil {
+					return failed(err)
+				} else if !res.Passed {
+					if file, found := culprit(files, run); found {
+						return refused(fmt.Sprintf("the file %.200q", file.Path))
+					}
+					return refused("the files together")
+				}
+			}
+			if len(commits) > 0 {
+				run := func(part []string) (hook.Result, error) { return runner.Run(ctx, check, part) }
+				if res, err := run(commits); err != nil {
+					return failed(err)
+				} else if !res.Passed {
+					if commit, found := culprit(commits, run); found {
+						return refused("the commit " + commit)
+					}
+					return refused("the commits together")
+				}
+			}
+			return nil
+		}
+	}
+}
+
+// culprit halves items that a check has refused, until one is left. found says
+// that the check also refuses it alone.
+func culprit[T any](items []T, run func([]T) (hook.Result, error)) (item T, found bool) {
+	for len(items) > 1 {
+		half := items[:len(items)/2]
+		res, err := run(half)
+		switch {
+		case err != nil:
+			return item, false
+		case res.Passed:
+			items = items[len(half):]
+		default:
+			items = half
+		}
+	}
+	res, err := run(items)
+	return items[0], err == nil && !res.Passed
+}
+
 // retireRequest writes nothing to the forge, so it needs no write token.
 func retireRequest(ctx context.Context, cfg *config.Config, session string, r contract.RetireRequest) contract.Response {
 	if cfg.Forge == nil || cfg.StateDir == "" || cfg.WorkspaceDir == "" || cfg.Principal == "" {
@@ -49,6 +126,18 @@ func retireRequest(ctx context.Context, cfg *config.Config, session string, r co
 	repository, missing := find(cfg, alias)
 	if missing != nil {
 		return refuse("the repository of the workspace is not configured")
+	}
+	var checks []hook.Check
+	if r.Discard != "" { // Only an archive needs the scan.
+		checks, _, err = hook.Configured(cfg.Checks, repository)
+		switch {
+		case errors.Is(err, hook.ErrNoScanChoice):
+			tell(err.Error())
+			return refusal(contract.BackendUnavailable, "",
+				"The repository "+repository.Alias+" has no secret_scan. Ask the operator.")
+		case err != nil:
+			return refuse(err.Error())
+		}
 	}
 	path, err := exec.LookPath("git")
 	if err != nil {
@@ -66,11 +155,17 @@ func retireRequest(ctx context.Context, cfg *config.Config, session string, r co
 	if err != nil {
 		return refuse("cannot use the forge")
 	}
+	// Before the request, which can write a new archive.
+	if err := workspace.Expire(cfg.StateDir, cfg.ArchiveAge); err != nil {
+		tell("cannot remove old archives")
+	}
 	setup := workspace.Setup{StateDir: cfg.StateDir, WorkspaceDir: cfg.WorkspaceDir, Principal: cfg.Principal,
+		ArchiveLimit: cfg.ArchiveLimit,
 		Remote: workspace.Remote{Alias: repository.Alias, URL: workspace.CloneURL(cfg.Forge.URL, repository.Repository),
 			Branch: repository.TargetBranch, Token: token}}
 	branch := workspace.Branch(r.Handle)
 	guard := workspace.Guard{
+		Scan: scan(cfg, checks, git),
 		Settle: func(ctx context.Context, turn *workspace.Publication, tip string) error {
 			repo, err := turn.View.Worktree()
 			if err != nil {
@@ -110,6 +205,7 @@ func noOpenPull(ctx context.Context, reader forge.Reader, repo, branch string) e
 // retired maps a result of workspace.Retire to the contract.
 func retired(got contract.Retired, err error) contract.Response {
 	var local workspace.LocalError
+	var scanned *scanFailed
 	switch {
 	case err == nil:
 		return contract.Response{Outcome: contract.OK, Data: got}
@@ -119,17 +215,19 @@ func retired(got contract.Retired, err error) contract.Response {
 			res.Data = got
 		}
 		return res
-	case errors.Is(err, workspace.ErrNoDiscard):
-		res := refusal(contract.InvalidValue, "discard", err.Error())
-		res.Outcome = contract.Invalid
-		return res
+	case errors.Is(err, workspace.ErrNotConfirmed):
+		return stale("discard")
+	case errors.As(err, &scanned) && scanned.ran:
+		return unmet(scanned.text)
+	case errors.As(err, &scanned):
+		return refusal(contract.BackendUnavailable, "", scanned.text)
 	case errors.Is(err, workspace.ErrNotHolder):
 		return contract.Response{Outcome: contract.Refused, Reason: contract.NotHolder}
 	case errors.Is(err, workspace.ErrMerging):
-		return refusal(contract.Unresolved, "", "A refresh of this workspace was interrupted. Only refresh ends it.")
+		return refusal(contract.Unresolved, "", "A refresh of this workspace was interrupted. Only refresh ends it, discard does not.")
 	case errors.Is(err, workspace.ErrPending):
-		return refusal(contract.Unresolved, "", "A publication is finished by publish with empty paths. "+
-			"If publish cannot, or the preparation is unfinished, ask the operator.")
+		return refusal(contract.Unresolved, "", "A publication is finished by publish with empty paths, "+
+			"or given up by retire with discard. If the preparation is unfinished, ask the operator.")
 	case errors.Is(err, errPullOpen):
 		return contract.Response{Outcome: contract.Refused, Reason: contract.PullRequestOpen}
 	case errors.Is(err, errPullsRead):

@@ -19,6 +19,11 @@ read token, and creates and removes local workspaces. It publishes from them wit
 second, write token, with which it also holds pull requests. Read its
 [trust limits](docs/design/built-in-backend-trust.md).
 
+`retire` with `discard` copies the discarded work into an archive below `state_dir`,
+private to the account of pr-guard, for `archive_days`. It refuses files with the usual
+names of credential files and what the `secret_scan` refuses. Neither is a proof that
+an archive holds no secret. What a person restores from it was written by the agent.
+
 Before the built-in backend retires a workspace, it looks for programs that use the
 files, before it moves the directory and again before it deletes it. It answers `busy`
 if one does or if it cannot tell. That check is not a lock. A program can start after

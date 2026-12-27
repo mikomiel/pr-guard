@@ -29,6 +29,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/gitcmd"
 	"github.com/mikomiel/pr-guard/internal/hook"
 	"github.com/mikomiel/pr-guard/internal/store"
@@ -507,9 +508,14 @@ func openArchives(stateDir string) (*os.Root, error) {
 
 // Expire removes the archives that are older than age, also what a killed save
 // left. age must be longer than a save takes. It touches only regular files with
-// the name of an archive.
+// the name of an archive. An archive that an unfinished removal names stays, and
+// if a record cannot be read, so does each one.
 func Expire(stateDir string, age time.Duration) error {
 	if age <= 0 {
+		return errArchive
+	}
+	held, err := heldArchives(stateDir)
+	if err != nil {
 		return errArchive
 	}
 	dir, err := openArchives(stateDir)
@@ -523,7 +529,7 @@ func Expire(stateDir string, age time.Duration) error {
 	}
 	var failed error
 	for _, entry := range entries {
-		if !archiveName.MatchString(entry.Name()) || !entry.Type().IsRegular() {
+		if !archiveName.MatchString(entry.Name()) || !entry.Type().IsRegular() || held[entry.Name()] {
 			continue
 		}
 		info, err := entry.Info()
@@ -535,4 +541,34 @@ func Expire(stateDir string, age time.Duration) error {
 		}
 	}
 	return failed
+}
+
+// heldArchives returns the file names of the archives that a removal which is
+// not finished names, in any workspace.
+func heldArchives(stateDir string) (map[string]bool, error) {
+	records, err := store.Open(stateDir, recordKind)
+	if err != nil {
+		return nil, err
+	}
+	defer records.Close()
+	handles, err := records.Names()
+	if err != nil {
+		return nil, err
+	}
+	held := map[string]bool{}
+	for _, handle := range handles {
+		entry, err := load(records, handle)
+		switch {
+		case errors.Is(err, fs.ErrNotExist): // Removed since Names.
+		case err != nil:
+			return nil, err
+		case entry.Removal != nil:
+			for _, k := range entry.Removal.Kept {
+				if k.Kind == contract.KeptArchive {
+					held[k.Name+".tar"] = true
+				}
+			}
+		}
+	}
+	return held, nil
 }
