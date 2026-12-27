@@ -190,6 +190,12 @@ func TestMergeConflictPaths(t *testing.T) {
 			layout{"c": "ours\n", "d/b": "", "d/1": "", "d/2": "", "d/3": "", "d/4": "",
 				"e/1": "content of 1\n", "e/2": "content of 2\n", "g/3": "content of 3\n", "g/4": "content of 4\n"},
 			layout{"c": "theirs\n", "d/new": "new\n"}, "c d"},
+		// One message names the staged file and both files that could not follow.
+		"file in the way": {layout{"d1/x": "content of x\n", "d2/y": "content of y\n"},
+			layout{"d1/x": "", "d2/y": "", "e/x": "content of x\n", "e/y": "content of y\n", "e/foo": "ours\n"},
+			layout{"d1/foo": "one\n", "d2/foo": "two\n", "e/foo": "theirs\n"}, "e/foo d1/foo d2/foo"},
+		"two new names": {layout{"old": "some content\nof a file\n"}, layout{"old": "", "new1": "some content\nof a file\n"},
+			layout{"old": "", "new2": "some content\nof a file\n"}, "new1 new2 old"},
 		// Git names the old path too, but only the new one needs a person.
 		"renamed and removed": {layout{"old": "some content\nof a file\n"}, layout{"old": "", "new": "some content\nof a file\n"},
 			layout{"old": ""}, "new"},
@@ -295,6 +301,25 @@ func TestMergeStoppedGit(t *testing.T) {
 		t.Errorf("error %v", err)
 	}
 	f.open(true)
+}
+
+// The files have changed when HEAD is still to move, so this is no ErrIndexLocked.
+func TestMergeLockBeforeHead(t *testing.T) {
+	f := newMerge(t, mergeBase, ourSide, theirSide)
+	lock := filepath.Join(f.output(f.dir, "rev-parse", "--absolute-git-dir"), "index.lock")
+	f.shim("update-ref", ": >'"+lock+"'; exit 1")
+	if _, _, err := f.merge(t.Context()); err == nil || errors.Is(err, gitcmd.ErrIndexLocked) {
+		t.Errorf("error %v", err)
+	}
+	f.open(true)
+	f.do(os.Remove(lock))
+	bin, err := exec.LookPath("git")
+	f.do(err)
+	f.git, err = gitcmd.New(bin)
+	f.do(err)
+	f.do(f.resume())
+	f.open(false)
+	f.based()
 }
 
 // Also a plan that changes nothing is refused if HEAD has moved.

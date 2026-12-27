@@ -159,18 +159,32 @@ func mergeTree(ctx context.Context, git *gitcmd.Runner, bare gitcmd.Repo, ours, 
 		return records[0], nil, nil
 	}
 	// Some conflicts have no stage. Each message is the number of its paths, the
-	// paths, the type and a text. A message with a path that has a stage can also
-	// name an old path, which needs no person.
+	// paths, the type and a text. It can also name the old path of a file that has
+	// a stage at its new one. Nothing is there, so it needs no person.
 	staged := slices.Clone(conflicts)
+	var there map[string]bool
 	for i++; i < len(records); {
 		n, failed := strconv.Atoi(records[i])
 		if failed != nil || n < 0 || n > len(records)-i-3 {
 			break
 		}
 		names := records[i+1 : i+1+n]
-		known := slices.ContainsFunc(names, func(name string) bool { return slices.Contains(staged, plain(name)) })
-		if strings.HasPrefix(records[i+1+n], "CONFLICT") && !known {
+		if strings.HasPrefix(records[i+1+n], "CONFLICT") {
+			known := slices.ContainsFunc(names, func(name string) bool { return slices.Contains(staged, plain(name)) })
+			if known && there == nil {
+				out, err := listingRun(ctx, git, bare)("ls-tree", "-r", "-t", "-z", "--name-only", "--full-tree", records[0])
+				if err != nil {
+					return "", nil, err
+				}
+				there = map[string]bool{}
+				for name := range strings.SplitSeq(out, "\x00") {
+					there[name] = true
+				}
+			}
 			for _, name := range names {
+				if known && !there[name] {
+					continue
+				}
 				if err := add(name); err != nil {
 					return "", nil, err
 				}
@@ -287,7 +301,7 @@ func (p *Publication) advance(ctx context.Context, git *gitcmd.Runner, repo gitc
 	// It moves only from the commit that was merged.
 	if _, err := git.Run(ctx, gitcmd.Command{Repo: repo, Keep: p.Lock(),
 		Args: []string{"update-ref", "HEAD", m.Commit, m.Head}}); err != nil {
-		return err
+		return errMerge // Not an ErrIndexLocked: the files have changed.
 	}
 	mergeStep("moved")
 	return nil
