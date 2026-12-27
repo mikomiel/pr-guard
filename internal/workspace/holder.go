@@ -46,7 +46,8 @@ func load(records *store.Dir, handle string) (record, error) {
 	if (entry.PullRequest != 0 || entry.Head != "") && (entry.PullRequest < 1 || !contract.IsCommit(entry.Head)) {
 		return record{}, errDamaged
 	}
-	if m := entry.Merge; m != nil && !(contract.IsCommit(m.Head) && contract.IsCommit(m.Commit) && contract.IsCommit(m.Base)) ||
+	if m := entry.Merge; m != nil && !(contract.IsCommit(m.Head) && contract.IsCommit(m.Base) &&
+		(contract.IsCommit(m.Commit) || m.Waiting() && contract.IsCommit(m.Tree) && len(m.Conflicts) > 0)) ||
 		entry.Refreshed != "" && !contract.IsCommit(entry.Refreshed) || entry.Unpushed != "" && !contract.IsCommit(entry.Unpushed) {
 		return record{}, errDamaged
 	}

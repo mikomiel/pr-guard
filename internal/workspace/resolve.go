@@ -1,0 +1,240 @@
+package workspace
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/mikomiel/pr-guard/internal/gitcmd"
+)
+
+// OutsideError says that files have changed that the held merge does not have.
+type OutsideError []string // Sorted.
+
+func (e OutsideError) Error() string {
+	return fmt.Sprintf("a file outside the merge has changed, the first is %.200q", e[0])
+}
+
+// EditedError names a file that has changed after a stopped abort restored it.
+type EditedError string
+
+func (e EditedError) Error() string {
+	return fmt.Sprintf("a file has changed after a stopped abort restored it, the first is %.200q", string(e))
+}
+
+// Abort brings back HEAD, index and files as they were before the held merge. It
+// gives up edits in the files of the merge. It refuses if another file has
+// changed, or with an *InTheWayError if it would change a local file, and then
+// nothing has changed. A repeat finishes an abort that was interrupted, but
+// gives an EditedError for a change that is newer than the restore. The caller
+// has seen that a merge is held.
+func (p *Publication) Abort(ctx context.Context, git *gitcmd.Runner) error {
+	m := *p.turn.entry.Merge
+	repo, f, err := p.held(ctx, git, m)
+	if err != nil {
+		return hideMerge(ctx, err)
+	}
+	// Git writes the index after the files. With the mark and the index at HEAD,
+	// Git has restored all files, and a difference on disk is newer work.
+	finished := m.Aborting && !slices.ContainsFunc(f.paths, func(name string) bool {
+		return f.unmerged[name] || f.index[name] != f.head[name]
+	})
+	// An interrupted hold can have written nothing, or everything but its stages.
+	restore := !finished && (m.Held || m.Aborting || f.staged(m.Conflicts))
+	if finished {
+		for _, name := range f.paths {
+			same, err := f.disk(name, f.head[name])
+			if err != nil {
+				return hideMerge(ctx, err)
+			}
+			if !same {
+				return EditedError(name)
+			}
+		}
+	} else if !restore {
+		before, err := f.all(f.head, f.same)
+		if err != nil {
+			return hideMerge(ctx, err)
+		}
+		if !before {
+			// A file that Git removed or wrote in part looks like an edit.
+			if merged, err := f.all(f.tree, f.same); err != nil || !merged {
+				return ErrMergeUnresolved
+			}
+			restore = true
+		}
+	}
+	if restore {
+		if err := p.restore(ctx, git, repo, m, f.paths); err != nil {
+			return hideMerge(ctx, err)
+		}
+	}
+	// Without the ref, gc removes the tree some day, which nothing needs any more.
+	git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", "-d", p.mergeRef()}})
+	p.turn.entry.Merge = nil
+	return p.turn.accept()
+}
+
+// held reads a held merge that is as pr-guard left it outside of its files.
+func (p *Publication) held(ctx context.Context, git *gitcmd.Runner, m Merging) (gitcmd.Repo, *moveFiles, error) {
+	repo, err := p.View.Worktree()
+	if err != nil {
+		return repo, nil, err
+	}
+	out, err := listingRun(ctx, git, repo)("rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return repo, nil, err
+	}
+	if strings.TrimSpace(out) != m.Head {
+		return repo, nil, ErrOtherHead
+	}
+	f, err := readMove(ctx, git, repo, m)
+	if err != nil {
+		return repo, nil, err
+	}
+	outside, err := f.outside(ctx, git, repo)
+	if err == nil && len(outside) > 0 {
+		err = OutsideError(outside)
+	}
+	return repo, f, err
+}
+
+// outside returns the files that are not of the move and differ from HEAD, in
+// the index or on disk, and the new files that Git does not ignore.
+func (f *moveFiles) outside(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo) ([]string, error) {
+	out, err := listingRun(ctx, git, repo)("ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return nil, err
+	}
+	names := strings.Split(out, "\x00")
+	for _, files := range []map[string]entry{f.head, f.index} {
+		for name := range files {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	var outside []string
+	for _, name := range slices.Compact(names) {
+		if _, ok := slices.BinarySearch(f.paths, name); ok || name == "" {
+			continue
+		}
+		same, err := f.same(name, f.head[name])
+		if err != nil {
+			return nil, err
+		}
+		// An untracked file is in no tree, so it is never the same.
+		if !same || f.head[name] == (entry{}) {
+			outside = append(outside, name)
+		}
+	}
+	return outside, ctx.Err()
+}
+
+// restore takes the files and the index back to HEAD.
+func (p *Publication) restore(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, m Merging, paths []string) error {
+	back := Move{Repo: repo, From: m.Tree, To: m.Head, Discard: paths, Keep: p.Lock()}
+	if err := p.rehearse(ctx, git, repo, m, back); err != nil {
+		return err
+	}
+	// The mark comes before the first write, so that a stop cannot leave restored
+	// files that pass for a resolution.
+	p.turn.entry.Merge.Aborting = true
+	if err := p.turn.accept(); err != nil {
+		return err
+	}
+	// With the stages, Git restores also a conflict that the trees agree on.
+	err := p.stage(ctx, git, repo, m, "")
+	untouched := errors.Is(err, gitcmd.ErrIndexLocked)
+	if err == nil {
+		mergeStep("abort-staged")
+		before := stamps(repo.WorkTree, paths)
+		err = Apply(ctx, git, back)
+		var blocked *InTheWayError
+		switch {
+		case errors.As(err, &blocked):
+			untouched = true
+		case errors.Is(err, gitcmd.ErrIndexLocked):
+			// A Git that was stopped can leave the lock after it wrote a part of
+			// the files.
+			if untouched = stamps(repo.WorkTree, paths) == before; !untouched {
+				err = errMerge
+			}
+		}
+	}
+	if err != nil {
+		// After an earlier abort, the mark stays.
+		if !m.Aborting && untouched {
+			p.turn.entry.Merge.Aborting = false
+			if err := p.turn.accept(); err != nil {
+				return err
+			}
+		}
+		return err
+	}
+	mergeStep("restored")
+	f, err := readMove(ctx, git, repo, m)
+	if err != nil {
+		return err
+	}
+	if before, err := f.all(f.head, f.same); err != nil || !before {
+		return errors.Join(ErrMergeUnresolved, err)
+	}
+	return nil
+}
+
+// stamps changes when a file of paths is written or removed.
+func stamps(dir string, paths []string) string {
+	var all strings.Builder
+	for _, name := range paths {
+		if info, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+			fmt.Fprintln(&all, name, info.Mode(), info.Size(), info.ModTime().UnixNano())
+		}
+	}
+	return all.String()
+}
+
+// stage writes the stages of the conflicts into index, or into that of the
+// workspace if it is empty.
+func (p *Publication) stage(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, m Merging, index string) error {
+	if m.Stages == "" {
+		return nil
+	}
+	_, err := git.Run(ctx, gitcmd.Command{Repo: repo, Index: index, Stdin: []byte(m.Stages), Keep: p.Lock(),
+		Args: []string{"update-index", "-z", "--index-info"}})
+	return err
+}
+
+// rehearse returns why Apply would refuse the move after the stages. It writes
+// them to a copy, so that a refusal leaves the index as it is.
+func (p *Publication) rehearse(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, m Merging, move Move) error {
+	temp, err := os.MkdirTemp("", "pr-guard-index-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(temp)
+	index := filepath.Join(temp, "index")
+	data, err := os.ReadFile(filepath.Join(repo.GitDir, "index"))
+	if err == nil {
+		err = os.WriteFile(index, data, 0o600)
+	}
+	if err == nil {
+		err = p.stage(ctx, git, repo, m, index)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = check(ctx, func(args ...string) (string, error) {
+		out, err := git.Run(ctx, gitcmd.Command{Repo: repo, Index: index, Args: args, MaxOutput: maxListing})
+		return string(out), err
+	}, move)
+	return err
+}
+
+// staged says whether the index has stages of the conflicts.
+func (f *moveFiles) staged(conflicts []string) bool {
+	return slices.ContainsFunc(conflicts, func(name string) bool { return f.unmerged[name] })
+}

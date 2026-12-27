@@ -81,15 +81,15 @@ func (p *publisher) refresh(ctx context.Context) contract.Response {
 		}
 	}
 	who := p.identity()
-	move, conflicts, err := p.turn.PlanMerge(ctx, s.git, head, start, target, publish.Env(who, who))
+	move, err := p.turn.PlanMerge(ctx, s.git, head, start, target, publish.Env(who, who))
 	var blocked *workspace.InTheWayError
 	switch {
 	case errors.As(err, &blocked):
 		return p.inTheWay(head, blocked)
 	case err != nil:
 		return refusedPreview(err)
-	case conflicts != nil:
-		res := p.refreshed(contract.OK, contract.RefreshConflicted, head, conflicts)
+	case move.Waiting():
+		res := p.refreshed(contract.OK, contract.RefreshConflicted, head, move.Conflicts)
 		// A conflict is ok, so a description that an earlier push has left behind is
 		// written first. That would close the record of an unfinished publication.
 		if s.unfinished {

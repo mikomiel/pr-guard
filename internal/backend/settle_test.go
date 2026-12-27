@@ -226,11 +226,21 @@ func TestSettlingWaitsWithoutTheLock(t *testing.T) {
 // A recorded merge or push of a refresh stays as it is: nothing is settled, and
 // the claim still reports the workspace as unresolved.
 func TestSettlingLeavesARefreshAlone(t *testing.T) {
+	held := func(base string) map[string]any {
+		return map[string]any{"head": base, "base": base, "tree": base, "conflicts": []string{"a.txt"},
+			"stages": "", "held": true}
+	}
 	for name, value := range map[string]func(base string) (string, any){
 		"merge": func(base string) (string, any) {
 			return "merge", map[string]any{"head": base, "commit": base, "base": base}
 		},
-		"push": func(base string) (string, any) { return "unpushed", base },
+		"push":       func(base string) (string, any) { return "unpushed", base },
+		"held merge": func(base string) (string, any) { return "merge", held(base) },
+		"stopped abort": func(base string) (string, any) {
+			merge := held(base)
+			merge["aborting"] = true
+			return "merge", merge
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, argument := unfinished(t, "pushed")

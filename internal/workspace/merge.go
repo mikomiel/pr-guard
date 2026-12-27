@@ -30,54 +30,82 @@ var (
 var mergeStep = func(string) {} // Tests act between two steps.
 
 // Merging is one move of the commit of a workspace. It is stored before the
-// first change and removed when HEAD is at Commit.
+// first change and removed when HEAD is at Commit. A merge with conflicts has no
+// Commit and stays, for a person to resolve it or to abort it.
 type Merging struct {
-	Head   string `json:"head"`   // HEAD before the move.
-	Commit string `json:"commit"` // HEAD after it.
-	Base   string `json:"base"`   // The commit of the target branch that Commit contains.
+	Head   string `json:"head"`            // HEAD before the move.
+	Commit string `json:"commit,omitzero"` // HEAD after it.
+	Base   string `json:"base"`            // The commit of the target branch that is merged.
 	// The caller must push Commit. Until ClearUnpushed, the workspace is
 	// unresolved.
 	Send bool `json:"send,omitzero"`
+	// The rest is set only for a merge with conflicts.
+	Tree      string   `json:"tree,omitzero"` // The result, with markers in text conflicts.
+	Conflicts []string `json:"conflicts,omitzero"`
+	Stages    string   `json:"stages,omitzero"` // Input of "update-index --index-info".
+	Held      bool     `json:"held,omitzero"`   // The files and the index have the conflicts.
+	// An abort has begun to write, so the files are no resolution any more.
+	Aborting bool `json:"aborting,omitzero"`
 }
+
+// Waiting reports whether the move is a merge with conflicts that waits for a
+// person.
+func (m *Merging) Waiting() bool { return m != nil && m.Commit == "" }
+
+// result is what the files have after the move.
+func (m Merging) result() string {
+	if m.Commit == "" {
+		return m.Tree
+	}
+	return m.Commit
+}
+
+// mergeRef keeps the tree of a held merge from a "git gc" in a workspace.
+func (p *Publication) mergeRef() string { return "refs/pr-guard/merge/" + p.View.Handle }
 
 // PlanMerge computes the merge of target into start, a commit that has head,
 // the commit of the workspace. It changes nothing in the workspace. The result
 // is target if start is in its history, start if it has target already, and
-// else a merge commit with env as author and committer. conflicts has the files
-// that need a person, and then there is no result. A local file that the move
-// would change is an *InTheWayError.
+// else a merge commit with env as author and committer. A merge with conflicts
+// has them in Conflicts and no Commit: the caller takes over start, if it is not
+// head, and then holds the merge. A local file that the move would change is an
+// *InTheWayError.
 func (p *Publication) PlanMerge(ctx context.Context, git *gitcmd.Runner, head, start, target string,
-	env []string) (m Merging, conflicts []string, err error) {
-	m = Merging{Head: head, Commit: start, Base: target}
+	env []string) (Merging, error) {
+	m := Merging{Head: head, Commit: start, Base: target}
 	dir := p.View.Clone.Dir
 	current, err := IsAncestor(ctx, git, dir, target, start)
 	if err != nil {
-		return m, nil, hideMerge(ctx, err)
+		return m, hideMerge(ctx, err)
 	}
 	if !current {
 		forward, err := IsAncestor(ctx, git, dir, start, target)
 		if err != nil {
-			return m, nil, hideMerge(ctx, err)
+			return m, hideMerge(ctx, err)
 		}
 		m.Commit = target
 		if !forward {
-			var tree string
-			if tree, conflicts, err = mergeTree(ctx, git, p.View.Clone, start, target); err != nil || conflicts != nil {
-				return m, conflicts, hideMerge(ctx, err)
-			}
-			// commit-tree only writes an object. No ref names it yet.
-			out, err := git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Env: env, Stdin: []byte("Merge the target branch\n"),
-				Args: []string{"commit-tree", tree, "-p", start, "-p", target}})
+			tree, conflicts, stages, err := mergeTree(ctx, git, p.View.Clone, start, target)
 			if err != nil {
-				return m, nil, hideMerge(ctx, err)
+				return m, hideMerge(ctx, err)
 			}
-			m.Commit = strings.TrimSpace(string(out))
+			if conflicts != nil {
+				m.Commit, m.Tree, m.Conflicts, m.Stages = "", tree, conflicts, stages
+			} else {
+				// commit-tree only writes an object. No ref names it yet.
+				out, err := git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Env: env, Stdin: []byte("Merge the target branch\n"),
+					Args: []string{"commit-tree", tree, "-p", start, "-p", target}})
+				if err != nil {
+					return m, hideMerge(ctx, err)
+				}
+				m.Commit = strings.TrimSpace(string(out))
+			}
 		}
 	}
 	if m.Commit == head {
-		return m, nil, nil
+		return m, nil
 	}
-	return m, nil, hideMerge(ctx, p.blocked(ctx, git, m))
+	return m, hideMerge(ctx, p.blocked(ctx, git, m))
 }
 
 // blocked returns why the workspace cannot take the move. A file that the move
@@ -92,7 +120,7 @@ func (p *Publication) blocked(ctx context.Context, git *gitcmd.Runner, m Merging
 	if err != nil {
 		return err
 	}
-	if f.unmerged {
+	if len(f.unmerged) > 0 {
 		return errUnmerged
 	}
 	blocked := &InTheWayError{}
@@ -110,23 +138,26 @@ func (p *Publication) blocked(ctx context.Context, git *gitcmd.Runner, m Merging
 		return blocked
 	}
 	// This finds ignored files and other repositories that are in the way.
-	_, err = check(ctx, listingRun(ctx, git, repo), Move{Repo: repo, From: m.Head, To: m.Commit})
+	_, err = check(ctx, listingRun(ctx, git, repo), Move{Repo: repo, From: m.Head, To: m.result()})
 	return err
 }
 
 // mergeTree merges two commits in the bare clone. No file of a workspace is
-// there, and gitcmd takes attributes from the empty tree.
-func mergeTree(ctx context.Context, git *gitcmd.Runner, bare gitcmd.Repo, ours, theirs string) (string, []string, error) {
+// there, and gitcmd takes attributes from the empty tree. For conflicts, it also
+// returns their stages as input of "update-index --index-info". A file with a
+// directory or another type in its place has the name "path~commit".
+func mergeTree(ctx context.Context, git *gitcmd.Runner, bare gitcmd.Repo, ours, theirs string) (string, []string, string, error) {
 	out, err := listingRun(ctx, git, bare)("merge-tree", "--write-tree", "-z", "--messages", ours, theirs)
 	var exit *gitcmd.ExitError
 	if err != nil && (!errors.As(err, &exit) || exit.Code != 1) { // 1 means conflicts.
-		return "", nil, err
+		return "", nil, "", err
 	}
 	// The tree, "mode id stage\tpath" for each stage of a conflict, an empty
 	// record and the messages.
 	records := strings.Split(out, "\x00")
 	var conflicts []string
-	// A file with a directory in its place gets the name "path~commit".
+	// A file with a directory in its place gets the name "path~commit". The
+	// stages and the tree have that name, so it stays.
 	plain := func(name string) string {
 		if at := strings.LastIndexByte(name, '~'); at > 0 &&
 			(strings.HasPrefix(name[at+1:], ours) || strings.HasPrefix(name[at+1:], theirs)) {
@@ -134,8 +165,8 @@ func mergeTree(ctx context.Context, git *gitcmd.Runner, bare gitcmd.Repo, ours, 
 		}
 		return name
 	}
+	var stages strings.Builder
 	add := func(name string) error {
-		name = plain(name)
 		if !fs.ValidPath(name) {
 			return errMergePath
 		}
@@ -147,21 +178,29 @@ func mergeTree(ctx context.Context, git *gitcmd.Runner, bare gitcmd.Repo, ours, 
 	i := 1
 	for ; i < len(records) && records[i] != ""; i++ {
 		if _, name, ok := strings.Cut(records[i], "\t"); ok {
-			if err := add(name); err != nil {
-				return "", nil, err
+			if !slices.Contains(conflicts, name) {
+				// It removes the merged entry, which the stages replace.
+				fmt.Fprintf(&stages, "0 %s\t%s\x00", strings.Repeat("0", len(ours)), name)
 			}
+			if err := add(name); err != nil {
+				return "", nil, "", err
+			}
+			stages.WriteString(records[i] + "\x00")
 		}
 	}
 	if !contract.IsCommit(records[0]) || err == nil && len(conflicts) > 0 {
-		return "", nil, errMerge
+		return "", nil, "", errMerge
 	}
 	if err == nil {
-		return records[0], nil, nil
+		return records[0], nil, "", nil
 	}
 	// Some conflicts have no stage. Each message is the number of its paths, the
 	// paths, the type and a text. It can also name the old path of a file that has
 	// a stage at its new one. Nothing is there, so it needs no person.
 	staged := slices.Clone(conflicts)
+	same := func(name string) func(string) bool {
+		return func(other string) bool { return plain(other) == plain(name) }
+	}
 	var there map[string]bool
 	for i++; i < len(records); {
 		n, failed := strconv.Atoi(records[i])
@@ -170,11 +209,11 @@ func mergeTree(ctx context.Context, git *gitcmd.Runner, bare gitcmd.Repo, ours, 
 		}
 		names := records[i+1 : i+1+n]
 		if strings.HasPrefix(records[i+1+n], "CONFLICT") {
-			known := slices.ContainsFunc(names, func(name string) bool { return slices.Contains(staged, plain(name)) })
+			known := slices.ContainsFunc(names, func(name string) bool { return slices.ContainsFunc(staged, same(name)) })
 			if known && there == nil {
 				out, err := listingRun(ctx, git, bare)("ls-tree", "-r", "-t", "-z", "--name-only", "--full-tree", records[0])
 				if err != nil {
-					return "", nil, err
+					return "", nil, "", err
 				}
 				there = map[string]bool{}
 				for name := range strings.SplitSeq(out, "\x00") {
@@ -182,29 +221,36 @@ func mergeTree(ctx context.Context, git *gitcmd.Runner, bare gitcmd.Repo, ours, 
 				}
 			}
 			for _, name := range names {
-				if known && !there[name] {
+				// The path that a file was moved from is the same conflict.
+				if known && (!there[name] || slices.ContainsFunc(staged, same(name))) {
 					continue
 				}
 				if err := add(name); err != nil {
-					return "", nil, err
+					return "", nil, "", err
 				}
 			}
 		}
 		i += n + 3
 	}
 	if len(conflicts) == 0 {
-		return "", nil, errNoPath
+		return "", nil, "", errNoPath
 	}
-	return records[0], conflicts, nil
+	return records[0], conflicts, stages.String(), nil
 }
 
 // Merging returns the move that was interrupted, or nil.
 func (p *Publication) Merging() *Merging { return p.turn.entry.Merge }
 
 // Merge moves the workspace as planned: the files and the index, then HEAD, and
-// Base becomes the base of the workspace. It pushes nothing. After an
+// Base becomes the base of the workspace. A merge with conflicts moves only the
+// files and the index and is then held. It pushes nothing. After an
 // *InTheWayError, errHeadMoved or gitcmd.ErrIndexLocked nothing has changed.
 func (p *Publication) Merge(ctx context.Context, git *gitcmd.Runner, m Merging) error {
+	if m.Waiting() {
+		if _, err := git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", p.mergeRef(), m.Tree}}); err != nil {
+			return hideMerge(ctx, err)
+		}
+	}
 	p.turn.entry.Merge = &m
 	if err := p.turn.accept(); err != nil {
 		return err
@@ -244,8 +290,14 @@ func (p *Publication) move(ctx context.Context, git *gitcmd.Runner, first bool) 
 		}
 	case first:
 		return p.drop(errHeadMoved)
+	case m.Held:
+		return ErrOtherHead
 	default:
 		return ErrMergeUnresolved
+	}
+	if m.Waiting() {
+		p.turn.entry.Merge.Held = true
+		return p.turn.accept()
 	}
 	p.rebase(m)
 	return p.turn.accept()
@@ -261,9 +313,16 @@ func (p *Publication) drop(cause error) error {
 }
 
 func (p *Publication) advance(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, m Merging, first bool) error {
+	if m.Held { // Its files are with the client now.
+		return nil
+	}
 	f, err := readMove(ctx, git, repo, m)
 	if err != nil {
 		return err
+	}
+	// The stages come after all files.
+	if m.Waiting() && f.staged(m.Conflicts) {
+		return nil
 	}
 	applied, err := f.all(f.tree, f.same)
 	if err != nil {
@@ -280,7 +339,7 @@ func (p *Publication) advance(ctx context.Context, git *gitcmd.Runner, repo gitc
 			// wrote in part looks like an edit.
 			return errors.Join(ErrMergeUnresolved, err)
 		}
-		err := Apply(ctx, git, Move{Repo: repo, From: m.Head, To: m.Commit, Keep: p.Lock()})
+		err := Apply(ctx, git, Move{Repo: repo, From: m.Head, To: m.result(), Keep: p.Lock()})
 		var blocked *InTheWayError
 		if errors.As(err, &blocked) {
 			return p.drop(err)
@@ -298,6 +357,13 @@ func (p *Publication) advance(ctx context.Context, git *gitcmd.Runner, repo gitc
 		}
 	}
 	mergeStep("applied")
+	if m.Waiting() {
+		if err := p.stage(ctx, git, repo, m, ""); err != nil {
+			return err
+		}
+		mergeStep("staged")
+		return nil
+	}
 	// It moves only from the commit that was merged.
 	if _, err := git.Run(ctx, gitcmd.Command{Repo: repo, Keep: p.Lock(),
 		Args: []string{"update-ref", "HEAD", m.Commit, m.Head}}); err != nil {
@@ -345,11 +411,17 @@ func listingRun(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo) func(
 func hideMerge(ctx context.Context, err error) error {
 	var refusal Refusal
 	var blocked *InTheWayError
+	var outside OutsideError
+	var edited EditedError
 	switch {
 	case err == nil:
 		return nil
 	case errors.As(err, &blocked):
 		return blocked
+	case errors.As(err, &outside):
+		return outside
+	case errors.As(err, &edited):
+		return edited
 	case errors.As(err, &refusal):
 		return refusal
 	case errors.Is(err, ErrUncertain):
@@ -365,8 +437,8 @@ func hideMerge(ctx context.Context, err error) error {
 type moveFiles struct {
 	dir               string
 	head, tree, index map[string]entry
-	unmerged          bool
-	paths             []string // Changed by the move, sorted.
+	unmerged          map[string]bool
+	paths             []string // Changed by the move or in conflict, sorted.
 }
 
 func readMove(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, m Merging) (*moveFiles, error) {
@@ -376,14 +448,12 @@ func readMove(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, m Mergi
 	if f.head, _, err = listing(run, 2, "ls-tree", "-r", "-z", "--full-tree", m.Head); err != nil {
 		return nil, err
 	}
-	if f.tree, _, err = listing(run, 2, "ls-tree", "-r", "-z", "--full-tree", m.Commit); err != nil {
+	if f.tree, _, err = listing(run, 2, "ls-tree", "-r", "-z", "--full-tree", m.result()); err != nil {
 		return nil, err
 	}
-	var unmerged map[string]bool
-	if f.index, unmerged, err = listing(run, 1, "ls-files", "--stage", "-z"); err != nil {
+	if f.index, f.unmerged, err = listing(run, 1, "ls-files", "--stage", "-z"); err != nil {
 		return nil, err
 	}
-	f.unmerged = len(unmerged) > 0
 	paths := maps.Clone(f.head)
 	maps.Copy(paths, f.tree)
 	for name := range paths {
@@ -391,7 +461,9 @@ func readMove(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, m Mergi
 			f.paths = append(f.paths, name)
 		}
 	}
+	f.paths = append(f.paths, m.Conflicts...)
 	slices.Sort(f.paths)
+	f.paths = slices.Compact(f.paths)
 	return f, nil
 }
 
