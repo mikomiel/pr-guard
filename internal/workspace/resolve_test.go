@@ -329,25 +329,35 @@ func TestAbortKilled(t *testing.T) {
 // repeat keeps it.
 func TestAbortKilledThenStaged(t *testing.T) {
 	for _, step := range []string{"abort-staged", "restored"} {
-		t.Run(step, func(t *testing.T) {
-			f := heldMerge(t)
-			before := f.all()
-			f.held()
-			f.killed(step, func() { f.do(f.abort()) })
-			f.put(f.dir, layout{"text": "new work\n"})
-			f.plain(f.dir, "add", "--all") // No stage is left.
-			index := f.output(f.dir, "ls-files", "--stage")
-			var edited EditedError
-			if err := f.abort(); !errors.As(err, &edited) || string(edited) != "text" {
-				t.Error("edited:", err)
-			}
-			if read(t, f.dir)["text"] != "new work\n" || f.output(f.dir, "ls-files", "--stage") != index {
-				t.Error("the new work is gone")
-			}
-			f.plain(f.dir, "restore", "--source=HEAD", "--staged", "--worktree", "text")
-			f.do(f.abort())
-			f.aborted(before)
-		})
+		// With "text" alone, the other conflicts keep their stages.
+		for _, add := range []string{"--all", "text"} {
+			t.Run(step+" "+add, func(t *testing.T) {
+				f := heldMerge(t)
+				before := f.all()
+				f.held()
+				f.killed(step, func() { f.do(f.abort()) })
+				kept := func(work string) {
+					t.Helper()
+					index := f.output(f.dir, "ls-files", "--stage")
+					var edited EditedError
+					if err := f.abort(); !errors.As(err, &edited) || string(edited) != "text" {
+						t.Error("edited:", err)
+					}
+					if read(t, f.dir)["text"] != work || f.output(f.dir, "ls-files", "--stage") != index {
+						t.Error("the new work is gone")
+					}
+				}
+				f.put(f.dir, layout{"text": "new work\n"})
+				f.plain(f.dir, "add", add)
+				kept("new work\n")
+				// Also after the file has left the index again.
+				f.plain(f.dir, "reset", "--quiet", "HEAD", "--", "text")
+				kept("new work\n")
+				f.plain(f.dir, "restore", "--source=HEAD", "--staged", "--worktree", "text")
+				f.do(f.abort())
+				f.aborted(before)
+			})
+		}
 	}
 }
 
