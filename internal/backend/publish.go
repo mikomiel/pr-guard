@@ -267,14 +267,14 @@ func (p *publisher) run(ctx context.Context) contract.Response {
 		undo = view.Undo(record.Parent)
 	}
 	switch {
+	case !committed && (finish || unfinished) && state.Head == p.turn.Unpushed():
+		return unmet("A refresh has not pushed the commit of the workspace. Call refresh.")
 	case !finish && unfinished:
 		return withUndo(unmet("An earlier commit is not on the remote branch. Publish it first, with empty paths."), undo)
 	case !finish && state.Head != view.Base && state.Head != view.Refreshed() && !committed:
 		return refusedPreview(workspace.ErrOtherHead)
 	case !finish:
 		return p.publishNew(ctx)
-	case !committed && !unfinished && state.Head == p.turn.Unpushed():
-		return unmet("A refresh has not pushed the commit of the workspace. Call refresh.")
 	case record == nil:
 		return unmet("There is no record of a publication to finish.")
 	case !committed && !unfinished:
@@ -502,8 +502,11 @@ func (p *publisher) finish(ctx context.Context, record *workspace.Pending, tip s
 // that this call has pushed.
 func (p *publisher) openPull(ctx context.Context, writer forge.Writer, record *workspace.Pending, tip string, wrote bool) contract.Response {
 	// A commit on top of a refresh has pushed its merge too.
-	if p.turn.ClearUnpushed() != nil {
-		return p.uncertain(record.Commit, tip)
+	if commit := p.turn.Unpushed(); commit != "" {
+		found, err := p.delivery.Below(ctx, commit, tip)
+		if err != nil || found && p.turn.ClearUnpushed() != nil {
+			return p.uncertain(record.Commit, tip)
+		}
 	}
 	inTarget, err := workspace.IsAncestor(ctx, p.delivery.Hooks.Git, p.delivery.Hooks.Repo, record.Commit, p.delivery.Target)
 	if err != nil {

@@ -251,7 +251,7 @@ func TestRefreshInterruptedThenClosed(t *testing.T) {
 	// Only the workspace has the merge now, so a removal needs discard.
 	merged := f.head()
 	want(t, f.lanes(), `"unresolved":true`)
-	f.stays(f.retire("one"), `"unresolved"`, "Call refresh again, or give the work up by retire with discard.")
+	f.stays(f.retire("one"), `"unresolved"`, "Call refresh again. If the pull request has closed, give the work up by retire with discard.")
 	want(t, f.discard(f.confirmed()), `"outcome":"ok"`, `"kind":"archive"`)
 	saved, _ := filepath.Glob(filepath.Join(f.state, "archives", "*.tar"))
 	if len(saved) != 1 {
@@ -314,6 +314,34 @@ func TestRefreshInterrupted(t *testing.T) {
 			want(t, f.lanes(), `"unresolved":false`)
 		})
 	}
+}
+
+// A publication below an unpushed merge does not confirm the merge.
+func TestRefreshInterruptedOnUnpublished(t *testing.T) {
+	f := publishedOnce(t)
+	f.put(filepath.Join(f.dir, "a.txt"), "more\n")
+	f.stop("committed", f.request())
+	commit, remote := f.head(), f.remote()
+	f.advance("n.txt", "new\n")
+	f.interrupt("merged", func() { f.refresh() })
+	merge := f.head()
+	want(t, f.publish("one", finishing(f.request())), `"reason":"requirements_not_met"`, "Call refresh")
+	if f.remote() != remote {
+		t.Error("pushed:", f.remote())
+	}
+	want(t, f.lanes(), `"unresolved":true`)
+
+	// Without the merge at HEAD, the record is the last thing that names it.
+	f.git("-C", f.dir, "reset", "--quiet", "--hard", commit)
+	want(t, f.publish("one", finishing(f.request())), `"outcome":"ok"`)
+	want(t, f.lanes(), `"unresolved":true`)
+
+	f.git("-C", f.dir, "reset", "--quiet", "--hard", merge)
+	f.refresh(`"outcome":"ok"`, `"state":"updated"`, `"head":"`+merge+`"`)
+	if f.remote() != merge {
+		t.Error(f.remote(), merge)
+	}
+	want(t, f.lanes(), `"unresolved":false`)
 }
 
 // Each write that reads the pushed commit on the remote branch ends the doubt,
