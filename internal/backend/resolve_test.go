@@ -3,8 +3,11 @@
 package backend
 
 import (
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -163,6 +166,7 @@ func TestRefreshAfterStoppedAbort(t *testing.T) {
 	f, _ := conflicting(t)
 	f.refresh(`"state":"resolving"`)
 	f.stopAbort()
+	f.unmoved(func() { f.complete(nil, `"outcome":"refused"`, "call refresh") })
 	target := f.advance("n.txt", "new\n")
 	restored := f.content("a.txt")
 	f.put(filepath.Join(f.dir, "a.txt"), "new work\n")
@@ -242,5 +246,312 @@ func TestRefreshHoldClosed(t *testing.T) {
 				t.Error("the merge is still recorded")
 			}
 		})
+	}
+}
+
+// complete calls resolve and keeps the named files.
+func (f *publishing) complete(keep []string, parts ...string) string {
+	f.t.Helper()
+	raw, err := json.Marshal(map[string]any{"handle": f.handle, "step": contract.StepComplete, "keep": append([]string{}, keep...)})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	got := call(f.t, f.loaded(), "one", "resolve", string(raw))
+	if strings.Contains(got, writeMarker) || strings.Contains(got, f.root) {
+		f.t.Error("the reply shows too much:", got)
+	}
+	want(f.t, got, parts...)
+	return got
+}
+
+func TestResolveComplete(t *testing.T) {
+	f, target := conflicting(t)
+	f.refresh(`"state":"resolving"`)
+	head := f.head()
+	stopped := func(parts ...string) {
+		t.Helper()
+		f.unmoved(func() { f.complete(nil, parts...) })
+		want(t, f.lanes(), `"unresolved":true`)
+	}
+	// The file is as the hold has left it, with markers.
+	stopped(`"reason":"requirements_not_met"`, "conflict markers are left")
+	f.put(filepath.Join(f.dir, "mine"), "x\n")
+	stopped(`"reason":"local_changes"`, "mine")
+	if err := os.Remove(filepath.Join(f.dir, "mine")); err != nil {
+		t.Fatal(err)
+	}
+	f.put(filepath.Join(f.dir, "a.txt"), "forbidden\n")
+	stopped(`"reason":"requirements_not_met"`, "a rule")
+	f.put(filepath.Join(f.dir, "a.txt"), "secret\n")
+	stopped(`"reason":"requirements_not_met"`)
+	f.put(filepath.Join(f.dir, "a.txt"), "both\n")
+	f.unmoved(func() { f.complete([]string{"n.txt"}, "keep names a file that is not in conflict") })
+
+	got := f.complete(nil, `"outcome":"ok"`, `"state":"updated"`, `"base":"`+target+`"`, `"repository":"sample"`)
+	merged := f.head()
+	want(t, got, `"head":"`+merged+`"`)
+	if parents := f.out("-C", f.dir, "show", "--no-patch", "--format=%P", merged); parents != head+" "+target {
+		t.Error("parents:", parents)
+	}
+	if f.remote() != merged || f.pushes != 2 || f.content("a.txt") != "both\n" ||
+		f.out("-C", f.dir, "status", "--porcelain") != "" {
+		t.Error(f.remote(), f.pushes, f.content("a.txt"))
+	}
+	want(t, f.lanes(), `"unresolved":false`, `"base":"`+target+`"`)
+	f.complete(nil, `"reason":"requirements_not_met"`, "No merge is held")
+	f.refresh(`"state":"current"`)
+}
+
+// Both sides add an underline of seven "=": a resolution has one more of them
+// than each side, and a separator that is left is still one too many.
+func TestResolveHeadings(t *testing.T) {
+	const one, mine, theirs = "v1\n=======\n", "v2\n=======\n", "v3\n=======\n"
+	f := publishedOnce(t)
+	f.advance("n.rst", one)
+	f.refresh(`"state":"updated"`)
+	f.put(filepath.Join(f.dir, "n.rst"), one+mine)
+	r := f.request()
+	r.Paths = []string{"n.rst"}
+	want(t, f.publish("one", r), `"outcome":"ok"`)
+	f.advance("n.rst", one+theirs)
+	f.refresh(`"state":"resolving"`)
+	f.put(filepath.Join(f.dir, "n.rst"), one+mine+"=======\n"+theirs)
+	f.unmoved(func() { f.complete(nil, "conflict markers are left") })
+	f.put(filepath.Join(f.dir, "n.rst"), one+mine+theirs)
+	f.complete(nil, `"outcome":"ok"`)
+
+	// Git takes a heading that both sides add alike only once, so the separator
+	// that is left is one too many also here.
+	f = publishedOnce(t)
+	f.advance("n.rst", "end\n")
+	f.refresh(`"state":"updated"`)
+	f.put(filepath.Join(f.dir, "n.rst"), mine+"text\nours\n")
+	r = f.request()
+	r.Paths = []string{"n.rst"}
+	want(t, f.publish("one", r), `"outcome":"ok"`)
+	f.advance("n.rst", mine+"text\ntheirs\n")
+	f.refresh(`"state":"resolving"`)
+	f.put(filepath.Join(f.dir, "n.rst"), mine+"text\nours\n=======\ntheirs\n")
+	f.unmoved(func() { f.complete(nil, "conflict markers are left") })
+	f.put(filepath.Join(f.dir, "n.rst"), mine+"text\nours\ntheirs\n")
+	f.complete(nil, `"outcome":"ok"`)
+}
+
+// A stopped completion ends also after the pull request has closed. Until then
+// nothing gives it up, and after it retire needs discard.
+func TestRefreshCompletionClosed(t *testing.T) {
+	f, _ := conflicting(t)
+	f.refresh(`"state":"resolving"`)
+	f.put(filepath.Join(f.dir, "a.txt"), "both\n")
+	restore := f.stopGit("update-ref HEAD")
+	f.complete(nil, `"outcome":"uncertain"`)
+	restore()
+	f.pulls[0].closed = true
+	snapshot := f.confirmed()
+	f.stays(f.retire("one"), `"unresolved"`, "Only refresh ends it")
+	f.stays(f.discard(snapshot), `"unresolved"`, "Only refresh ends it")
+	f.stays(f.resolve("abort"), "call refresh")
+	f.refresh(`"reason":"pull_request_closed"`)
+	if f.record()["merge"] != nil || f.out("-C", f.dir, "status", "--porcelain") != "" {
+		t.Error("the merge is still recorded")
+	}
+	f.stays(f.retire("one"), `"unresolved"`, "Call refresh again, or give the work up by retire with discard.")
+	want(t, f.discard(f.confirmed()), `"outcome":"ok"`, `"kind":"archive"`)
+}
+
+// Two files with markers are compared with the same files of the parents, and
+// each of those is read once.
+func TestResolveReadsOnce(t *testing.T) {
+	f, _ := conflicting(t)
+	f.advance("n.txt", "new\n")
+	f.refresh(`"state":"resolving"`)
+	f.put(filepath.Join(f.dir, "n.txt"), f.content("a.txt"))
+	bin, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	log := filepath.Join(dir, "log")
+	f.put(filepath.Join(dir, "git"), "#!/bin/sh\ncase \"$*\" in *' cat-file blob '*) echo \"$*\" >>'"+log+"';; esac\n"+
+		"exec '"+bin+"' \"$@\"\n")
+	if err := os.Chmod(filepath.Join(dir, "git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	f.unmoved(func() { f.complete(nil, "conflict markers are left") })
+	read, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(read)), "\n")
+	slices.Sort(lines)
+	if len(slices.Compact(slices.Clone(lines))) != len(lines) {
+		t.Error(lines)
+	}
+}
+
+// A file of the target that nobody has changed is taken as it is, also above the
+// size limit of a publication. An edited one is read.
+func TestResolveCleanFiles(t *testing.T) {
+	f, _ := conflicting(t)
+	f.advance("big.bin", strings.Repeat("\x00", 100<<20+1))
+	f.advance("n.txt", "new\n")
+	f.refresh(`"state":"resolving"`)
+	f.put(filepath.Join(f.dir, "a.txt"), "both\n")
+	f.put(filepath.Join(f.dir, "n.txt"), "edited\n")
+	f.complete(nil, `"outcome":"ok"`)
+	if got := f.out("-C", f.dir, "show", "HEAD:n.txt"); got != "edited" {
+		t.Error(got)
+	}
+	if got := f.out("-C", f.dir, "cat-file", "-s", "HEAD:big.bin"); got != "104857601" {
+		t.Error(got)
+	}
+}
+
+// A conflict that is right as it is needs keep.
+func TestResolveKeep(t *testing.T) {
+	f := publishedOnce(t)
+	f.advance("a.bin", "base\x00")
+	f.refresh(`"state":"updated"`)
+	f.put(filepath.Join(f.dir, "a.bin"), "ours\x00")
+	r := f.request()
+	r.Paths = []string{"a.bin"}
+	want(t, f.publish("one", r), `"outcome":"ok"`)
+	f.advance("a.bin", "theirs\x00")
+	f.refresh(`"state":"resolving"`, `"paths":["a.bin"]`)
+	f.unmoved(func() { f.complete(nil, "in conflict and unchanged") })
+	f.complete([]string{"a.bin"}, `"outcome":"ok"`, `"state":"updated"`)
+	if f.content("a.bin") != "ours\x00" || f.remote() != f.head() {
+		t.Error(f.content("a.bin"))
+	}
+}
+
+// A deletion decides a conflict.
+func TestResolveDeletion(t *testing.T) {
+	f, _ := conflicting(t)
+	f.refresh(`"state":"resolving"`)
+	if err := os.Remove(filepath.Join(f.dir, "a.txt")); err != nil {
+		t.Fatal(err)
+	}
+	f.complete(nil, `"outcome":"ok"`)
+	if f.out("-C", f.dir, "ls-files", "a.txt") != "" || f.out("-C", f.dir, "status", "--porcelain") != "" {
+		t.Error(f.out("-C", f.dir, "status", "--porcelain"))
+	}
+}
+
+// Git makes the name of a file that has a directory in its place, and no commit
+// takes that name.
+func TestResolveMadeName(t *testing.T) {
+	f := publishedOnce(t)
+	f.advance("d", "base\n")
+	f.refresh(`"state":"updated"`)
+	f.put(filepath.Join(f.dir, "d"), "ours\n")
+	r := f.request()
+	r.Paths = []string{"d"}
+	want(t, f.publish("one", r), `"outcome":"ok"`)
+	head := f.head()
+	f.git("-C", "seed", "rm", "--quiet", "d")
+	if err := os.MkdirAll(filepath.Join(f.root, "seed", "d"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.advance("d/below", "theirs\n")
+	f.refresh(`"state":"resolving"`)
+	made := "d~" + head
+	for _, keep := range [][]string{nil, {made}} {
+		f.complete(keep, `"reason":"requirements_not_met"`, "Git made the name")
+	}
+	if err := os.Remove(filepath.Join(f.dir, made)); err != nil {
+		t.Fatal(err)
+	}
+	f.complete(nil, `"outcome":"ok"`)
+	if f.content("d/below") != "theirs\n" || f.out("-C", f.dir, "ls-files", "d", made) != "d/below" {
+		t.Error(f.out("-C", f.dir, "ls-files"))
+	}
+}
+
+func TestResolveTargetMoved(t *testing.T) {
+	f, _ := conflicting(t)
+	f.refresh(`"state":"resolving"`)
+	f.put(filepath.Join(f.dir, "a.txt"), "both\n")
+	f.advance("n.txt", "new\n")
+	f.unmoved(func() { f.complete(nil, `"reason":"stale_revision"`) })
+	f.unmoved(func() { f.refresh(`"reason":"requirements_not_met"`) })
+	if f.content("a.txt") != "both\n" {
+		t.Error(f.content("a.txt"))
+	}
+}
+
+func TestResolveRemoteMoved(t *testing.T) {
+	f, _ := conflicting(t)
+	f.refresh(`"state":"resolving"`)
+	f.put(filepath.Join(f.dir, "a.txt"), "both\n")
+	f.moveBranch(f.remote())
+	f.unmoved(func() { f.complete(nil, `"reason":"requirements_not_met"`, "remote branch has commits") })
+}
+
+// After a stop and after a lost push, refresh finishes what was begun.
+func TestResolveStopped(t *testing.T) {
+	for _, step := range []string{"merged", "pushed", "push lost"} {
+		t.Run(step, func(t *testing.T) {
+			f, _ := conflicting(t)
+			f.refresh(`"state":"resolving"`)
+			f.put(filepath.Join(f.dir, "a.txt"), "both\n")
+			if step == "push lost" {
+				f.refusePush = true
+				f.complete(nil, `"outcome":"uncertain"`, `"state":"updated"`)
+				f.refusePush = false
+			} else {
+				f.interrupt(step, func() { f.complete(nil) })
+			}
+			merged := f.head()
+			f.refresh(`"outcome":"ok"`)
+			if f.head() != merged || f.remote() != merged || f.pushes != 2 {
+				t.Error(f.head(), f.remote(), f.pushes)
+			}
+		})
+	}
+}
+
+// Where the workspace puts its file back over the directory of the target,
+// there is no file below it.
+func TestResolveFileOverDirectory(t *testing.T) {
+	f := publishedOnce(t)
+	f.advance("d", "base\n")
+	f.refresh(`"state":"updated"`)
+	f.put(filepath.Join(f.dir, "d"), "ours\n")
+	r := f.request()
+	r.Paths = []string{"d"}
+	want(t, f.publish("one", r), `"outcome":"ok"`)
+	head := f.head()
+	f.git("-C", "seed", "rm", "--quiet", "d")
+	if err := os.MkdirAll(filepath.Join(f.root, "seed", "d"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.advance("d/below", "theirs\n")
+	f.refresh(`"state":"resolving"`)
+	for _, name := range []string{"d~" + head, "d/below", "d"} {
+		if err := os.Remove(filepath.Join(f.dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.put(filepath.Join(f.dir, "d"), "ours\n")
+	f.complete(nil, `"outcome":"ok"`)
+	if got := f.out("-C", f.dir, "ls-files", "d", "d~"+head); got != "d" || f.content("d") != "ours\n" {
+		t.Error(got)
+	}
+}
+
+// A submodule that the merge brings is committed as the target has it.
+func TestResolveSubmodule(t *testing.T) {
+	f, _ := conflicting(t)
+	id := f.out("-C", "seed", "rev-parse", "HEAD")
+	f.git("-C", "seed", "update-index", "--add", "--cacheinfo", "160000,"+id+",sub")
+	f.git("-C", "seed", "commit", "--quiet", "-m", "submodule")
+	f.git("-C", "seed", "push", "--quiet", "../owner/name.git", "main")
+	f.refresh(`"state":"resolving"`)
+	f.put(filepath.Join(f.dir, "a.txt"), "both\n")
+	f.complete(nil, `"outcome":"ok"`)
+	if got := f.out("-C", f.dir, "ls-files", "--stage", "sub"); !strings.HasPrefix(got, "160000 "+id) {
+		t.Error(got)
 	}
 }

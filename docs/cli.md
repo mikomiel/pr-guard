@@ -341,15 +341,27 @@ when it pushes.
 
 #### Resolve
 
-[`resolve`](contract.md#refresh-and-resolve) ends the merge that `refresh` holds. So far
-the built-in backend only has `abort`. `complete` is refused with `backend_unavailable`.
+[`resolve`](contract.md#refresh-and-resolve) ends the merge that `refresh` holds. Edit the
+files, then call `complete`. It commits the files of the merge as they are on disk, with
+`HEAD` and the target branch as parents, and then delivers the commit as
+[`refresh`](#refresh) does: checks and secret scan, push if the workspace has a remote
+branch, and the text command.
 
+- A conflict that is left is `requirements_not_met`, and `problems` names the file:
+  conflict markers, a file in conflict that is unchanged and not in `keep`, a name in
+  `keep` that is not in conflict, or a name `path~commit` that Git has made. Delete that
+  file, after you have saved what you need of it. A submodule in conflict can only be
+  kept or removed.
+- If the target branch has moved, `complete` is `stale_revision`: abort, then refresh
+  again. If the remote branch has commits that the merge does not have, do the same.
+- A refusal changes nothing. After an uncertain result, call `refresh`.
+- After the pull request has closed, only `abort` ends a held merge.
 - `abort` brings back `HEAD`, index and files as before the merge. It gives up every edit
-  in the files of the merge and reads nothing from the forge, so it works also after the
-  pull request has closed.
-- If another file has changed, or a new file exists that Git does not ignore, `abort`
-  changes nothing: `local_changes`. Undo or move that change. The same holds for an
-  ignored file where `abort` has to restore a file.
+  in the files of the merge and reads nothing from the forge.
+- If another file has changed, or a new file exists that Git does not ignore, `complete`
+  and `abort` change nothing: `local_changes`. Undo or move that change. The merged
+  `.gitignore` counts, so a file that was ignored before can be such a new file. The same
+  holds for an ignored file where `abort` has to restore a file.
 - After a lost reply, call `abort` again. `requirements_not_met` then says that no merge
   is held.
 - If an `abort` was stopped while it wrote, `refresh` first finishes it and then merges
@@ -463,8 +475,8 @@ finishes the merge. While its push is not confirmed, `retire` without `discard` 
 the merge up with `discard`.
 
 A merge with conflicts that `refresh` holds also gives `unresolved`, and `discard` does not
-end it either. End it with [`resolve`](#resolve) and `abort`, which works also after the
-pull request has closed. Then call `retire` again.
+end it either. End it with [`resolve`](#resolve): `complete`, or `abort` to give it up, also
+after the pull request has closed. Then call `retire` again.
 
 Without `discard`, an unfinished publication gives `unresolved`, unless its commit is on
 the remote branch or has landed in the target branch. Finish it with `publish` first. That
@@ -1248,12 +1260,12 @@ empty directory. It is not a sandbox either. stdin is one JSON object, here wrap
 ```
 
 `head` is absent before the commit is made. In that run, `title`, `body` and `inputs` are
-those of the request: `body` can be empty and `inputs` absent. In the run with `head`
-they are those of the publication that made the commit, also after a `refresh`. If
-pr-guard does not have them, it does not run the command, and the description stays as
-it is. The built-in backend has no `inputs` yet. `base` is the commit of the target
-branch that the workspace stands on. The answer is one JSON object on stdout, with
-exit status 0, as for a check. It has one of these forms:
+those of the request: `body` can be empty and `inputs` absent. In the run with `head` they
+are those of the publication that made the commit, also after a `refresh` or a `complete`.
+If pr-guard does not have them, it does not run the command, and the description stays as
+it is. The built-in backend has no `inputs` yet. `base` is the commit of the target branch
+that the workspace stands on. The answer is one JSON object on stdout, with exit status 0,
+as for a check. It has one of these forms:
 
 ```json
 {"version":1,"result":"passed","message":"...","title":"...","body":"..."}
@@ -1279,8 +1291,8 @@ pr-guard uses the command like this:
    one for a commit from before you added the command gets the title of the request.
 3. If a step after the push fails, the outcome is `uncertain`, and pr-guard keeps a note
    in the workspace record. Repeat `publish`, with the same values or with empty `paths`,
-   or call `refresh` again after a `refresh`. That writes the description without a new
-   commit. A command that fails each time also keeps a new pull request from being
+   or call `refresh` after a `refresh` or a `complete`. That writes the description without
+   a new commit. A command that fails each time also keeps a new pull request from being
    opened.
 
 A `refresh` that pushes nothing and has no note does not run the command.

@@ -103,6 +103,15 @@ func (p *publisher) refresh(ctx context.Context) contract.Response {
 		return p.hold(ctx, s, pull, start, move)
 	}
 
+	return p.bring(ctx, s, pull, head, move, resumed)
+}
+
+// bring moves the workspace from head as planned and pushes the result, if the
+// workspace has a remote branch.
+func (p *publisher) bring(ctx context.Context, s settled, pull int64, head string, move workspace.Merging,
+	resumed bool) contract.Response {
+	remote, target := s.tip != contract.TipAbsent, p.delivery.Target
+	var blocked *workspace.InTheWayError
 	// The checks run before the workspace moves, so that a refusal changes nothing.
 	push := remote && move.Commit != s.tip
 	move.Send = push

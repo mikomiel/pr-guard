@@ -3,9 +3,11 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/publish"
 	"github.com/mikomiel/pr-guard/internal/workspace"
 )
 
@@ -20,7 +22,7 @@ func resolve(ctx context.Context, cfg *config.Config, req request) (contract.Res
 }
 
 // heldText is for each other write.
-const heldText = "The workspace holds a merge with conflicts. End it first: call resolve with abort."
+const heldText = "The workspace holds a merge with conflicts. End it first: call resolve with complete or abort."
 
 // resolve ends the merge that a refresh holds.
 func (p *publisher) resolve(ctx context.Context, r contract.ResolveRequest) contract.Response {
@@ -28,10 +30,63 @@ func (p *publisher) resolve(ctx context.Context, r contract.ResolveRequest) cont
 	if m == nil || m.Conflicts == nil {
 		return unmet("No merge is held.")
 	}
-	if r.Step != contract.StepAbort {
-		return refuse("the built-in backend cannot complete a merge yet")
+	if r.Step == contract.StepAbort {
+		return p.abort(ctx, *m)
 	}
-	return p.abort(ctx, *m)
+	return p.complete(ctx, *m, r.Keep)
+}
+
+// complete commits the merge as the files have it, and delivers it as a refresh
+// does. Each refusal comes before the first change.
+func (p *publisher) complete(ctx context.Context, m workspace.Merging, keep []string) contract.Response {
+	s, stopped := p.settle(ctx)
+	if stopped != nil {
+		return *stopped
+	}
+	pull, stopped := p.publishedPull(ctx, s)
+	if stopped != nil {
+		return *stopped
+	}
+	paths, same, err := p.turn.Held(ctx, s.git)
+	if err != nil {
+		return notMoved(err)
+	}
+	if p.delivery.Target != m.Base {
+		return stale("handle") // A refresh says what to do.
+	}
+	if s.tip != contract.TipAbsent && s.tip != m.Head {
+		below, err := p.delivery.Below(ctx, s.tip, m.Head)
+		switch {
+		case err != nil:
+			return refuse("cannot compare the workspace with the remote branch")
+		case !below:
+			return unmet("The remote branch has commits that the held merge does not have. " +
+				"Call resolve with abort, then refresh again.")
+		}
+	}
+	repo, err := p.turn.View.Worktree()
+	if err != nil {
+		return refusedPreview(err)
+	}
+	who := p.identity()
+	commit, problems, err := publish.Conclude(ctx, s.git, repo, publish.Resolution{Head: m.Head, Base: m.Base,
+		Tree: m.Tree, Paths: paths, Same: same, Conflicts: m.Conflicts, Keep: keep}, who, who)
+	var refused workspace.Refusal
+	switch {
+	case errors.As(err, &refused), errors.Is(err, publish.ErrStale):
+		return unmet(err.Error())
+	case err != nil: // It can name a path.
+		return refuse("cannot make the merge commit")
+	case len(problems) > 0:
+		res := unmet(problems[0])
+		for _, message := range problems[1:] {
+			*res.Problems = append(*res.Problems, (*unmet(message).Problems)...)
+		}
+		return res
+	}
+	move := m
+	move.Commit = commit
+	return p.bring(ctx, s, pull, m.Head, move, false)
 }
 
 // abort needs nothing from the forge.

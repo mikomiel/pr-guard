@@ -12,11 +12,40 @@ import (
 	"github.com/mikomiel/pr-guard/internal/gitcmd"
 )
 
+// ErrInterrupted says that only refresh can finish what an earlier request began.
+const ErrInterrupted = Refusal("an earlier request on the held merge was interrupted, call refresh")
+
 // OutsideError says that files have changed that the held merge does not have.
 type OutsideError []string // Sorted.
 
 func (e OutsideError) Error() string {
 	return fmt.Sprintf("a file outside the merge has changed, the first is %.200q", e[0])
+}
+
+// Held checks a held merge before it is completed: HEAD and every file outside
+// the merge are as the hold has left them. It returns the files of the merge,
+// sorted, and those of them that are still on disk as the hold has written them.
+// The caller has seen that a merge is held.
+func (p *Publication) Held(ctx context.Context, git *gitcmd.Runner) (paths, same []string, err error) {
+	m := p.turn.entry.Merge
+	switch {
+	case !m.Waiting() || !m.Held || m.Aborting:
+		return nil, nil, ErrInterrupted
+	}
+	_, f, err := p.held(ctx, git, *m)
+	if err != nil {
+		return nil, nil, hideMerge(ctx, err)
+	}
+	for _, name := range f.paths {
+		unchanged, err := f.disk(name, f.tree[name])
+		if err != nil {
+			return nil, nil, hideMerge(ctx, err)
+		}
+		if unchanged {
+			same = append(same, name)
+		}
+	}
+	return f.paths, same, nil
 }
 
 // EditedError names a file that has changed since an abort was stopped.
@@ -34,6 +63,9 @@ func (e EditedError) Error() string {
 // caller has seen that a merge is held.
 func (p *Publication) Abort(ctx context.Context, git *gitcmd.Runner) error {
 	m := *p.turn.entry.Merge
+	if !m.Waiting() {
+		return ErrInterrupted
+	}
 	repo, f, err := p.held(ctx, git, m)
 	if err != nil {
 		return hideMerge(ctx, err)
@@ -76,8 +108,7 @@ func (p *Publication) Abort(ctx context.Context, git *gitcmd.Runner) error {
 	if err := p.turn.accept(); err != nil {
 		return err
 	}
-	// The record needs the tree no more. A ref that stays does no harm.
-	git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", "-d", p.mergeRef()}})
+	p.dropRef(ctx, git)
 	return nil
 }
 

@@ -12,10 +12,15 @@ import (
 type markers struct {
 	conflicts map[string]bool
 	loose     map[string]int // Marker lines that are in no whole conflict, counted.
+	// For a file that a merge has written, spare is how many lines of seven "=" a
+	// resolution can keep: all but one for each line of seven "<". A line right
+	// after a conflict counts twice, because Git writes it once if both sides of
+	// the conflict end with it.
+	spare int
 }
 
 func findMarkers(content []byte) markers {
-	m := markers{map[string]bool{}, map[string]int{}}
+	m := markers{map[string]bool{}, map[string]int{}, 0}
 	if bytes.IndexByte(content, 0) >= 0 {
 		return m
 	}
@@ -27,6 +32,7 @@ func findMarkers(content []byte) markers {
 	var text strings.Builder
 	var lines []string
 	open, middle := false, false
+	closed := false   // The line before ends a conflict.
 	flush := func() { // It never ended, so its lines are loose.
 		for _, line := range lines {
 			m.loose[line]++
@@ -37,6 +43,7 @@ func findMarkers(content []byte) markers {
 		line = strings.TrimRight(line, "\r\n")
 		first, last := starts(line, "<"), starts(line, ">")
 		if first {
+			m.spare--
 			flush()
 			text.Reset()
 			open, middle = true, false
@@ -49,12 +56,17 @@ func findMarkers(content []byte) markers {
 		}
 		switch {
 		case line == "=======":
+			m.spare++
+			if closed {
+				m.spare++
+			}
 			middle = open
 		case last && middle:
 			m.conflicts[text.String()] = true
 			lines = nil
 			open, middle = false, false
 		}
+		closed = last
 		if !open {
 			flush()
 		}

@@ -407,3 +407,18 @@ func TestRefreshTextMissing(t *testing.T) {
 		})
 	}
 }
+
+// A completed merge has a new description, as a clean one.
+func TestResolveText(t *testing.T) {
+	f := newWriting(t)
+	f.published(f.publish("one", f.request()))
+	f.advance("a.txt", "theirs\n")
+	f.refresh(`"state":"resolving"`)
+	before := len(f.runs())
+	f.put(filepath.Join(f.dir, "a.txt"), "both\n")
+	f.complete(nil, `"outcome":"ok"`, `"state":"updated"`)
+	if len(f.runs()) == before {
+		t.Error("the command did not run")
+	}
+	f.described()
+}

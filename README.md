@@ -42,7 +42,7 @@ the client, or the agent can go around pr-guard.
   reads pull requests and checks from Forgejo or GitHub. For Forgejo repositories it
   also creates, lists, claims, previews and retires workspaces, publishes from them,
   refreshes them and holds their pull requests. It keeps a merge conflict in the
-  workspace, but can only abort that merge so far. The
+  workspace until you complete or abort the merge. The
   [rest of it](https://github.com/mikomiel/pr-guard/issues/106) is planned.
   Read [what it protects and what it does not](https://github.com/mikomiel/pr-guard/blob/main/docs/design/built-in-backend-trust.md)
   before you ever give it a token.

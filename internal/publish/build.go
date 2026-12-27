@@ -177,7 +177,7 @@ func (w writer) build(ctx context.Context, req contract.PublishRequest) (draft, 
 		}
 		id = strings.TrimSpace(id)
 		if mode != "120000" {
-			left, err := w.leftMarkers(ctx, content, name, named, head, before[name])
+			left, err := w.leftMarkers(ctx, content, name, named, before[name], nil, nil, head)
 			if err != nil {
 				return draft{}, err
 			}
@@ -224,11 +224,14 @@ func (w writer) build(ctx context.Context, req contract.PublishRequest) (draft, 
 	return draft{state.Head, strings.TrimSpace(commit), strings.TrimSpace(branch), before, info}, nil
 }
 
-// leftMarkers reports if a file has a conflict that the commit does not have at a
-// named path. Such a conflict is documentation, also in a copy or in a file that
-// moved. In a file that the index has in conflict, one more loose marker line than
-// the file had is enough.
-func (w writer) leftMarkers(ctx context.Context, content []byte, name string, named []string, head map[string]string, entry string) (bool, error) {
+// leftMarkers reports if a file has a conflict that no parent of the commit has
+// at a named path. Such a conflict is documentation, also in a copy or in a file
+// that moved. In a file that the index has in conflict, one more loose marker
+// line than the file had is enough. entry is what the index has of the file.
+// held is what the hold of a merge has written, or nil: a resolution of it can
+// keep the lines of seven "=" of both sides.
+func (w writer) leftMarkers(ctx context.Context, content []byte, name string, named []string, entry string,
+	seen map[string]markers, held map[string]string, parents ...map[string]string) (bool, error) {
 	found := findMarkers(content)
 	info := strings.Fields(entry) // flag mode id stage
 	if len(info) < 4 || info[3] == "0" {
@@ -237,23 +240,50 @@ func (w writer) leftMarkers(ctx context.Context, content []byte, name string, na
 	if len(found.conflicts) == 0 && len(found.loose) == 0 {
 		return false, nil
 	}
-	loose := map[string]int{}
-	for _, path := range named {
-		info := strings.Fields(head[path])
+	added := !slices.ContainsFunc(parents, func(files map[string]string) bool { return files[name] != "" })
+	read := func(files map[string]string, path string) (markers, error) {
+		info := strings.Fields(files[path])
 		if len(info) != 4 || info[1] == "160000" {
-			continue
+			return markers{}, nil
+		}
+		if had, ok := seen[info[2]]; ok {
+			return had, nil
 		}
 		blob, err := w.git.Run(ctx, gitcmd.Command{Repo: w.repo, Args: []string{"cat-file", "blob", info[2]}, MaxOutput: maxFile})
 		if err != nil {
-			return false, err
+			return markers{}, err
 		}
 		had := findMarkers(blob)
-		maps.DeleteFunc(found.conflicts, func(text string, _ bool) bool { return had.conflicts[text] })
-		if path == name || head[name] == "" { // A new name can be a file that moved.
-			for line, n := range had.loose {
-				loose[line] = max(loose[line], n)
+		if seen != nil {
+			seen[info[2]] = had
+		}
+		return had, nil
+	}
+	loose := map[string]int{}
+	for _, path := range named {
+		own := path == name || added // A new name can be a file that moved.
+		if !own && len(found.conflicts) == 0 {
+			continue // Only a documented conflict can come from another file.
+		}
+		for _, files := range parents {
+			had, err := read(files, path)
+			if err != nil {
+				return false, err
+			}
+			maps.DeleteFunc(found.conflicts, func(text string, _ bool) bool { return had.conflicts[text] })
+			if own {
+				for line, n := range had.loose {
+					loose[line] = max(loose[line], n)
+				}
 			}
 		}
+	}
+	if held != nil {
+		had, err := read(held, name)
+		if err != nil {
+			return false, err
+		}
+		loose["======="] = max(loose["======="], had.spare)
 	}
 	for line, n := range found.loose {
 		if n > loose[line] {

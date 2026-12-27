@@ -301,6 +301,11 @@ func TestAbortKilled(t *testing.T) {
 			f.plain(f.dir, "add", "text")
 			f.killed(step, func() { f.do(f.abort()) })
 			f.open(true)
+			p := f.begin()
+			if _, _, err := p.Held(t.Context(), f.git); !errors.Is(err, ErrInterrupted) {
+				t.Error("held:", err)
+			}
+			p.Close()
 			if step == "abort-staged" {
 				// A repeat that writes nothing keeps the mark of the stopped one.
 				if err := f.lockedAbort(); !errors.Is(err, gitcmd.ErrIndexLocked) || !f.record(f.handle).Merge.Aborting {
@@ -371,6 +376,21 @@ func TestAbortKilledInPart(t *testing.T) {
 	f.put(f.dir, layout{"text": "a part\n"})
 	f.do(f.abort())
 	f.aborted(before)
+}
+
+// Held names the files of the merge that nobody has changed.
+func TestHeldSame(t *testing.T) {
+	f := heldMerge(t)
+	f.held()
+	f.put(f.dir, layout{"added": "mine\n", "clean": "", "both": ""})
+	p := f.begin()
+	defer p.Close()
+	paths, same, err := p.Held(t.Context(), f.git)
+	f.do(err)
+	changed := slices.DeleteFunc(slices.Clone(paths), func(name string) bool { return slices.Contains(same, name) })
+	if !slices.Equal(changed, []string{"added", "both", "clean"}) {
+		t.Errorf("changed %q of %q", changed, paths)
+	}
 }
 
 // A commit by hand during a held merge is refused as any other
@@ -468,4 +488,73 @@ func TestHeldDamagedRecord(t *testing.T) {
 			t.Error(name, err)
 		}
 	}
+}
+
+// conclude holds the merge and makes a merge commit of the held tree, as a
+// completion does of the files.
+func (f *mergeFixture) conclude() Merging {
+	f.t.Helper()
+	m := f.held()
+	m.Held = true
+	m.Commit = f.output(f.dir, "commit-tree", m.Tree, "-p", f.head, "-p", f.target, "-m", "merge")
+	return m
+}
+
+func (f *mergeFixture) end(m Merging) error {
+	f.t.Helper()
+	p := f.begin()
+	defer p.Close()
+	return p.Merge(f.t.Context(), f.git, m)
+}
+
+// completed checks that the merge has ended with the commit.
+func (f *mergeFixture) completed(commit string) {
+	f.t.Helper()
+	status := f.output(f.dir, "status", "--porcelain")
+	if rec := f.record(f.handle); f.output(f.dir, "rev-parse", "HEAD") != commit || status != "" ||
+		rec.Merge != nil || rec.Base != f.target || rec.Refreshed != commit || f.ref() != "" {
+		f.t.Errorf("after complete: %q %+v %q", status, rec.Merge, f.ref())
+	}
+	f.open(false)
+}
+
+// After a kill behind each step of a completion, a repeat finishes it.
+func TestCompleteKilled(t *testing.T) {
+	for _, step := range []string{"recorded", "indexed", "moved"} {
+		t.Run(step, func(t *testing.T) {
+			f := heldMerge(t)
+			move := f.conclude()
+			f.killed(step, func() { f.do(f.end(move)) })
+			f.open(true)
+			if err := f.abort(); !errors.Is(err, ErrInterrupted) {
+				t.Error("abort:", err)
+			}
+			p := f.begin()
+			if _, _, err := p.Held(t.Context(), f.git); !errors.Is(err, ErrInterrupted) {
+				t.Error("held:", err)
+			}
+			p.Close()
+			f.do(f.resume())
+			f.completed(move.Commit)
+		})
+	}
+}
+
+// A completion that cannot write the index leaves the merge held.
+func TestCompleteIndexLocked(t *testing.T) {
+	f := heldMerge(t)
+	before := f.all()
+	move := f.conclude()
+	ref := f.ref()
+	dir := f.output(f.dir, "rev-parse", "--absolute-git-dir")
+	f.put(dir, layout{"index.lock": "x"})
+	if err := f.end(move); !errors.Is(err, gitcmd.ErrIndexLocked) {
+		t.Fatal(err)
+	}
+	f.do(os.Remove(filepath.Join(dir, "index.lock")))
+	if rec := f.record(f.handle); !rec.Merge.Held || rec.Merge.Commit != "" || f.ref() != ref {
+		t.Errorf("%+v", rec.Merge)
+	}
+	f.do(f.abort())
+	f.aborted(before)
 }
