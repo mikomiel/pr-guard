@@ -350,8 +350,8 @@ branch, and the text command.
 - A conflict that is left is `requirements_not_met`, and `problems` names the file:
   conflict markers, a file in conflict that is unchanged and not in `keep`, a name in
   `keep` that is not in conflict, or a name `path~commit` that Git has made. Delete that
-  file, after you have saved what you need of it. A submodule in conflict can only be
-  kept or removed.
+  file, after you have saved what you need of it. To keep it, move it to `path` in place
+  of the directory. A submodule in conflict can only be kept or removed.
 - If the target branch has moved, `complete` is `stale_revision`: abort, then refresh
   again. If the remote branch has commits that the merge does not have, do the same.
 - A refusal changes nothing. After an uncertain result, call `refresh`.
@@ -475,8 +475,8 @@ finishes the merge. While its push is not confirmed, `retire` without `discard` 
 the merge up with `discard`.
 
 A merge with conflicts that `refresh` holds also gives `unresolved`, and `discard` does not
-end it either. End it with [`resolve`](#resolve): `complete`, or `abort` to give it up, also
-after the pull request has closed. Then call `retire` again.
+end it either. End it with [`resolve`](#resolve): `complete`, or `abort` to give it up. After
+the pull request has closed, only `abort` works. Then call `retire` again.
 
 Without `discard`, an unfinished publication gives `unresolved`, unless its commit is on
 the remote branch or has landed in the target branch. Finish it with `publish` first. That
@@ -1261,7 +1261,7 @@ empty directory. It is not a sandbox either. stdin is one JSON object, here wrap
 
 `head` is absent before the commit is made. In that run, `title`, `body` and `inputs` are
 those of the request: `body` can be empty and `inputs` absent. In the run with `head` they
-are those of the publication that made the commit, also after a `refresh` or a `complete`.
+are those of the last publication, also after a `refresh` or a `complete`.
 If pr-guard does not have them, it does not run the command, and the description stays as
 it is. The built-in backend has no `inputs` yet. `base` is the commit of the target branch
 that the workspace stands on. The answer is one JSON object on stdout, with exit status 0,

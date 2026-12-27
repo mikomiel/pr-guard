@@ -541,6 +541,49 @@ func TestResolveFileOverDirectory(t *testing.T) {
 	}
 }
 
+// The target brings a file where the workspace has a directory. Either can stay.
+func TestResolveDirectoryOverFile(t *testing.T) {
+	for name, file := range map[string]bool{"file": true, "directory": false} {
+		t.Run(name, func(t *testing.T) {
+			f := publishedOnce(t)
+			if err := os.Mkdir(filepath.Join(f.dir, "d"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			f.put(filepath.Join(f.dir, "d", "below"), "ours\n")
+			r := f.request()
+			r.Paths = []string{"d/below"}
+			want(t, f.publish("one", r), `"outcome":"ok"`)
+			f.advance("d", "theirs\n")
+			f.refresh(`"state":"resolving"`)
+			made := "d~" + f.out("-C", "seed", "rev-parse", "HEAD")
+			f.complete([]string{made}, `"reason":"requirements_not_met"`, "Git made the name")
+			if err := os.Remove(filepath.Join(f.dir, made)); err != nil {
+				t.Fatal(err)
+			}
+			kept, content := "d/below", "ours\n"
+			if file {
+				if err := os.RemoveAll(filepath.Join(f.dir, "d")); err != nil {
+					t.Fatal(err)
+				}
+				kept, content = "d", "theirs\n"
+				f.put(filepath.Join(f.dir, "d"), content)
+				f.put(filepath.Join(f.dir, "other"), "x\n")
+				f.complete(nil, `"reason":"local_changes"`)
+				if err := os.Remove(filepath.Join(f.dir, "other")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.complete(nil, `"outcome":"ok"`)
+			if got := f.out("-C", f.dir, "ls-files", "d", made); got != kept || f.content(kept) != content {
+				t.Error(got)
+			}
+			if got := f.out("-C", f.dir, "status", "--porcelain"); got != "" {
+				t.Error(got)
+			}
+		})
+	}
+}
+
 // A submodule that the merge brings is committed as the target has it.
 func TestResolveSubmodule(t *testing.T) {
 	f, _ := conflicting(t)

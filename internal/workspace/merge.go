@@ -142,6 +142,16 @@ func (p *Publication) blocked(ctx context.Context, git *gitcmd.Runner, m Merging
 	return err
 }
 
+// plainName returns the path of a file that Git has named "path~commit", because
+// a directory is in its place. The stages and the tree have the long name.
+func plainName(name, ours, theirs string) string {
+	if at := strings.LastIndexByte(name, '~'); at > 0 &&
+		(strings.HasPrefix(name[at+1:], ours) || strings.HasPrefix(name[at+1:], theirs)) {
+		return name[:at]
+	}
+	return name
+}
+
 // mergeTree merges two commits in the bare clone. No file of a workspace is
 // there, and gitcmd takes attributes from the empty tree. For conflicts, it also
 // returns their stages as input of "update-index --index-info". A file with a
@@ -156,15 +166,6 @@ func mergeTree(ctx context.Context, git *gitcmd.Runner, bare gitcmd.Repo, ours, 
 	// record and the messages.
 	records := strings.Split(out, "\x00")
 	var conflicts []string
-	// A file with a directory in its place gets the name "path~commit". The
-	// stages and the tree have that name, so it stays.
-	plain := func(name string) string {
-		if at := strings.LastIndexByte(name, '~'); at > 0 &&
-			(strings.HasPrefix(name[at+1:], ours) || strings.HasPrefix(name[at+1:], theirs)) {
-			return name[:at]
-		}
-		return name
-	}
 	var stages strings.Builder
 	add := func(name string) error {
 		if !fs.ValidPath(name) {
@@ -199,7 +200,7 @@ func mergeTree(ctx context.Context, git *gitcmd.Runner, bare gitcmd.Repo, ours, 
 	// a stage at its new one. Nothing is there, so it needs no person.
 	staged := slices.Clone(conflicts)
 	same := func(name string) func(string) bool {
-		return func(other string) bool { return plain(other) == plain(name) }
+		return func(other string) bool { return plainName(other, ours, theirs) == plainName(name, ours, theirs) }
 	}
 	var there map[string]bool
 	for i++; i < len(records); {

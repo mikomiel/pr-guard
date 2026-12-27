@@ -25,6 +25,8 @@ func (e OutsideError) Error() string {
 // Held checks a held merge before it is completed: HEAD and every file outside
 // the merge are as the hold has left them. It returns the files of the merge,
 // sorted, and those of them that are still on disk as the hold has written them.
+// A file that Git has named "path~commit" can go to its path, over the directory
+// that is there, so these are files of the merge too.
 // The caller has seen that a merge is held.
 func (p *Publication) Held(ctx context.Context, git *gitcmd.Runner) (paths, same []string, err error) {
 	m := p.turn.entry.Merge
@@ -32,7 +34,7 @@ func (p *Publication) Held(ctx context.Context, git *gitcmd.Runner) (paths, same
 	case !m.Waiting() || !m.Held || m.Aborting:
 		return nil, nil, ErrInterrupted
 	}
-	_, f, err := p.held(ctx, git, *m)
+	_, f, err := p.held(ctx, git, *m, true)
 	if err != nil {
 		return nil, nil, hideMerge(ctx, err)
 	}
@@ -66,7 +68,7 @@ func (p *Publication) Abort(ctx context.Context, git *gitcmd.Runner) error {
 	if !m.Waiting() {
 		return ErrInterrupted
 	}
-	repo, f, err := p.held(ctx, git, m)
+	repo, f, err := p.held(ctx, git, m, false)
 	if err != nil {
 		return hideMerge(ctx, err)
 	}
@@ -140,7 +142,8 @@ func (f *moveFiles) newer(name string, finished bool) (bool, error) {
 }
 
 // held reads a held merge that is as pr-guard left it outside of its files.
-func (p *Publication) held(ctx context.Context, git *gitcmd.Runner, m Merging) (gitcmd.Repo, *moveFiles, error) {
+// With plain, these include the paths that a file "path~commit" can go to.
+func (p *Publication) held(ctx context.Context, git *gitcmd.Runner, m Merging, plain bool) (gitcmd.Repo, *moveFiles, error) {
 	repo, err := p.View.Worktree()
 	if err != nil {
 		return repo, nil, err
@@ -156,11 +159,32 @@ func (p *Publication) held(ctx context.Context, git *gitcmd.Runner, m Merging) (
 	if err != nil {
 		return repo, nil, err
 	}
+	if plain {
+		f.addPlain(m)
+	}
 	outside, err := f.outside(ctx, git, repo)
 	if err == nil && len(outside) > 0 {
 		err = OutsideError(outside)
 	}
 	return repo, f, err
+}
+
+// addPlain adds, for each conflict "path~commit", the path and the files below it.
+func (f *moveFiles) addPlain(m Merging) {
+	for _, made := range m.Conflicts {
+		name := plainName(made, m.Head, m.Base)
+		if name == made {
+			continue
+		}
+		f.paths = append(f.paths, name)
+		for below := range f.tree {
+			if strings.HasPrefix(below, name+"/") {
+				f.paths = append(f.paths, below)
+			}
+		}
+	}
+	slices.Sort(f.paths)
+	f.paths = slices.Compact(f.paths)
 }
 
 // outside returns the files that are not of the move and differ from HEAD, in
