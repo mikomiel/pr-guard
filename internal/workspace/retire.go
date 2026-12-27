@@ -1,0 +1,593 @@
+package workspace
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/gitcmd"
+	"github.com/mikomiel/pr-guard/internal/store"
+)
+
+// Why Retire refused, beside the errors of each request for a workspace.
+var (
+	ErrNoDiscard = errors.New("pr-guard cannot discard work yet")
+	// ErrInUse also stands for a check that could not tell.
+	ErrInUse = errors.New("a program uses the files of the workspace")
+
+	errRetire = errors.New("cannot check the workspace")
+)
+
+// LocalError says which work or file of a workspace stops its removal.
+type LocalError string
+
+func (e LocalError) Error() string { return string(e) }
+
+// removal is in the record of a workspace from before its first effect.
+type removal struct {
+	Kept []contract.Kept `json:"kept"`
+	// Root is the inode of the workspace_dir of the removal. In another one,
+	// what was moved is not found, which is not the same as deleted.
+	Root uint64 `json:"root"`
+	// Unfinished says that a publication was unresolved before the removal.
+	Unfinished bool `json:"unfinished,omitzero"`
+	// Delete says that the last look has passed, so only deleting is left.
+	Delete bool `json:"delete,omitzero"`
+}
+
+// Guard is what only the caller of Retire can do before the removal, under the
+// lock of the record.
+type Guard struct {
+	// Settle settles the unfinished publication of p and stores a closed record.
+	// tip is the tip of its remote branch, or contract.TipAbsent. It returns an
+	// error only to end the request.
+	Settle func(ctx context.Context, p *Publication, tip string) error
+	// Pulls returns an error unless all pull requests of the workspace were read
+	// and none is open.
+	Pulls func(ctx context.Context) error
+}
+
+var step = func(string) {} // Tests act between two steps.
+
+// The content of the "locked" file of Git, which makes "git worktree prune"
+// keep an entry whose directory is moved.
+const pruneLock = "pr-guard removes this workspace\n"
+
+// Retire removes a workspace that has no work of its own that is nowhere else,
+// and that no program uses. discard is refused. A repeat finishes a removal that
+// was interrupted.
+//
+// With ErrUncertain, the workspace can be partly removed, and kept can be
+// incomplete.
+func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle, discard string, guard Guard) (contract.Retired, error) {
+	var none contract.Retired
+	ctx, cancel := context.WithTimeout(ctx, createLimit)
+	defer cancel()
+	restrictUmask()
+	records, err := store.Open(setup.StateDir, recordKind)
+	if err != nil {
+		return none, unavailable(err)
+	}
+	defer records.Close()
+	t, err := beginWrite(records, setup.Principal, label, handle)
+	if err != nil {
+		return none, err
+	}
+	defer t.lock.Close()
+	removing := t.entry.Removal
+	switch {
+	// No request ends an unfinished preparation.
+	case t.entry.Unresolved && t.entry.Publication == nil && removing == nil:
+		return none, ErrPending
+	case discard != "":
+		return none, ErrNoDiscard
+	case t.entry.Repository != setup.Remote.Alias:
+		return none, ErrUnavailable
+	}
+	work, err := store.OpenRoot(setup.WorkspaceDir)
+	if err != nil {
+		return none, unavailable(errWorkspaceDir)
+	}
+	defer work.Close()
+	dir, err := work.Stat(".")
+	if err != nil {
+		return none, unavailable(errWorkspaceDir)
+	}
+	j := &retiring{turn: t, git: git, setup: setup, work: work, handle: handle,
+		clone: filepath.Join(setup.StateDir, "clones", t.entry.Repository+".git")}
+
+	if removing != nil {
+		if removing.Root != inode(dir) {
+			return j.retired(), ErrUncertain
+		}
+		// A lost rename leaves the workspace at its path. Then decide again.
+		if removing.Delete && j.location(handle) == "" {
+			if err := j.free(ctx, j.away()); err != nil {
+				return none, err
+			}
+			return j.delete()
+		}
+		// Make the workspace whole, then decide again.
+		if !j.restore() {
+			return none, errMoved
+		}
+		t.entry.Removal, t.entry.Unresolved = nil, removing.Unfinished
+		if t.lock.Write(recordVersion, t.entry) != nil {
+			return none, ErrUncertain
+		}
+	}
+	_, tip, err := FetchTarget(ctx, git, setup.StateDir, setup.Remote)
+	var rewritten *RewrittenError
+	switch {
+	case errors.As(err, &rewritten):
+		return none, err
+	case err != nil:
+		return none, unavailable(err)
+	}
+	if t.entry.Unresolved {
+		if err := j.publication(ctx, records, tip, guard); err != nil {
+			return none, err
+		}
+	}
+	if err := guard.Pulls(ctx); err != nil {
+		return none, err
+	}
+	kept, err := j.look(ctx, tip, handle, j.admin())
+	if err != nil {
+		return none, err
+	}
+	if err := j.free(ctx, handle); err != nil {
+		return none, err
+	}
+
+	before := t.entry
+	t.entry.Unresolved, t.entry.Removal = true, &removal{Kept: kept, Root: inode(dir), Unfinished: before.Unresolved}
+	if err := t.accept(); err != nil {
+		return none, err
+	}
+	step("recorded")
+	kept, err = j.lookAway(ctx, tip)
+	if err == nil {
+		err = j.note(kept)
+	}
+	if err != nil {
+		if !j.restore() || t.lock.Write(recordVersion, before) != nil {
+			return j.retired(), fmt.Errorf("%w: %w", ErrUncertain, err)
+		}
+		return none, err
+	}
+	t.entry.Removal.Kept, t.entry.Removal.Delete = kept, true
+	if t.lock.Write(recordVersion, t.entry) != nil {
+		return j.retired(), ErrUncertain
+	}
+	step("proven")
+	return j.delete()
+}
+
+// publication lets the caller settle an unfinished publication. One that stays
+// unfinished stops the removal, unless its commit is on the remote branch or in
+// the target branch. Git can have lost the commit, which the fetch can bring back.
+func (j *retiring) publication(ctx context.Context, records *store.Dir, tip string, guard Guard) error {
+	remote, err := j.fetchBranch(ctx)
+	if err != nil {
+		return Hide(ctx, errRetire, err)
+	}
+	view, err := Look(j.setup.StateDir, j.setup.WorkspaceDir, j.setup.Principal, j.handle)
+	if err != nil {
+		return err
+	}
+	if err := guard.Settle(ctx, &Publication{View: view, records: records, turn: j.turn}, remote); err != nil {
+		return err
+	}
+	if !j.entry.Unresolved {
+		return nil
+	}
+	// An error here proves nothing: the commit can be missing.
+	if commit := j.entry.Publication.Commit; commit != "" {
+		if on, err := IsAncestor(ctx, j.git, j.clone, commit, remote); remote != contract.TipAbsent && err == nil && on {
+			return nil
+		}
+		if j.landed(ctx, commit, tip) {
+			return nil
+		}
+	}
+	return ErrPending
+}
+
+// fetchBranch returns the tip of the remote branch of the workspace, or
+// contract.TipAbsent. The clone can lack this commit, so a fetch gets it and
+// writes no ref.
+func (j *retiring) fetchBranch(ctx context.Context) (string, error) {
+	clone := gitcmd.Repo{Dir: j.clone}
+	tip, _, err := j.setup.Remote.Tip(ctx, j.git, clone, Branch(j.handle), 0)
+	if err != nil || tip == contract.TipAbsent {
+		return tip, err
+	}
+	_, err = j.git.Run(ctx, gitcmd.Command{Repo: clone, Env: j.setup.Remote.Env(), Keep: j.lock.File(), Limit: fetchLimit,
+		Config: []string{"http.lowSpeedLimit=1", "http.lowSpeedTime=" + strconv.Itoa(int(stallLimit/time.Second))},
+		Args: []string{"fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+			j.setup.Remote.URL, "refs/heads/" + Branch(j.handle)}})
+	return tip, err
+}
+
+func (j *retiring) landed(ctx context.Context, commit, tip string) bool {
+	// An error leaves Unknown, which proves nothing.
+	l, _ := ProveLanded(ctx, j.git, j.clone, Commits{Head: commit, Start: j.entry.Base, Target: tip})
+	return l == NoOwnCommits || l.Landed()
+}
+
+// free returns ErrInUse unless no other program uses the directory at name. A
+// directory that is gone is free.
+func (j *retiring) free(ctx context.Context, name string) error {
+	info, err := j.work.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	count := 0
+	if err == nil {
+		count, err = inUse(ctx, filepath.Join(j.setup.WorkspaceDir, name), info)
+	}
+	switch {
+	case count > 0:
+		return ErrInUse
+	case err != nil:
+		return fmt.Errorf("%w: %w", ErrInUse, errUseUnknown)
+	}
+	return nil
+}
+
+// note writes what is kept, also if it is nothing, where it outlives the record of the workspace, for
+// the operator: a client can lose the reply.
+func (j *retiring) note(kept []contract.Kept) error {
+	notes, err := store.Open(j.setup.StateDir, "retired")
+	if err != nil {
+		return unavailable(err)
+	}
+	defer notes.Close()
+	lock, err := notes.Lock(j.handle)
+	if err != nil {
+		return unavailable(err)
+	}
+	defer lock.Close()
+	if err := lock.Write(recordVersion, retiredNote{j.entry.Repository, kept}); err != nil {
+		return unavailable(err)
+	}
+	return nil
+}
+
+type retiredNote struct {
+	Repository string          `json:"repository"`
+	Kept       []contract.Kept `json:"kept"`
+}
+
+// retiring is one request that removes a workspace.
+type retiring struct {
+	*turn
+	git    *gitcmd.Runner
+	setup  Setup
+	work   *os.Root // workspace_dir.
+	handle string
+	clone  string
+}
+
+// No handle has a dot, so these names are of no workspace.
+func (j *retiring) away() string      { return "." + j.handle + ".removing" }
+func (j *retiring) admin() string     { return filepath.Join(j.clone, "worktrees", j.handle) }
+func (j *retiring) adminAway() string { return j.admin() + ".removing" }
+
+// location is "" unless name is the directory and the .git file that were made.
+func (j *retiring) location(name string) string {
+	entry := j.entry
+	entry.Unresolved = false
+	return location(j.setup.WorkspaceDir, name, entry)
+}
+
+func (j *retiring) retired() contract.Retired {
+	return contract.Retired{Repository: j.entry.Repository, Handle: j.handle, Kept: j.entry.Removal.Kept}
+}
+
+// lookAway moves the workspace and its entry in the clone to other names, and
+// looks again. From then on no Git in the workspace can make a commit.
+func (j *retiring) lookAway(ctx context.Context, tip string) ([]contract.Kept, error) {
+	if _, err := j.work.Lstat(j.away()); !errors.Is(err, fs.ErrNotExist) {
+		return nil, errMoved
+	}
+	if !j.hold() || j.work.Rename(j.handle, j.away()) != nil {
+		return nil, errMoved
+	}
+	if j.location(j.away()) == "" {
+		// What somebody else put at the path goes back there.
+		if dir, err := j.work.Lstat(j.away()); err == nil && inode(dir) != j.entry.Inode {
+			if _, err := j.work.Lstat(j.handle); errors.Is(err, fs.ErrNotExist) {
+				j.work.Rename(j.away(), j.handle)
+			}
+		}
+		return nil, errMoved
+	}
+	step("moved")
+	if _, err := os.Lstat(j.adminAway()); !errors.Is(err, fs.ErrNotExist) || os.Rename(j.admin(), j.adminAway()) != nil {
+		return nil, errMoved
+	}
+	step("detached")
+	// Before the last look, so that the look sees what a program wrote that was
+	// still there. Nothing can enter through the old path now.
+	if err := j.free(ctx, j.away()); err != nil {
+		return nil, err
+	}
+	kept, err := j.look(ctx, tip, j.away(), j.adminAway())
+	step("looked")
+	return kept, err
+}
+
+// hold locks the entry in the clone. A lock that is there stays as it is.
+func (j *retiring) hold() bool {
+	file, err := os.OpenFile(filepath.Join(j.admin(), "locked"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return errors.Is(err, fs.ErrExist)
+	}
+	_, err = file.WriteString(pruneLock)
+	return errors.Join(err, file.Close()) == nil
+}
+
+// unhold removes the lock only if hold made it.
+func (j *retiring) unhold() {
+	file := filepath.Join(j.admin(), "locked")
+	// The size bounds the read: the agent can write any file here.
+	if info, err := os.Lstat(file); err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(pruneLock)) {
+		return
+	}
+	if content, err := os.ReadFile(file); err == nil && string(content) == pruneLock {
+		os.Remove(file)
+	}
+}
+
+// restore moves back what lookAway moved. It replaces nothing and moves no
+// directory that somebody else put at the other name.
+func (j *retiring) restore() bool {
+	if dir, err := j.work.Lstat(j.away()); err == nil && inode(dir) == j.entry.Inode {
+		if _, err := j.work.Lstat(j.handle); !errors.Is(err, fs.ErrNotExist) || j.work.Rename(j.away(), j.handle) != nil {
+			return false
+		}
+	}
+	_, here := os.Lstat(j.admin())
+	_, away := os.Lstat(j.adminAway())
+	switch {
+	case errors.Is(here, fs.ErrNotExist) && away == nil:
+		if os.Rename(j.adminAway(), j.admin()) != nil {
+			return false
+		}
+	case here != nil || !errors.Is(away, fs.ErrNotExist): // A lost or a second entry.
+		return false
+	}
+	j.unhold()
+	return true
+}
+
+// look proves that the workspace at name loses nothing, and returns the refs
+// that keep its commits which are not in the target branch.
+func (j *retiring) look(ctx context.Context, tip, name, admin string) ([]contract.Kept, error) {
+	if j.location(name) == "" {
+		return nil, errMoved
+	}
+	for _, state := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"} {
+		if _, err := os.Lstat(filepath.Join(admin, state)); !errors.Is(err, fs.ErrNotExist) {
+			return nil, LocalError("a merge, rebase or pick is in progress, end it first")
+		}
+	}
+	// Git keeps the repository of a submodule there, also after "deinit".
+	if _, err := os.Lstat(filepath.Join(admin, "modules")); !errors.Is(err, fs.ErrNotExist) {
+		return nil, LocalError("the workspace has a submodule repository, which would be lost")
+	}
+	repo := gitcmd.Repo{Dir: j.clone, GitDir: admin, WorkTree: filepath.Join(j.setup.WorkspaceDir, name)}
+	// hide leaves the errors that the caller can act on.
+	hide := func(err error) error {
+		var refusal Refusal
+		switch {
+		case errors.As(err, &refusal):
+			return refusal
+		case errors.Is(err, gitcmd.ErrIndexLocked):
+			return gitcmd.ErrIndexLocked
+		}
+		return Hide(ctx, errRetire, err)
+	}
+	state, err := Take(ctx, j.git, repo, tip)
+	if err != nil {
+		return nil, hide(err)
+	}
+	var paths []string
+	for _, change := range state.Changes {
+		paths = append(paths, change.Path)
+	}
+	if len(paths) > 0 {
+		return nil, blocked("the workspace has uncommitted changes", paths)
+	}
+	kept, err := j.commits(ctx, repo, tip, state.Head)
+	if err != nil {
+		var local LocalError
+		if errors.As(err, &local) {
+			return nil, local
+		}
+		return nil, hide(err)
+	}
+	out, err := j.git.Run(ctx, gitcmd.Command{Repo: repo,
+		Args: []string{"ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"}})
+	if err != nil {
+		return nil, hide(err)
+	}
+	if len(out) > 0 {
+		return nil, blocked("the workspace has ignored files, move or delete them",
+			strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"))
+	}
+	return kept, nil
+}
+
+func blocked(what string, paths []string) LocalError {
+	text := what
+	for _, path := range paths[:min(len(paths), 3)] {
+		text += fmt.Sprintf(" %.100q", path)
+	}
+	return LocalError(text)
+}
+
+// commits looks at HEAD and at each commit that only this worktree can name, in
+// its reflog or in a ref of its own. Each must be in the target branch, on the
+// remote branch of the workspace or in a ref of the clone.
+func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, head string) ([]contract.Kept, error) {
+	run := func(repo gitcmd.Repo, args ...string) ([]string, error) {
+		out, err := j.git.Run(ctx, gitcmd.Command{Repo: repo, Args: args})
+		// A ref name can hold a Unicode space.
+		return strings.FieldsFunc(string(out), func(r rune) bool { return r == '\n' }), err
+	}
+	clone := gitcmd.Repo{Dir: j.clone}
+	contains := func(old, new string) (bool, error) { return IsAncestor(ctx, j.git, j.clone, old, new) }
+	logged, err := run(repo, "rev-list", "--walk-reflogs", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	own, err := run(repo, "for-each-ref", "--format=%(objectname)", "refs/worktree", "refs/bisect", "refs/rewritten")
+	if err != nil {
+		return nil, err
+	}
+	remote, err := j.fetchBranch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	kept := []contract.Kept{}
+	keep := func(name string) {
+		if k := (contract.Kept{Kind: contract.KeptBranch, Name: name}); !slices.Contains(kept, k) {
+			kept = append(kept, k)
+		}
+	}
+	if remote != contract.TipAbsent && !j.landed(ctx, remote, tip) {
+		keep(Branch(j.handle))
+	}
+	// The stash is shared by the whole clone, so whose work it holds is not
+	// known. It stays, and kept always names it.
+	stash, err := run(clone, "for-each-ref", "--format=%(refname)", "refs/stash")
+	if err != nil {
+		return nil, err
+	}
+	for _, ref := range stash {
+		keep(ref)
+	}
+	seen := map[string]bool{}
+	for _, commit := range slices.Concat([]string{head}, logged, own) {
+		// What HEAD contains is where HEAD is.
+		if seen[commit] {
+			continue
+		}
+		if commit != head {
+			if found, err := contains(commit, head); err != nil {
+				return nil, err
+			} else if found {
+				continue
+			}
+		}
+		seen[commit] = true
+		if j.landed(ctx, commit, tip) {
+			continue
+		}
+		// ProveLanded does not say why it has no proof. A Git that fails is no "no".
+		if _, err := contains(commit, tip); err != nil {
+			return nil, err
+		}
+		refs, err := run(clone, "for-each-ref", "--contains="+commit, "--format=%(refname)")
+		if err != nil {
+			return nil, err
+		}
+		// A name that is not UTF-8 cannot be reported, so it keeps nothing.
+		refs = slices.DeleteFunc(refs, func(ref string) bool {
+			return strings.HasPrefix(ref, "refs/pr-guard/") || !utf8.ValidString(ref)
+		})
+		onRemote := false
+		if remote != contract.TipAbsent {
+			if onRemote, err = contains(commit, remote); err != nil {
+				return nil, err
+			}
+		}
+		if onRemote {
+			keep(Branch(j.handle))
+		}
+		if !onRemote && len(refs) == 0 {
+			where := "this workspace"
+			if commit != head {
+				where += ", in its reflog or in a ref of its own"
+			}
+			return nil, LocalError(fmt.Sprintf("the commit %s exists only in %s, to keep it run git branch NAME %[1]s", commit, where))
+		}
+		for _, ref := range refs {
+			// Only a full name is valid for a branch such as "-x" or "@".
+			if name, ok := strings.CutPrefix(ref, "refs/heads/"); ok && !strings.HasPrefix(name, "-") && name != "@" {
+				ref = name
+			}
+			keep(ref)
+		}
+	}
+	return kept, ctx.Err()
+}
+
+// delete removes what lookAway has moved, then the record. It follows no link.
+func (j *retiring) delete() (contract.Retired, error) {
+	result := j.retired()
+	fail := func() (contract.Retired, error) { return result, ErrUncertain }
+	switch _, err := j.work.Lstat(j.away()); {
+	case err == nil:
+		if !j.empty() {
+			return fail()
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return fail()
+	}
+	step("removed")
+	if os.RemoveAll(j.adminAway()) != nil {
+		return fail()
+	}
+	step("pruned")
+	if removeRecord(j.lock) != nil {
+		return fail()
+	}
+	step("gone")
+	return result, nil
+}
+
+// empty removes the moved directory. The .git file goes last: it shows after a
+// crash that the directory is still the one of the workspace, also if a new
+// directory got its inode.
+func (j *retiring) empty() bool {
+	dir, err := j.work.OpenRoot(j.away())
+	if err != nil {
+		return false
+	}
+	defer dir.Close()
+	if info, err := dir.Stat("."); err != nil || inode(info) != j.entry.Inode {
+		return false
+	}
+	entries, err := fs.ReadDir(dir.FS(), ".")
+	if err != nil || len(entries) > 0 && j.location(j.away()) == "" {
+		return false
+	}
+	for _, entry := range entries {
+		if entry.Name() == ".git" {
+			continue
+		}
+		if dir.RemoveAll(entry.Name()) != nil {
+			return false
+		}
+		step("emptying")
+	}
+	if err := dir.Remove(".git"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	step("emptied")
+	// Remove takes only an empty directory.
+	return j.work.Remove(j.away()) == nil
+}

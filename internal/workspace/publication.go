@@ -1,7 +1,6 @@
 package workspace
 
 import (
-	"errors"
 	"os"
 
 	"github.com/mikomiel/pr-guard/internal/store"
@@ -29,17 +28,10 @@ func BeginPublication(stateDir, workspaceDir, principal, label, handle string) (
 			p.Close()
 		}
 	}()
-	if p.turn, err = begin(records, principal, label, handle); err != nil {
-		if errors.Is(err, ErrHeld) {
-			err = ErrNotHolder
-		}
+	if p.turn, err = beginWrite(records, principal, label, handle); err != nil {
 		return nil, err
 	}
-	entry := p.turn.entry
-	switch {
-	case entry.Holder != label:
-		return nil, ErrNotHolder
-	case entry.Inode == 0 || entry.Unresolved && entry.Publication == nil:
+	if entry := p.turn.entry; entry.Inode == 0 || entry.Unresolved && entry.Publication == nil {
 		return nil, ErrPending
 	}
 	if p.View, err = Look(stateDir, workspaceDir, principal, handle); err != nil {

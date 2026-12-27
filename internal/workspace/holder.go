@@ -35,6 +35,9 @@ func load(records *store.Dir, handle string) (record, error) {
 	if !contract.IsAlias(entry.Principal) || !contract.IsAlias(entry.Repository) || !contract.IsCommit(entry.Base) || entry.Created.IsZero() {
 		return record{}, errDamaged
 	}
+	if entry.Removal != nil && (!entry.Unresolved || entry.Inode == 0) {
+		return record{}, errDamaged
+	}
 	for p := entry.Publication; p != nil; p = p.Previous {
 		if p.Request.Snapshot == "" || p.Request.ExpectedTip == "" || (p.Commit != "" || p.Parent != "") && !(contract.IsCommit(p.Commit) && contract.IsCommit(p.Parent)) {
 			return record{}, errDamaged
@@ -126,6 +129,21 @@ func begin(records *store.Dir, principal, label, handle string) (*turn, error) {
 		return nil, err
 	}
 	return &turn{lock, entry}, nil
+}
+
+// beginWrite is begin for a write, which only the holder can make.
+func beginWrite(records *store.Dir, principal, label, handle string) (*turn, error) {
+	t, err := begin(records, principal, label, handle)
+	switch {
+	case errors.Is(err, ErrHeld):
+		return nil, ErrNotHolder
+	case err != nil:
+		return nil, err
+	case t.entry.Holder != label:
+		t.lock.Close()
+		return nil, ErrNotHolder
+	}
+	return t, nil
 }
 
 // lockOwned takes the lock of a workspace of the principal. The record can

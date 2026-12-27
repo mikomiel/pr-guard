@@ -14,8 +14,9 @@ import (
 	"github.com/mikomiel/pr-guard/internal/store"
 )
 
-// ErrUnprepared says that the preparation of a workspace has no confirmed end.
-var ErrUnprepared = errors.New("the preparation of the workspace is unresolved")
+// ErrUnprepared says that the preparation or the removal of a workspace has no
+// confirmed end.
+var ErrUnprepared = errors.New("the preparation or removal of the workspace is unresolved")
 
 // ErrOtherHead refuses a HEAD that pr-guard did not make. It names no command: the
 // clone cannot tell where a commit comes from.
@@ -89,7 +90,7 @@ func Look(stateDir, workspaceDir, principal, handle string) (*View, error) {
 		return nil, unavailable(err)
 	}
 	// Only a preparation leaves a record without an inode.
-	if entry.Inode == 0 {
+	if entry.Inode == 0 || entry.Removal != nil {
 		if entry.Unresolved {
 			return nil, ErrUnprepared
 		}
