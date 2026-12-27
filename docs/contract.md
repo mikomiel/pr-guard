@@ -580,7 +580,7 @@ above. `problems` says what to do.
 | The target branch was rewritten: its new tip does not contain a tip that the backend has seen. Each operation that needs the current target branch refuses, before it compares `base` or another commit ID with the tip. The backend never forces its old ref forward. | `refused`, `requirements_not_met`. A problem names the branch. The operator must deal with it. |
 | A check command or a scan could not run: a crash, a time limit or an invalid answer. | `preview`: `ok`, and the requirement is `missing`. A write: `refused`, `backend_unavailable`, and a problem names the check. It never passes. |
 | A check command or a scan ran and refused the change. | `preview`: `ok`, and the requirement is `failed`. A write: `refused`, `requirements_not_met`, and a problem has its text. |
-| `publish`, `refresh` and `resolve`: the backend requires a secret scan choice for each repository, and the operator has made none. | `refused`, `backend_unavailable`. A problem names the repository. |
+| `publish`, `refresh` and `resolve` with `complete`: the backend requires a secret scan choice for each repository, and the operator has made none. | `refused`, `backend_unavailable`. A problem names the repository. |
 | `retire` with `discard`, and the backend cannot discard yet. | `invalid_request`, `invalid_value` for `discard`, for every snapshot. |
 | A merge, fast-forward, checkout or `abort` would overwrite or remove an ignored or untracked file. | Nothing changes. `refused`, `local_changes`, and a problem names the file. See the one [exception](#files-in-the-way). |
 

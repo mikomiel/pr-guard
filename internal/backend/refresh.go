@@ -226,6 +226,9 @@ func (p *publisher) stillResolving(ctx context.Context, s settled, pull int64, m
 // earlier push has left behind is written first. That would close the record of
 // an unfinished publication.
 func (p *publisher) resolving(ctx context.Context, s settled, pull int64, m workspace.Merging) contract.Response {
+	if pull != 0 {
+		p.turn.Pull(pull, s.tip) // It can be newer than the recorded one.
+	}
 	res := p.refreshed(contract.OK, contract.RefreshResolving, m.Head, m.Conflicts)
 	if s.unfinished {
 		return res

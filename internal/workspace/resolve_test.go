@@ -325,6 +325,32 @@ func TestAbortKilled(t *testing.T) {
 	}
 }
 
+// Work that is staged after a stopped abort can be newer than the restore, so a
+// repeat keeps it.
+func TestAbortKilledThenStaged(t *testing.T) {
+	for _, step := range []string{"abort-staged", "restored"} {
+		t.Run(step, func(t *testing.T) {
+			f := heldMerge(t)
+			before := f.all()
+			f.held()
+			f.killed(step, func() { f.do(f.abort()) })
+			f.put(f.dir, layout{"text": "new work\n"})
+			f.plain(f.dir, "add", "--all") // No stage is left.
+			index := f.output(f.dir, "ls-files", "--stage")
+			var edited EditedError
+			if err := f.abort(); !errors.As(err, &edited) || string(edited) != "text" {
+				t.Error("edited:", err)
+			}
+			if read(t, f.dir)["text"] != "new work\n" || f.output(f.dir, "ls-files", "--stage") != index {
+				t.Error("the new work is gone")
+			}
+			f.plain(f.dir, "restore", "--source=HEAD", "--staged", "--worktree", "text")
+			f.do(f.abort())
+			f.aborted(before)
+		})
+	}
+}
+
 // Where the hold was never confirmed, a repeat still finishes an abort that has
 // written only a part of the files.
 func TestAbortKilledInPart(t *testing.T) {
@@ -333,7 +359,6 @@ func TestAbortKilledInPart(t *testing.T) {
 	f.killed("applied", func() { f.held() })
 	f.killed("abort-staged", func() { f.do(f.abort()) })
 	f.put(f.dir, layout{"text": "a part\n"})
-	f.plain(f.dir, "add", "--all") // No stage is left.
 	f.do(f.abort())
 	f.aborted(before)
 }

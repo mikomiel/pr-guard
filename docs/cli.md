@@ -69,8 +69,9 @@ see its stderr:
 `--config FILE` selects the built-in backend. **It is experimental.** It reads the Forgejo
 server or [github.com](#github), as its [configuration file](#configuration-file) says,
 and it creates, lists, claims and previews [workspaces](#workspaces) for Forgejo
-repositories, [publishes](#publish) from them, [refreshes](#refresh) them, [holds](#holds)
-their pull requests and [retires](#retire) them. It needs Forgejo 17 or later. GitHub
+repositories, [publishes](#publish) from them, [refreshes](#refresh) them,
+[resolves](#resolve) a conflict, [holds](#holds) their pull requests and
+[retires](#retire) them. It needs Forgejo 17 or later. GitHub
 Enterprise Server is not supported. The plan is in
 [#106](https://github.com/mikomiel/pr-guard/issues/106). To set it up, follow the [quick
 start](quick-start.md).
@@ -348,8 +349,9 @@ the built-in backend only has `abort`. `complete` is refused with `backend_unava
 - After a lost reply, call `abort` again. `requirements_not_met` then says that no merge
   is held.
 - If an `abort` was stopped while it wrote, `refresh` first finishes it and then merges
-  again. If you have edited a file of the merge after the files came back, `refresh` and
-  `abort` change nothing: `local_changes`. Save your change and undo it.
+  again. If you have since edited a restored file or staged a file of the merge, `refresh`
+  and `abort` change nothing: `local_changes`. Save your change and undo it, also in the
+  index.
 - Do not commit during a held merge. After a commit by hand, `refresh` and `resolve` are
   refused and name no command that undoes it: ask the operator.
 

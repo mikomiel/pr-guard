@@ -63,6 +63,31 @@ func TestRefreshHoldsConflict(t *testing.T) {
 	f.resolve("abort", `"reason":"requirements_not_met"`, "No merge is held")
 }
 
+// The branch can have a new pull request since the last publication.
+func TestRefreshHoldsForNewPull(t *testing.T) {
+	f, _ := conflicting(t)
+	f.pulls[0].closed = true
+	f.pulls = append(f.pulls, fakePull{branch: f.handle, head: f.remote()})
+	f.refresh(`"state":"resolving"`)
+	want(t, f.lanes(), `"pull_request":2`, `"head":"`+f.remote()+`"`)
+}
+
+// Work that is staged after a stopped abort stays.
+func TestStagedAfterStoppedAbort(t *testing.T) {
+	f, _ := conflicting(t)
+	f.refresh(`"state":"resolving"`)
+	f.stopAbort()
+	f.put(filepath.Join(f.dir, "a.txt"), "new work\n")
+	f.git("-C", f.dir, "add", "a.txt")
+	f.unmoved(func() {
+		f.refresh(`"outcome":"refused"`, `"reason":"local_changes"`, "a.txt")
+		f.resolve("abort", `"outcome":"refused"`, `"reason":"local_changes"`, "a.txt")
+	})
+	if f.content("a.txt") != "new work\n" || f.out("-C", f.dir, "show", ":a.txt") != "new work" {
+		t.Error("the new work is gone", f.content("a.txt"))
+	}
+}
+
 func TestResolveRefused(t *testing.T) {
 	f, _ := conflicting(t)
 	f.resolve("abort", `"reason":"requirements_not_met"`, "No merge is held")
