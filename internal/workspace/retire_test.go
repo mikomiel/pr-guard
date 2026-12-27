@@ -347,6 +347,52 @@ func TestRetireCommits(t *testing.T) {
 	f.gone(handle, got, err)
 }
 
+// A branch at an earlier commit is still there too, so kept names it.
+func TestRetireEarlierBranch(t *testing.T) {
+	f := newRetire(t)
+	remote := filepath.Join(filepath.Dir(f.state), "repo.git")
+	begin := func(name string) (string, string) {
+		handle, dir := f.lane()
+		f.plain(dir, "branch", name+"/start") // In the target branch, so not named.
+		f.commit(dir, name+" early")
+		f.plain(dir, "branch", name+"/early")
+		f.commit(dir, name+" late")
+		return handle, dir
+	}
+
+	handle, dir := begin("local")
+	f.plain(dir, "branch", "local/late")
+	got, err := f.retire(handle, nil)
+	f.gone(handle, got, err, "local/late", "local/early")
+
+	handle, dir = begin("remote")
+	f.plain(dir, "push", "--quiet", remote, "HEAD:refs/heads/"+handle)
+	got, err = f.retire(handle, nil)
+	f.gone(handle, got, err, handle, "remote/early")
+
+	// Below a commit that only the reflog has.
+	handle, dir = begin("reset")
+	f.plain(dir, "branch", "reset/late")
+	f.plain(dir, "reset", "--quiet", "--hard", "HEAD^^")
+	got, err = f.retire(handle, nil)
+	f.gone(handle, got, err, "reset/late", "reset/early")
+
+	handle, dir = begin("discard")
+	got, err = Retire(t.Context(), f.git, f.setup, testLabel, handle, f.snapshot(dir), pulls(nil))
+	if err != nil || len(got.Kept) != 2 || got.Kept[0] != (contract.Kept{Kind: contract.KeptBranch, Name: "discard/early"}) ||
+		got.Kept[1].Kind != contract.KeptArchive {
+		t.Errorf("got %+v, %v", got, err)
+	}
+
+	// The squash has landed, but the branch has a state that the target never had.
+	handle, _ = begin("squash")
+	f.do(os.WriteFile(filepath.Join(f.seed, "note"), []byte("squash late"), 0o600))
+	f.plain(f.seed, "add", "note")
+	f.push()
+	got, err = f.retire(handle, nil)
+	f.gone(handle, got, err, "squash/early")
+}
+
 // The stash is of the whole clone, so each removal names it.
 func TestRetireStash(t *testing.T) {
 	f := newRetire(t)

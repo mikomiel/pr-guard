@@ -1184,7 +1184,7 @@ entry appears once:
 
 | `kind` | `name` |
 | --- | --- |
-| `branch` | A Git branch, or the full name of another ref, that contains the commits |
+| `branch` | A Git branch, or the full name of another ref, that contains the commits or some of them |
 | `commit` | The full ID of a commit that can still be fetched, for example from a closed pull request, or that is in an `archive` of the same list |
 | `archive` | A label under which the operator finds the saved files. It has up to 255 ASCII letters, digits, `.`, `_` and `-` and starts with a letter or digit. |
 

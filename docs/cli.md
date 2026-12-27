@@ -408,7 +408,8 @@ It removes nothing, and says why, while:
   cannot tell: `busy`, see [the limits of this check](../SECURITY.md).
 
 `kept` names the archive of `discard`, the remote branch and the refs of the private
-clone that have commits which are not in the target branch. All workspaces of a
+clone that have commits of this workspace which are not in the target branch, also only
+the earlier ones. All workspaces of a
 repository share one stash, so `kept` names `refs/stash` as long as it exists, also if
 the work there is from another workspace. Before it removes anything, pr-guard also writes this list, also an empty one,
 to `retired/<handle>.json` below `state_dir`, where it stays.
