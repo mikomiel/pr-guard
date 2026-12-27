@@ -18,7 +18,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/mikomiel/pr-guard/internal/contract"
-	"github.com/mikomiel/pr-guard/internal/forge"
+	"github.com/mikomiel/pr-guard/internal/forge/open"
 )
 
 const (
@@ -174,7 +174,7 @@ func parse(raw []byte) (*Config, error) {
 			}
 		} else {
 			name, _ := entry["repository"].(string) // "" has no valid form.
-			form := forge.CheckRepository(cfg.Forge.Kind, name)
+			form := open.CheckRepository(cfg.Forge.Kind, name)
 			// Names that differ only in case can mean one repository.
 			switch {
 			case entry["repository"] == nil:

@@ -68,7 +68,7 @@ func (n workflowRun) replaces(r workflowRun) bool {
 // IDs do not say which is newer: of the current results of a name, the worst one
 // counts. The ID of an entry only makes it the newest of its name.
 func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Status, error) {
-	if forge.CheckRepository(forge.GitHub, repo) != nil || !contract.IsCommit(commit) {
+	if CheckRepository(repo) != nil || !contract.IsCommit(commit) {
 		return nil, errors.New("read statuses: bad repository name or commit ID")
 	}
 	var suites struct {
