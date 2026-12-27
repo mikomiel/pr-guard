@@ -167,8 +167,8 @@ func TestQuickStart(t *testing.T) {
 	if _, err := os.ReadFile("../../internal/adapter/conformance_test.go"); err != nil {
 		t.Fatal(err)
 	}
-	// Workspaces need more keys than the page has. The test never publishes, so
-	// the write token and the scan are not used.
+	// Workspaces and holds need more keys than the page has. The test never
+	// publishes and places no hold, so nothing is written to the fake.
 	own, more := t.TempDir(), string(raw)
 	writeToken := filepath.Join(own, "write-token")
 	if err := os.WriteFile(writeToken, []byte(token+"\n"), 0o600); err != nil {
@@ -177,7 +177,7 @@ func TestQuickStart(t *testing.T) {
 	for after, keys := range map[string]string{
 		"version = 1\n": "principal = \"agent\"\nstate_dir = \"" + filepath.Join(own, "state") +
 			"\"\nworkspace_dir = \"" + filepath.Join(own, "work") + "\"\n",
-		"kind = \"forgejo\"\n":          "write_token = { file = \"" + writeToken + "\" }\n",
+		"kind = \"forgejo\"\n":          "write_token = { file = \"" + writeToken + "\" }\nhold_label = \"hold\"\n",
 		"repository = \"owner/name\"\n": "secret_scan = \"off\"\n",
 	} {
 		if !strings.Contains(more, after) {
@@ -204,17 +204,20 @@ func TestQuickStart(t *testing.T) {
 	for name, want := range map[string]string{
 		"lanes": "PASS", "status": "PASS", "publish_requirements": "PASS", "workflow_status": "PASS",
 		"ci_status": "PASS", "wait_event": "PASS", "wait_event_until_settled": "PASS", "unknown_repository": "PASS", "unknown_pull_request": "PASS",
-		// prepare, preview, claim, release, publish and retire.
+		// The writes of a workspace.
 		"unknown_handle": "PASS", "claim_with_an_unknown_handle": "PASS", "publish_with_an_unknown_handle": "PASS",
-		"retire_with_an_unknown_handle": "PASS",
-		"workspace":                     "PASS", "release": "PASS",
+		"retire_with_an_unknown_handle": "PASS", "refresh_with_an_unknown_handle": "PASS",
+		"resolve_with_an_unknown_handle": "PASS", "hold_with_an_unknown_handle": "PASS",
+		"release_hold_with_an_unknown_handle": "PASS",
+		"workspace":                           "PASS", "release": "PASS",
 	} {
 		if !strings.Contains(string(out), "--- "+want+": TestConformance/"+name+" ") {
 			t.Errorf("TestConformance/%s did not %s:\n%s", name, want, out)
 		}
 	}
 	// The test of a workspace passes even if it skips an operation.
-	for _, op := range []string{"prepare", "preview", "claim", "release", "publish", "retire"} {
+	for _, op := range []string{"prepare", "preview", "claim", "release", "publish", "retire",
+		"refresh", "resolve", "hold", "release_hold"} {
 		if strings.Contains(string(out), "does not support "+op+"\n") {
 			t.Errorf("TestConformance skipped %s:\n%s", op, out)
 		}
