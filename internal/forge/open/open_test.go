@@ -15,6 +15,16 @@ import (
 // An error must give a nil interface, not one with a nil pointer.
 func TestOpen(t *testing.T) {
 	const address = "https://forge.example"
+	// Only a forge that pr-guard writes to can say what happened to a label.
+	for kind, url := range map[string]string{forge.Forgejo: address, forge.GitHub: "https://github.com"} {
+		reader, err := Reader(kind, url, "read")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := reader.(forge.HistoryReader); ok != forge.CanWrite(kind) {
+			t.Errorf("%s: history reader %v", kind, ok)
+		}
+	}
 	if reader, err := Reader(forge.Forgejo, address, "read"); err != nil || reader == nil {
 		t.Errorf("%v, %v", reader, err)
 	}
