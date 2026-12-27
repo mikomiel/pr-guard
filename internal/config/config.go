@@ -65,7 +65,8 @@ type Repository struct {
 	MaxWorkspaces int
 	// WaitingChecks are names whose pending means that somebody else is at work.
 	WaitingChecks []string
-	// StartLimit is how long a required check may have no entry. 0: no limit.
+	// StartLimit is the time without a change of the pull request after which a
+	// required check that has not started no longer counts as running. 0: no limit.
 	StartLimit time.Duration
 	// Recreatable are names, or paths with "/", of ignored files and directories
 	// that can be created again.

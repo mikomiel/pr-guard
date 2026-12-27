@@ -25,8 +25,8 @@ var (
 	// ErrInUse also stands for a check that could not tell.
 	ErrInUse = errors.New("a program uses the files of the workspace")
 
-	// ErrMerging is the ErrPending of a refresh that was interrupted. Only a
-	// refresh ends it.
+	// ErrMerging is the ErrPending of a move that was interrupted, in a refresh or
+	// in a resolve with complete. Only a refresh ends it.
 	ErrMerging = fmt.Errorf("%w: a refresh was interrupted", ErrPending)
 	// ErrUnpushed is the ErrPending of a refresh whose push is not confirmed.
 	ErrUnpushed = fmt.Errorf("%w: the push of a refresh is not confirmed", ErrPending)

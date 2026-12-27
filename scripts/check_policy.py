@@ -23,7 +23,7 @@ assert set(rules.ordinary_paths) == {
 }
 for path in ("docs/usage/read-status.md", "docs/benchmarks.md", "cmd/pr-guard-bench/main.go",
              "cmd/pr-guard-bench/latency_status_bench.go", "internal/contract/contract.go",
-             "internal/contract/contract_test.go", "internal/sandbox/publish.go",
+             "internal/contract/contract_test.go", "internal/sandbox/sandbox.go",
              "internal/sandbox/forge/forge.go", "internal/adapter/backend.go"):
     assert policy.ordinary(path, rules), path
 for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/review.py",
