@@ -250,15 +250,18 @@ func TestWaitClosingNotRead(t *testing.T) {
 	if got := waited(t, cfg, settle); got != refused {
 		t.Error(got)
 	}
-	// The step of a single read still counts the skipped result.
+	// A single read has no step then, and the next one has.
 	_, cfg = closed(t, http.StatusBadGateway)
+	if got := ask(t, cfg, "workflow_status", `{"pull_request":7}`); !strings.Contains(got, `"outcome":"ok"`) || strings.Contains(got, `"next_step"`) {
+		t.Error(got)
+	}
 	if got := ask(t, cfg, "workflow_status", `{"pull_request":7}`); !strings.Contains(got, `"next_step":"ask_maintainer"`) {
 		t.Error(got)
 	}
 }
 
 // No step ends a wait while the closing run of a required check is not read, also
-// a step that another fact already decides. Forgejo never gives the step refresh.
+// a step that another fact already decides.
 func TestWaitClosingNotReadSteps(t *testing.T) {
 	shortPolls(t, time.Millisecond)
 	for step, change := range map[string]func(*waitForge){
