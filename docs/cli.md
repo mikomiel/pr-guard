@@ -329,14 +329,21 @@ when it pushes.
   directory or another type in its place has the name `path~commit`. Until
   [`resolve`](#resolve) ends the merge, the workspace is `unresolved`. A repeat returns
   the same merge.
-- If the target branch has moved, `refresh` moves the held merge to the new tip. If you
-  have edited a file of the merge, if the new merge has no conflict, or if the remote
-  branch has commits that the merge does not have, it is refused with
-  `requirements_not_met`: save your edits, abort, then refresh again.
+- If the target branch has moved, `refresh` moves the held merge to the new tip and keeps
+  your edits, also unfinished ones and deletions. Then send `keep` again if a file needs it.
+- That move is refused with `requirements_not_met` and changes nothing if the new tip
+  changes the merge of a file that you have edited, if you have edited or deleted a file
+  `path~commit`, if there are several merge bases, if an edited file is above 100 MiB, if
+  the new merge has no conflict, or if the remote branch has commits that the merge does
+  not have. Save your edits, abort, then refresh again.
+- Before such a move, pr-guard saves the edited files in the private clone, as a tree below
+  `refs/pr-guard/resolution/<handle>/`. It never pushes these refs, and only
+  [`retire`](#retire) deletes them.
 - If that move was stopped, only `refresh` ends it. A file that has changed since then can
   be newer work, so `refresh` changes nothing: `local_changes`. Save your change. Then run
   `git restore --source=refs/pr-guard/merge/<handle>:old --staged --worktree -- <file>`,
-  or remove the file, also from the index, if that tree does not have it.
+  or remove the file, also from the index, if that tree does not have it. The tree has
+  your edits from before the move.
 - `conflicted` lists `paths` and changes nothing: uncommitted changes of tracked files
   are where the target branch changes them.
 - `refused` with `local_changes`: the workspace has a remote branch and uncommitted
@@ -442,7 +449,7 @@ branch, and the text command.
 #### Retire
 
 [`retire`](contract.md#retire) removes a workspace: its directory, its entry in the
-private clone and its record. It needs `[forge]` with the read token, `state_dir`,
+private clone, its [saved edits](#refresh) and its record. It needs `[forge]` with the read token, `state_dir`,
 `workspace_dir` and `principal`, and Git to be done with the workspace. It needs a write
 token only to [delete the remote branch](#delete-the-remote-branch), which is off by default.
 
@@ -775,7 +782,7 @@ write to it.
 ### Waiting
 
 `wait_event` reads the forge until it has [an event](contract.md#waiting-for-events)
-or the time is over. pr-guard keeps no watch and writes no file: each wait is one
+or the time is over. pr-guard keeps no watch and no file for it: each wait is one
 backend process, and the cursor is all that the next one needs.
 
 - With [`"until":"settled"`](contract.md#waiting-until-settled), the event is `settled`
@@ -940,7 +947,9 @@ commit statuses. For GitHub, also read [its rules](#results-on-github).
   `pull_request_target` but not by a closing, and can have results of this head, for
   example after a reopen. It also counts if a list does not go back to the run of the
   closing. Every other skipped result counts as the newest one, also if the runs cannot
-  be read. So do the skipped results of a merge: its runs do not name the pull request.
+  be read. But `next_step` is then absent for a required check, unless it is `refresh` or
+  `fix_checks`. The skipped results of a merge count too: its runs do not name the pull
+  request.
 - A commit status names neither the pull request nor its base. A result of the same
   commit can come from another pull request.
 - Anyone who may write statuses can set a required name, also to `success`.

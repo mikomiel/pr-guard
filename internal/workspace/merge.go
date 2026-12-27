@@ -49,6 +49,8 @@ type Merging struct {
 	// The same merge with a newer Base, while the files move to it. Only Resume
 	// ends this.
 	Next *Merging `json:"next,omitzero"`
+	// Only in Next, if files were edited: Tree of the held merge with the edits.
+	Saved string `json:"saved,omitzero"`
 }
 
 // Waiting reports whether the move is a merge with conflicts that waits for a
@@ -58,7 +60,7 @@ func (m *Merging) Waiting() bool { return m != nil && m.Commit == "" }
 // valid reports whether a stored move has what each user of it needs.
 func (m *Merging) valid() bool {
 	n := m.Next
-	return contract.IsCommit(m.Head) && contract.IsCommit(m.Base) &&
+	return contract.IsCommit(m.Head) && contract.IsCommit(m.Base) && (m.Saved == "" || contract.IsCommit(m.Saved)) &&
 		(contract.IsCommit(m.Commit) || m.Waiting() && contract.IsCommit(m.Tree) && len(m.Conflicts) > 0) &&
 		(n == nil || m.Waiting() && m.Held && !m.Aborting &&
 			n.Waiting() && n.Held && !n.Aborting && n.Next == nil && n.Head == m.Head && n.valid())
@@ -73,7 +75,7 @@ func (m Merging) result() string {
 }
 
 // mergeRef keeps the tree of a held merge from a "git gc" in a workspace, and
-// during a move both trees.
+// during a move the trees of both merges.
 func (p *Publication) mergeRef() string { return "refs/pr-guard/merge/" + p.View.Handle }
 
 // PlanMerge computes the merge of target into start, a commit that has head,
@@ -532,6 +534,28 @@ func readMove(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, m Mergi
 	return f, nil
 }
 
+// OnDisk returns what is at a path, or nil. Below a link or a file there is
+// nothing of the workspace.
+func OnDisk(root *os.Root, name string) (fs.FileInfo, error) {
+	for i := range len(name) {
+		if name[i] != '/' {
+			continue
+		}
+		parent, err := root.Lstat(name[:i])
+		if errors.Is(err, fs.ErrNotExist) || err == nil && !parent.IsDir() {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	info, err := root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return info, err
+}
+
 // disk says whether a path on disk is as in want.
 func (f *moveFiles) disk(name string, want entry) (bool, error) {
 	root, err := os.OpenRoot(f.dir)
@@ -539,25 +563,12 @@ func (f *moveFiles) disk(name string, want entry) (bool, error) {
 		return false, err
 	}
 	defer root.Close()
-	// Below a link or a file there is nothing of the workspace.
-	for i := range len(name) {
-		if name[i] != '/' {
-			continue
-		}
-		parent, err := root.Lstat(name[:i])
-		if errors.Is(err, fs.ErrNotExist) || err == nil && !parent.IsDir() {
-			return want == entry{}, nil
-		}
-		if err != nil {
-			return false, err
-		}
-	}
-	info, err := root.Lstat(name)
+	info, err := OnDisk(root, name)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return want == entry{}, nil
 	case err != nil:
 		return false, err
+	case info == nil:
+		return want == entry{}, nil
 	case want == entry{} || want.mode == submodule:
 		return info.IsDir(), nil
 	}
