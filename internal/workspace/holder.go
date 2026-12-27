@@ -53,8 +53,7 @@ func load(records *store.Dir, handle string) (record, error) {
 	if (entry.PullRequest != 0 || entry.Head != "") && (entry.PullRequest < 1 || !contract.IsCommit(entry.Head)) {
 		return record{}, errDamaged
 	}
-	if m := entry.Merge; m != nil && !(contract.IsCommit(m.Head) && contract.IsCommit(m.Base) &&
-		(contract.IsCommit(m.Commit) || m.Waiting() && contract.IsCommit(m.Tree) && len(m.Conflicts) > 0)) ||
+	if entry.Merge != nil && !entry.Merge.valid() ||
 		entry.Refreshed != "" && !contract.IsCommit(entry.Refreshed) || entry.Unpushed != "" && !contract.IsCommit(entry.Unpushed) {
 		return record{}, errDamaged
 	}
@@ -74,8 +73,9 @@ func (r record) commits() []string {
 // unresolved reports whether an earlier write has no confirmed end.
 func (r record) unresolved() bool { return r.Unresolved || r.Merge != nil || r.Unpushed != "" }
 
-// holds reports whether a merge with conflicts waits for a resolve.
-func (r record) holds() bool { return r.Merge.Waiting() }
+// holds reports whether a merge with conflicts waits for a resolve. While it
+// moves to a new target tip, it waits for a refresh.
+func (r record) holds() bool { return r.Merge.Waiting() && r.Merge.Next == nil }
 
 // pending is the error of a write that an unfinished one stops.
 func (r record) pending() error {
@@ -100,7 +100,7 @@ func OfPull(stateDir, principal, repository string, number int64) (found string,
 		entry, err := owned(records, principal, handle)
 		switch {
 		case err != nil || entry.Repository != repository || entry.PullRequest != number:
-		case entry.holds():
+		case entry.Merge.Waiting():
 			return handle, true
 		case entry.Removal == nil:
 			found = handle

@@ -31,7 +31,7 @@ func (e OutsideError) Error() string {
 func (p *Publication) Held(ctx context.Context, git *gitcmd.Runner) (paths, same []string, err error) {
 	m := p.turn.entry.Merge
 	switch {
-	case !m.Waiting() || !m.Held || m.Aborting:
+	case !m.Waiting() || !m.Held || m.Aborting || m.Next != nil:
 		return nil, nil, ErrInterrupted
 	}
 	_, f, err := p.held(ctx, git, *m, true)
@@ -50,11 +50,12 @@ func (p *Publication) Held(ctx context.Context, git *gitcmd.Runner) (paths, same
 	return f.paths, same, nil
 }
 
-// EditedError names a file that has changed since an abort was stopped.
+// EditedError names a file that has changed since an abort or a move of a held
+// merge was stopped.
 type EditedError string
 
 func (e EditedError) Error() string {
-	return fmt.Sprintf("a file has changed since an abort was stopped, the first is %.200q", string(e))
+	return fmt.Sprintf("a file has changed since an earlier request was stopped, the first is %.200q", string(e))
 }
 
 // Abort brings back HEAD, index and files as they were before the held merge. It
@@ -65,7 +66,7 @@ func (e EditedError) Error() string {
 // caller has seen that a merge is held.
 func (p *Publication) Abort(ctx context.Context, git *gitcmd.Runner) error {
 	m := *p.turn.entry.Merge
-	if !m.Waiting() {
+	if !m.Waiting() || m.Next != nil {
 		return ErrInterrupted
 	}
 	repo, f, err := p.held(ctx, git, m, false)

@@ -475,6 +475,9 @@ func TestHeldDamagedRecord(t *testing.T) {
 	for name, change := range map[string]func(*Merging){
 		"no tree":      func(m *Merging) { m.Tree = "" },
 		"no conflicts": func(m *Merging) { m.Conflicts = nil },
+		"next head": func(m *Merging) {
+			m.Next = &Merging{Head: m.Base, Base: m.Base, Tree: m.Tree, Conflicts: m.Conflicts, Held: true}
+		},
 	} {
 		m := *rec.Merge
 		change(&m)

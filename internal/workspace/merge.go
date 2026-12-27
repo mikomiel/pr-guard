@@ -46,11 +46,23 @@ type Merging struct {
 	Held      bool     `json:"held,omitzero"`   // The files and the index have the conflicts.
 	// An abort has begun to write, so the files are no resolution any more.
 	Aborting bool `json:"aborting,omitzero"`
+	// The same merge with a newer Base, while the files move to it. Only Resume
+	// ends this.
+	Next *Merging `json:"next,omitzero"`
 }
 
 // Waiting reports whether the move is a merge with conflicts that waits for a
 // person.
 func (m *Merging) Waiting() bool { return m != nil && m.Commit == "" }
+
+// valid reports whether a stored move has what each user of it needs.
+func (m *Merging) valid() bool {
+	n := m.Next
+	return contract.IsCommit(m.Head) && contract.IsCommit(m.Base) &&
+		(contract.IsCommit(m.Commit) || m.Waiting() && contract.IsCommit(m.Tree) && len(m.Conflicts) > 0) &&
+		(n == nil || m.Waiting() && m.Held && !m.Aborting &&
+			n.Waiting() && n.Held && !n.Aborting && n.Next == nil && n.Head == m.Head && n.valid())
+}
 
 // result is what the files have after the move.
 func (m Merging) result() string {
@@ -60,7 +72,8 @@ func (m Merging) result() string {
 	return m.Commit
 }
 
-// mergeRef keeps the tree of a held merge from a "git gc" in a workspace.
+// mergeRef keeps the tree of a held merge from a "git gc" in a workspace, and
+// during a move both trees.
 func (p *Publication) mergeRef() string { return "refs/pr-guard/merge/" + p.View.Handle }
 
 // PlanMerge computes the merge of target into start, a commit that has head,
@@ -336,7 +349,7 @@ func (p *Publication) dropRef(ctx context.Context, git *gitcmd.Runner) {
 // held merge stays held.
 func (p *Publication) drop(cause error) error {
 	if held := p.turn.entry.Merge; held.Held {
-		held.Commit, held.Send = "", false
+		held.Commit, held.Send, held.Next = "", false, nil
 	} else {
 		p.turn.entry.Merge = nil
 	}
@@ -348,6 +361,8 @@ func (p *Publication) drop(cause error) error {
 
 func (p *Publication) advance(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, m Merging, first bool) error {
 	switch {
+	case m.Next != nil:
+		return p.carry(ctx, git, repo, m, first)
 	case m.Held && m.Waiting(): // Its files are with the client now.
 		return nil
 	case m.Conflicts != nil && !m.Waiting():
