@@ -85,8 +85,8 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 	defer t.lock.Close()
 	removing := t.entry.Removal
 	switch {
-	// No request ends an unfinished preparation.
-	case t.entry.Unresolved && t.entry.Publication == nil && removing == nil:
+	// No request ends an unfinished preparation. A refresh ends its merge.
+	case t.entry.Unresolved && t.entry.Publication == nil && removing == nil, t.entry.Merge != nil:
 		return none, ErrPending
 	case discard != "":
 		return none, ErrNoDiscard
@@ -240,7 +240,7 @@ func (j *retiring) free(ctx context.Context, name string) error {
 	case count > 0:
 		return ErrInUse
 	case err != nil:
-		return fmt.Errorf("%w: %w", ErrInUse, errUseUnknown)
+		return fmt.Errorf("%w: %w", ErrInUse, err)
 	}
 	return nil
 }

@@ -844,6 +844,21 @@ func TestRetireUnfinished(t *testing.T) {
 	f.gone(handle, got, err)
 }
 
+// Only a refresh finishes its merge, also if the files show nothing of it.
+func TestRetireInterruptedMerge(t *testing.T) {
+	f := newRetire(t)
+	handle, _ := f.lane()
+	base := f.record(handle).Base
+	f.edit(handle, func(r *record) { r.Merge = &Merging{Head: base, Commit: base, Base: base} })
+	before := f.record(handle)
+	if _, err := f.retire(handle, nil); err != ErrPending || !reflect.DeepEqual(f.record(handle), before) {
+		t.Error(err)
+	}
+	f.edit(handle, func(r *record) { r.Merge = nil })
+	got, err := f.retire(handle, nil)
+	f.gone(handle, got, err)
+}
+
 // What is kept stays written for the operator after the record is gone.
 func TestRetireNote(t *testing.T) {
 	f := newRetire(t)

@@ -3,12 +3,14 @@ package workspace
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // Tests replace these.
@@ -32,7 +34,8 @@ func (l *look) programs() (int, error) {
 	if err != nil || !slices.Contains(pids, os.Getpid()) {
 		return 0, errUseUnknown
 	}
-	count, unknown := 0, false
+	count := 0
+	var unknown error
 	for _, pid := range pids {
 		if err := l.spend(); err != nil {
 			return count, err
@@ -40,18 +43,21 @@ func (l *look) programs() (int, error) {
 		if pid == os.Getpid() {
 			continue
 		}
-		used, err := l.process(procRoot + "/" + strconv.Itoa(pid))
+		dir := procRoot + "/" + strconv.Itoa(pid)
+		used, err := l.process(dir)
+		// A process that changes its user is closed until it runs its program.
+		for try := 0; !used && err != nil && try < 5 && l.spend() == nil; try++ {
+			time.Sleep(20 * time.Millisecond)
+			used, err = l.process(dir)
+		}
 		switch {
 		case used:
 			count++
-		case err != nil:
-			unknown = true
+		case err != nil: // It names the entry of /proc.
+			unknown = fmt.Errorf("%w: %w", errUseUnknown, err)
 		}
 	}
-	if unknown {
-		return count, errUseUnknown
-	}
-	return count, nil
+	return count, unknown
 }
 
 // process looks at the process of dir. After the end of its main thread dir

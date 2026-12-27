@@ -99,7 +99,14 @@ func TestInUseDamaged(t *testing.T) {
 	if count, err := inUse(context.Background(), dir, info); count != 0 || !errors.Is(err, errUseUnknown) {
 		t.Fatalf("got %d, %v", count, err)
 	}
+	// It can be read, or is gone, a moment later.
+	timer := time.AfterFunc(30*time.Millisecond, func() { os.Remove(filepath.Join(procRoot, "5", "cwd")) })
+	defer timer.Stop()
+	wantFree(t, dir, info)
 	// A refusal for an entry of this user stays unknown.
+	if err := os.WriteFile(filepath.Join(procRoot, "5", "cwd"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Mkdir(filepath.Join(procRoot, "5", "fd"), 0o700); err != nil {
 		t.Fatal(err)
 	}

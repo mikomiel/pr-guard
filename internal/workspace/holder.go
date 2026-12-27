@@ -46,8 +46,15 @@ func load(records *store.Dir, handle string) (record, error) {
 	if (entry.PullRequest != 0 || entry.Head != "") && (entry.PullRequest < 1 || !contract.IsCommit(entry.Head)) {
 		return record{}, errDamaged
 	}
+	if m := entry.Merge; m != nil && !(contract.IsCommit(m.Head) && contract.IsCommit(m.Commit) && contract.IsCommit(m.Base)) ||
+		entry.Refreshed != "" && !contract.IsCommit(entry.Refreshed) || entry.Unpushed != "" && !contract.IsCommit(entry.Unpushed) {
+		return record{}, errDamaged
+	}
 	return entry, nil
 }
+
+// unresolved reports whether an earlier write has no confirmed end.
+func (r record) unresolved() bool { return r.Unresolved || r.Merge != nil || r.Unpushed != "" }
 
 // owned is load for one principal. It does not tell a foreign workspace from none.
 func owned(records *store.Dir, principal, handle string) (record, error) {
@@ -221,7 +228,7 @@ func Claim(stateDir, principal, label, handle string) (contract.Claimed, error) 
 	}
 	return contract.Claimed{
 		Workspace:    contract.Workspace{Repository: t.entry.Repository, Base: t.entry.Base, Handle: handle},
-		LeaseSeconds: int64(leaseTime / time.Second), Unresolved: t.entry.Unresolved, TakenOver: t.entry.TakenOver,
+		LeaseSeconds: int64(leaseTime / time.Second), Unresolved: t.entry.unresolved(), TakenOver: t.entry.TakenOver,
 	}, nil
 }
 
@@ -260,7 +267,7 @@ func Lanes(stateDir, workspaceDir, principal, label string) ([]contract.Lane, er
 			holder = contract.HolderOther
 		}
 		lanes = append(lanes, contract.Lane{Handle: handle, Repository: entry.Repository, Base: entry.Base,
-			CreatedAt: entry.Created.UTC().Format(time.RFC3339), Holder: holder, Unresolved: entry.Unresolved,
+			CreatedAt: entry.Created.UTC().Format(time.RFC3339), Holder: holder, Unresolved: entry.unresolved(),
 			Path: location(workspaceDir, handle, entry), PullRequest: entry.PullRequest, Head: entry.Head})
 	}
 	return lanes, nil
@@ -269,12 +276,12 @@ func Lanes(stateDir, workspaceDir, principal, label string) ([]contract.Lane, er
 // current brings a loaded record up to date for a listing. It saves a lease that
 // had to be cut, and a write that still runs is not reported as unresolved.
 func current(records *store.Dir, handle string, entry record) (record, error) {
-	if !entry.Unresolved && !entry.cut(time.Now()) {
+	if !entry.unresolved() && !entry.cut(time.Now()) {
 		return entry, nil
 	}
 	lock, err := lockShortly(records, handle)
 	if errors.Is(err, store.ErrBusy) {
-		entry.Unresolved = false
+		entry.Unresolved, entry.Merge, entry.Unpushed = false, nil, ""
 		return entry, nil
 	}
 	if err != nil {
