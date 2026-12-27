@@ -36,7 +36,13 @@ jobs:
   macos:
     # Hosted arm64 runners can stay queued for a long time.
     runs-on: macos-15-intel
-    timeout-minutes: 15
+    timeout-minutes: 25
+    # The two slowest packages have their own runners. "rest" is every other
+    # package, also a new one.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [backend, workspace, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -48,10 +54,18 @@ jobs:
           cache: false
       # The benchmark command builds only on Linux, so ./... leaves it out here.
       - name: Build and test
+        env:
+          PART: ${{ matrix.part }}
         run: |
+          if [ "$PART" != rest ]; then
+            go test -race -timeout 20m "./internal/$PART"
+            exit
+          fi
           go build ./...
           go vet ./...
-          go test -race ./...
+          packages=$(go list ./... | grep -vE '/internal/(backend|workspace)$')
+          # shellcheck disable=SC2086 # One argument for each package.
+          go test -race -timeout 20m $packages
 
   fuzz:
     runs-on: ubuntu-24.04
