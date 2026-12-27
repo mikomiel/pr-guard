@@ -156,6 +156,13 @@ makes a connection the holder of one, `preview` [reports its changes](#preview-t
   [`doctor`](#doctor) are refused.
 - The [holder and lease](contract.md#holder-and-lease) rules apply, with a lease of 30
   minutes. When an MCP connection ends, its leases end too.
+- `claim` and `preview` first settle an
+  [unfinished publication](contract.md#an-unfinished-publication), for at most 30
+  seconds. They push nothing and make no commit. They can update the index of the
+  workspace. What they cannot read or prove stays unfinished, also a commit that `HEAD`
+  does not have any more, and neither fails for it. They read the forge first, so a slow
+  forge does not block another request. To settle, they need `[forge]`, the read token
+  and `workspace_dir`. `lanes` settles nothing.
 - `lanes` leaves `path` out if the directory is no longer the worktree that was made.
   It lists a workspace also after its repository has left the configuration file.
 - `lanes` shows `pull_request` and `head` as the last `publish` with the outcome `ok`
@@ -190,7 +197,8 @@ If this succeeds, it makes a workspace.
 #### Preview the changes
 
 [`preview`](contract.md#preview) needs `state_dir`, `workspace_dir` and `principal`.
-It changes nothing in the workspace, in the private clone or on the forge. A report to the
+It changes nothing on the forge, and nothing in the workspace or the private clone unless it
+settles an [unfinished publication](#workspaces). A report to the
 holder renews its lease, except while a [`run`](#run-a-program-in-a-workspace) or a write
 uses the workspace. No other connection can claim it then.
 
@@ -282,9 +290,6 @@ secret_scan = "secrets"
 
 Not yet:
 
-- `claim` and `preview` do not settle an unfinished publication before they report, so
-  `lanes` can show it as `unresolved` although the branch has the commit. The next
-  `publish`, for example with empty `paths`, settles it.
 - Empty `paths` without a record of a publication are refused, also if the pull request
   is open.
 - A later `publish` does not fill in a description that the forge lost during an

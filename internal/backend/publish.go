@@ -240,31 +240,6 @@ func (p *publisher) run(ctx context.Context) contract.Response {
 	return p.finish(ctx, record, tip, pushed, unfinished, undo)
 }
 
-var errStore = errors.New("cannot store the record of the publication")
-
-// settleRecord compares the last publication with Git. Of an unfinished one it stores
-// what is left, and returns that and whether it stays unfinished. A closed one
-// is returned as it is. With keep, so is one whose commit HEAD does not have: the
-// record can be the last thing that names it.
-func settleRecord(ctx context.Context, turn *workspace.Publication, repo gitcmd.Repo, d publish.Delivery,
-	tip string, keep bool) (publish.Outcome, *workspace.Pending, bool, error) {
-	record, unfinished := turn.Record()
-	outcome, next, err := publish.Settle(ctx, repo, d, record, tip)
-	if err != nil || !unfinished {
-		return outcome, record, unfinished, err
-	}
-	// The record below an unfinished one is closed, see workspace.Pending.
-	same := next != nil && next.Commit == record.Commit
-	if keep && !same && record.Commit != "" {
-		return outcome, record, true, nil
-	}
-	unfinished = same && (outcome == publish.Unpushed || outcome == publish.Unproven || outcome == publish.Unreadable)
-	if turn.Store(next, unfinished) != nil {
-		err = errStore
-	}
-	return outcome, next, unfinished, err
-}
-
 // withUndo adds the way out of an unfinished commit that a check or the forge can
 // refuse each time. undo is empty if there is none.
 func withUndo(res contract.Response, undo string) contract.Response {

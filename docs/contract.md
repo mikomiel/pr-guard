@@ -609,8 +609,9 @@ change cannot extend a lease.
 
 [Claim](../internal/contract/claim.go) version 1 takes only `{"handle":"work-1"}`
 and makes the calling connection the holder. It changes no files, commits or
-forge state and does not continue unfinished work. It returns `repository`,
-`base` and `handle` with:
+forge state and does not continue unfinished work. It only settles an
+[unfinished publication](#an-unfinished-publication) before it answers. It returns
+`repository`, `base` and `handle` with:
 
 | Field | Meaning |
 | --- | --- |
@@ -746,6 +747,10 @@ removal and addition with the same content. Other moves appear as separate remov
 and addition entries. The snapshot covers HEAD, `tip`, index entries, status and
 working files. It grants no permission: a publisher must recheck the current state
 and evidence independently.
+
+A preview can first settle an [unfinished publication](#an-unfinished-publication),
+also for a connection that is not the holder. That changes only the record and the
+index of the workspace.
 
 ### Publication
 

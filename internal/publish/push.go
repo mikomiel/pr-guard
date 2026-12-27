@@ -379,12 +379,17 @@ func (d Delivery) confirm(ctx context.Context) (string, error) {
 }
 
 // below reports whether the history of tip, a commit of the remote branch, has
-// the commit. It can be below newer ones. The fetch gets the objects and writes
-// no ref.
+// the commit. It can be below newer ones. It fetches only if the clone does not
+// have all of the history of tip. The fetch gets the objects and writes no ref.
 func (d Delivery) below(ctx context.Context, commit, tip string) (bool, error) {
-	if _, err := d.remote(ctx, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
-		d.Remote.URL, d.ref()); err != nil {
-		return false, err
+	// A fetch that was cut off can leave tip without its parents or files. Like
+	// the check of fetch itself, this walks to the refs of the clone.
+	whole := gitcmd.Command{Args: []string{"rev-list", "--quiet", "--objects", tip, "--not", "--all"}}
+	if _, err := d.git(ctx, whole); err != nil {
+		if _, err := d.remote(ctx, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+			d.Remote.URL, d.ref()); err != nil {
+			return false, err
+		}
 	}
 	return d.contains(ctx, commit, tip)
 }
