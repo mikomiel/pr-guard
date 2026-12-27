@@ -28,7 +28,7 @@ const writeMarker = "synthetic-write-token"
 
 type fakePull struct {
 	title, body, branch, head string
-	closed                    bool
+	closed, merged, fork      bool
 }
 
 // publishing is a workspace with one new file, on a server that is Git and a
@@ -42,6 +42,10 @@ type publishing struct {
 	// refusePush and refuseFetch fail each push and fetch. loseCreate drops the
 	// reply after a create.
 	refusePush, refuseFetch, loseCreate bool
+	// denyPush is the status that the request for the refs of a push gets.
+	denyPush int
+	// unknownWriter answers 401 to every request with the write token.
+	unknownWriter bool
 }
 
 func newPublishing(t *testing.T) *publishing {
@@ -66,6 +70,14 @@ func newPublishing(t *testing.T) *publishing {
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+		if _, token, _ := r.BasicAuth(); f.unknownWriter && token == writeMarker {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if f.denyPush != 0 && r.URL.Query().Get("service") == "git-receive-pack" {
+			w.WriteHeader(f.denyPush)
+			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/git-receive-pack") {
 			if f.refusePush {
@@ -144,11 +156,15 @@ func (f *publishing) entry(i int) map[string]any {
 	if p.closed {
 		state = "closed"
 	}
-	if head == "" {
-		head = p.head
+	ref, from := p.branch, repo
+	if head == "" { // As Forgejo answers for a deleted branch.
+		head, ref = p.head, "refs/pull/"+strconv.Itoa(i+1)+"/head"
 	}
-	return map[string]any{"number": i + 1, "state": state, "merged": false, "draft": false, "title": p.title, "body": p.body,
-		"head": map[string]any{"label": p.branch, "ref": p.branch, "sha": head, "repo": repo},
+	if p.fork {
+		from = map[string]any{"full_name": "other/name"}
+	}
+	return map[string]any{"number": i + 1, "state": state, "merged": p.merged, "draft": false, "title": p.title, "body": p.body,
+		"head": map[string]any{"label": p.branch, "ref": ref, "sha": head, "repo": from},
 		"base": map[string]any{"ref": "main", "repo": repo}}
 }
 
@@ -652,15 +668,16 @@ git update-ref "$ref" "$(git -c user.name=a -c user.email=a@example.com commit-t
 		`"remote_tip":"`+f.remote()+`"`)
 }
 
-// The closed pull request of the first commit does not end the second one.
+// The closed pull request of the first commit does not end the second one, which
+// was recorded while it was open.
 func TestPublishAfterClosedPull(t *testing.T) {
 	f := newPublishing(t)
 	f.published(f.publish("one", f.request()))
-	f.pulls[0].head, f.pulls[0].closed = f.remote(), true
 	f.put(filepath.Join(f.dir, "a.txt"), "more\n")
 	r := f.request()
 	f.refusePush = true
 	want(t, f.publish("one", r), `"outcome":"uncertain"`)
+	f.pulls[0].head, f.pulls[0].closed = f.remote(), true
 	f.refusePush = false
 	want(t, f.publish("one", finishing(r)), `"outcome":"ok"`, `"pull_request":2`)
 }
@@ -757,5 +774,105 @@ func TestPublishInTarget(t *testing.T) {
 	want(t, f.publish("one", finishing(r)), "target branch has the commit")
 	if len(f.pulls) != 0 {
 		t.Error(f.pulls)
+	}
+}
+
+// A new change after a closed or merged pull request would open one that has the
+// old commits again.
+func TestPublishNewChangeAfterPull(t *testing.T) {
+	for name, test := range map[string]struct {
+		end    func(f *publishing)
+		closed bool
+	}{
+		"closed": {func(f *publishing) { f.pulls[0].closed = true }, true},
+		// The target branch has the commit, the branch stays.
+		"merged": {func(f *publishing) {
+			f.git("-C", "owner/name.git", "update-ref", "refs/heads/main", f.remote())
+			f.pulls[0].closed, f.pulls[0].merged = true, true
+		}, true},
+		// Squashed: only the pull request knows. The branch is deleted.
+		"merged and deleted": {func(f *publishing) {
+			f.pulls[0].head, f.pulls[0].closed, f.pulls[0].merged = f.remote(), true, true
+			f.git("-C", "owner/name.git", "update-ref", "-d", "refs/heads/"+f.handle)
+		}, true},
+		"another one is open": {func(f *publishing) {
+			f.pulls[0].closed = true
+			f.pulls = append(f.pulls, fakePull{branch: f.handle, head: f.remote()})
+		}, false},
+		"of a fork": {func(f *publishing) { f.pulls[0].closed, f.pulls[0].fork = true, true }, false},
+		"of another branch": {func(f *publishing) {
+			f.pulls[0].closed, f.pulls[0].branch = true, "other"
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPublishing(t)
+			f.published(f.publish("one", f.request()))
+			test.end(f)
+			f.put(filepath.Join(f.dir, "a.txt"), "more\n")
+			r := f.request()
+			tip, pulls := f.remote(), len(f.pulls)
+			got := f.publish("one", r)
+			if !test.closed {
+				want(t, got, `"outcome":"ok"`)
+				return
+			}
+			want(t, got, `"pull_request_closed","field":"handle"`, "Prepare a new workspace")
+			if f.commits() != "1" || f.remote() != tip || f.pushes != 1 || len(f.pulls) != pulls {
+				t.Error("an effect:", f.commits(), f.remote(), f.pushes, len(f.pulls))
+			}
+			want(t, f.lanes(), `"unresolved":false`)
+		})
+	}
+}
+
+// A push that the forge refuses says so, for a new commit and for a recorded one,
+// and empty paths finish it when the cause is gone.
+func TestPublishRefusedPush(t *testing.T) {
+	for name, set := range map[string]func(f *publishing, on bool){
+		"401":           func(f *publishing, on bool) { f.denyPush = map[bool]int{true: http.StatusUnauthorized}[on] },
+		"403":           func(f *publishing, on bool) { f.denyPush = map[bool]int{true: http.StatusForbidden}[on] },
+		"unknown token": func(f *publishing, on bool) { f.unknownWriter = on },
+		"server rule": func(f *publishing, on bool) {
+			hook := filepath.Join(f.root, "owner/name.git/hooks/pre-receive")
+			if !on {
+				if err := os.Remove(hook); err != nil {
+					f.t.Fatal(err)
+				}
+				return
+			}
+			if err := os.MkdirAll(filepath.Dir(hook), 0o700); err != nil {
+				f.t.Fatal(err)
+			}
+			f.put(hook, "#!/bin/sh\necho server-words >&2\nexit 1\n")
+			if err := os.Chmod(hook, 0o700); err != nil {
+				f.t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPublishing(t)
+			r := f.request()
+			set(f, true)
+			refused := func(got string) {
+				t.Helper()
+				want(t, got, `"refused","reason":"requirements_not_met"`, "forge.write_token", "git reset --soft "+f.base)
+				// Without a read, the reply says nothing about the branch.
+				if strings.Contains(got, "has not changed") == (name == "unknown token") {
+					t.Error("the branch:", got)
+				}
+				if strings.Contains(got, "server-words") || strings.Contains(got, f.url) {
+					t.Error("the reply shows too much:", got)
+				}
+				if f.remote() != "" || len(f.pulls) != 0 || f.commits() != "1" {
+					t.Error(f.remote(), f.pulls, f.commits())
+				}
+				want(t, f.lanes(), `"unresolved":true`)
+			}
+			refused(f.publish("one", r))
+			refused(f.publish("one", finishing(r)))
+			set(f, false)
+			f.pushes = 0 // The server rule saw each push.
+			f.published(f.publish("one", finishing(r)))
+		})
 	}
 }

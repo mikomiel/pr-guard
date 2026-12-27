@@ -272,7 +272,7 @@ For `refused`:
 | `unknown_cursor` | The wait cannot start from this cursor. It can belong to another commit. | yes | Read the current state and start again with `after: 0`. |
 | `requirements_not_met` | A rule of the backend is not met, for example by the content or the state of a workspace. | | Correct what [`problems`](#problems) says, then look at the current state. |
 | `ambiguous_match` | More than one open pull request matches the workspace. | yes | Ask a maintainer. Do not repeat the request. |
-| `pull_request_closed` | The pull request for this commit is closed or merged. | yes | Do not repeat the request. Read `lanes` and `workflow_status` to see which. |
+| `pull_request_closed` | The pull request for this commit, or of the workspace, is closed or merged. | yes | Do not repeat the request. Read `lanes` and `workflow_status` to see which. |
 | `pull_request_open` | The workspace has an open pull request. | | Wait until the pull request is merged or closed. If nobody needs it, ask a maintainer to close it. |
 | `local_changes` | The workspace has work that exists nowhere else. | | Look at it with `preview`. Publish it, or give it up with [`retire`](#retire). For `refresh` and `resolve`, see [their conditions](#refresh-and-resolve). |
 | `unknown_workspace` | No workspace has this handle, or the caller may not know that one does. | | Look for the workspace with `lanes`. Do not conclude that it does not exist. |
@@ -826,6 +826,16 @@ write:
 Before `publish` pushes or opens a pull request, the backend reads the matching ones,
 closed ones too. If one with the recorded commit as its head is closed or merged, it
 closes the record, writes nothing and refuses with `pull_request_closed` for `handle`.
+
+A backend can refuse a new change with `pull_request_closed` for `handle`, before it
+writes anything, if no matching pull request is open but one is closed or merged. A new
+pull request would have the old commits again.
+
+A backend can answer `refused` with `requirements_not_met` for a push that the forge
+refused, also after it has made the commit. It does this only with proof that this push
+changed nothing: the forge refused before anything was sent, or it refused the branch and
+the branch has not changed. The publication is then unfinished, and `problems` says what
+to check. A push without a confirmed end and without this proof stays `uncertain`.
 
 Without a record, empty `paths` can only confirm a pull request that already exists.
 Otherwise the answer is `requirements_not_met`.

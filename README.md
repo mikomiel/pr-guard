@@ -11,10 +11,11 @@ you write, the backend, does the work and decides what is allowed.
 
 **Preview.** Two included backends read a real forge: an experimental
 [built-in one](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md#built-in-backend)
-for Forgejo and GitHub, and an
+for Forgejo (version 17 or later) and GitHub, and an
 [example for GitHub](https://github.com/mikomiel/pr-guard/blob/main/examples/gh-backend/README.md).
-Nothing that is included changes a pull request. Without a backend, every answer is
-example data.
+They only read, except that the built-in one can publish from its own workspaces to
+Forgejo. Nothing that is included merges a pull request. Without a backend, every answer
+is example data.
 
 ## Do you need it?
 
