@@ -87,6 +87,10 @@ func (p *Publication) Pull(number int64, head string) {
 	p.turn.entry.PullRequest, p.turn.entry.Head = number, head
 }
 
+// BranchCreated keeps that a push of this publication created the remote branch.
+// The next Store or Accept writes it.
+func (p *Publication) BranchCreated() { p.turn.entry.BranchCreated = true }
+
 // Accept renews the lease, after a request that passed all checks.
 func (p *Publication) Accept() error { return p.turn.accept() }
 

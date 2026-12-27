@@ -162,6 +162,9 @@ type Delivery struct {
 	NoChecks         bool // The operator has none. It must say so.
 	// Step is what ran just before Push. A refusal for the time names it.
 	Step string
+	// Created, if it is not nil, is called when the server has confirmed that this
+	// push created the branch. Without the call, that is not proven.
+	Created func()
 }
 
 // Push runs the checks on every commit that is new and pushes the commit, once
@@ -242,7 +245,10 @@ func Push(ctx context.Context, d Delivery) (string, error) {
 	out, err := d.git(ctx, gitcmd.Command{Env: env, Limit: pushLimit, Keep: d.Hooks.Keep,
 		// Git takes a local ref that is named like the ID before the commit. No
 		// ref name has a "^".
-		Args: []string{"push", "--porcelain", "--quiet", d.Remote.URL, d.Commit + "^{commit}:" + d.ref()}})
+		Args: []string{"push", "--porcelain", d.Remote.URL, d.Commit + "^{commit}:" + d.ref()}})
+	if err == nil && d.Created != nil && d.Expected == contract.TipAbsent && d.created(out) {
+		d.Created()
+	}
 	tip, confirmed := d.confirm(ctx)
 	// tip is d.Expected only if the read worked and found the branch unchanged.
 	if err != nil && confirmed != nil && tip == d.Expected && d.rejected(out) {
@@ -256,14 +262,28 @@ func Push(ctx context.Context, d Delivery) (string, error) {
 // status "ng" that the server sends for a ref. It does not translate the line,
 // and the server cannot add one: its messages go to stderr.
 func (d Delivery) rejected(out string) bool {
+	flag, summary := d.status(out)
+	return flag == "!" && strings.HasPrefix(summary, "[remote rejected] ")
+}
+
+// created reports whether out, of "git push --porcelain", says that the push made
+// the branch of d. Git writes "*" only if the server listed no such branch and then
+// accepted the update. The update says that the branch must not exist, so the
+// server refuses it if another client was faster.
+func (d Delivery) created(out string) bool {
+	flag, _ := d.status(out)
+	return flag == "*"
+}
+
+// status returns the flag and the summary of the branch of d in out, or "".
+func (d Delivery) status(out string) (flag, summary string) {
 	for line := range strings.Lines(out) {
 		f := strings.Split(line, "\t") // Flag, "from:to" and summary.
-		if len(f) == 3 && f[0] == "!" && strings.HasSuffix(f[1], ":"+d.ref()) &&
-			strings.HasPrefix(f[2], "[remote rejected] ") {
-			return true
+		if len(f) == 3 && strings.HasSuffix(f[1], ":"+d.ref()) {
+			return f[0], f[2]
 		}
 	}
-	return false
+	return "", ""
 }
 
 func fullID(id string) bool {
