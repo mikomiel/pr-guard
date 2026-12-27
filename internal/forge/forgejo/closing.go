@@ -81,10 +81,25 @@ func (c *Client) onlyClosing(ctx context.Context, repo []string, commit string, 
 	if err != nil || !run.closedPull(commit) || run.Workflow == "" {
 		return false, err
 	}
+	// A later run can be of the same pull request with another commit_sha, or of
+	// another pull request with the same head.
+	ref := url.Values{"ref": {"refs/pull/" + run.Ref[1:] + "/head"}}
+	if last, err := c.lastRun(ctx, repo, commit, run, ref, true); !last {
+		return false, err
+	}
+	return c.lastRun(ctx, repo, commit, run, url.Values{"head_sha": {commit}}, run.Commit == commit)
+}
+
+// lastRun reports whether the runs of filter prove that none after run has a
+// result of commit, other than that of a closing. listed says that filter
+// matches run, so a list without it proves nothing.
+func (c *Client) lastRun(ctx context.Context, repo []string, commit string, run runRow, filter url.Values, listed bool) (bool, error) {
 	const what = "runs"
 	path := c.base.JoinPath("api/v1/repos", repo[0], repo[1], "actions/runs")
-	path.RawQuery = url.Values{"head_sha": {commit}, "workflow_id": {run.Workflow},
-		"page": {"1"}, "limit": {strconv.Itoa(pageSize)}}.Encode()
+	filter.Set("workflow_id", run.Workflow)
+	filter.Set("page", "1")
+	filter.Set("limit", strconv.Itoa(pageSize))
+	path.RawQuery = filter.Encode()
 	var list struct {
 		Runs  []runRow `json:"workflow_runs"`
 		Total *int     `json:"total_count"`
@@ -95,14 +110,18 @@ func (c *Client) onlyClosing(ctx context.Context, repo []string, commit string, 
 	if list.Total == nil {
 		return false, fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
 	}
+	found := false
 	for _, later := range list.Runs {
+		found = found || later.ID == run.ID
 		// The filters are not enough: a server can ignore them.
-		if later.Index > run.Index && later.Workflow == run.Workflow && later.Commit == commit &&
-			later.ofPull() && later.action() != "closed" {
+		if later.Index > run.Index && later.Workflow == run.Workflow && later.ofPull() &&
+			later.event().Action != "closed" && later.canWrite(commit) {
 			return false, nil
 		}
 	}
-	// The newest runs come first. A page that ends above run proves nothing.
+	if listed {
+		return found, nil // The newest runs come first, so all later ones were there.
+	}
 	n := len(list.Runs)
 	return n >= *list.Total || n > 0 && list.Runs[n-1].Index <= run.Index, nil
 }
@@ -111,15 +130,30 @@ func (r runRow) ofPull() bool {
 	return r.Trigger == "pull_request" || r.Trigger == "pull_request_target"
 }
 
-// action is that of the event, or empty if the run does not say it.
-func (r runRow) action() string {
-	var event struct {
-		Action string `json:"action"`
-	}
+// pullEvent is the part of the event of a run that says what it is for.
+type pullEvent struct {
+	Action string `json:"action"`
+	Pull   struct {
+		Head struct {
+			Commit string `json:"sha"`
+		} `json:"head"`
+	} `json:"pull_request"`
+}
+
+// event is empty if the run does not say it.
+func (r runRow) event() pullEvent {
+	var event pullEvent
 	if json.Unmarshal([]byte(r.Payload), &event) != nil {
-		return ""
+		return pullEvent{}
 	}
-	return event.Action
+	return event
+}
+
+// canWrite reports whether the results of the run can be of commit. Forgejo
+// writes them to the head in the event, which need not be the commit of the run.
+func (r runRow) canWrite(commit string) bool {
+	head := r.event().Pull.Head.Commit
+	return head == "" || head == commit || r.Commit == commit
 }
 
 // closedPull reports whether the run is one that the closing of a pull request
@@ -127,5 +161,5 @@ func (r runRow) action() string {
 func (r runRow) closedPull(commit string) bool {
 	return r.ID > 0 && strings.HasPrefix(r.Ref, "#") &&
 		(r.Commit == commit || r.Trigger == "pull_request_target") &&
-		r.ofPull() && r.action() == "closed"
+		r.ofPull() && r.event().Action == "closed"
 }

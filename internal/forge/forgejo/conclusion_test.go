@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"reflect"
 	"slices"
@@ -116,7 +117,7 @@ func TestCapturedCases(t *testing.T) {
 
 // closedCapture serves the captured entries of the closed pull request. Run 15
 // is the run of the closing; it wrote the last three entries. run is the answer
-// for that run, and later the list of the runs of its workflow.
+// for that run, and later the list of all runs, which honours its filters.
 func closedCapture(t *testing.T, code int, run, later string, requests *[]string) *Client {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/v17-pull-closed.json")
@@ -153,13 +154,13 @@ func closedCapture(t *testing.T, code int, run, later string, requests *[]string
 		case strings.HasSuffix(r.URL.Path, "/statuses/"+sha):
 			w.Header().Set("X-Total-Count", strconv.Itoa(len(rows)))
 			w.Write(list)
-		case strings.HasSuffix(r.URL.Path, "/actions/runs") && r.URL.Query().Has("head_sha"):
+		case strings.HasSuffix(r.URL.Path, "/actions/runs") && r.URL.Query().Has("workflow_id"):
 			query := r.URL.Query()
-			*requests = append(*requests, query.Get("workflow_id"))
-			if query.Get("head_sha") != sha || query.Get("page") != "1" {
+			*requests = append(*requests, query.Get("workflow_id")+" "+query.Get("ref")+query.Get("head_sha"))
+			if query.Get("page") != "1" {
 				t.Errorf("request %s", r.URL)
 			}
-			io.WriteString(w, later)
+			io.WriteString(w, filterRuns(t, later, query))
 		case strings.HasSuffix(r.URL.Path, "/actions/runs"):
 			*requests = append(*requests, r.URL.Query().Get("run_number"))
 			w.WriteHeader(code)
@@ -168,6 +169,36 @@ func closedCapture(t *testing.T, code int, run, later string, requests *[]string
 			t.Errorf("request %s", r.URL)
 		}
 	})
+}
+
+// filterRuns leaves out the runs that Forgejo 17.0.5 does not list for query. A
+// text that is not a list stays as it is.
+func filterRuns(t *testing.T, list string, query url.Values) string {
+	t.Helper()
+	var all struct {
+		Total *int             `json:"total_count,omitempty"`
+		Runs  []map[string]any `json:"workflow_runs"`
+	}
+	if json.Unmarshal([]byte(list), &all) != nil {
+		return list
+	}
+	n := len(all.Runs)
+	all.Runs = slices.DeleteFunc(all.Runs, func(run map[string]any) bool {
+		ref := run["prettyref"].(string)
+		if number, pull := strings.CutPrefix(ref, "#"); pull {
+			ref = "refs/pull/" + number + "/head"
+		}
+		return run["workflow_id"] != query.Get("workflow_id") ||
+			query.Has("head_sha") && run["commit_sha"] != query.Get("head_sha") || query.Has("ref") && ref != query.Get("ref")
+	})
+	if all.Total != nil {
+		*all.Total -= n - len(all.Runs)
+	}
+	body, err := json.Marshal(all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
 }
 
 // Closing skips the jobs again. The skipped entries do not replace the results
@@ -185,10 +216,17 @@ func TestCapturedClosed(t *testing.T) {
 	list := func(total string, runs ...string) string {
 		return `{"total_count":` + total + `,"workflow_runs":[` + strings.Join(runs, ",") + `]}`
 	}
-	run := func(index int, workflow, commit, trigger, action string) string {
-		return fmt.Sprintf(`{"id":%d,"index_in_repo":%d,"workflow_id":%q,"commit_sha":%q,"prettyref":"#1",`+
-			`"trigger_event":%q,"event_payload":"{\"action\":\"%s\"}"}`, index, index, workflow, commit, trigger, action)
+	// The head of a pull request in the event is where Forgejo writes the results.
+	of := func(pull, index int, workflow, commit, head, trigger, action string) string {
+		return fmt.Sprintf(`{"id":%d,"index_in_repo":%d,"workflow_id":%q,"commit_sha":%q,"prettyref":"#%d",`+
+			`"trigger_event":%q,"event_payload":"{\"action\":\"%s\",\"pull_request\":{\"head\":{\"sha\":\"%s\"}}}"}`,
+			index, index, workflow, commit, pull, trigger, action, head)
 	}
+	run := func(index int, workflow, commit, trigger, action string) string {
+		return of(1, index, workflow, commit, commit, trigger, action)
+	}
+	other := strings.Repeat("b", 40)
+	both := []string{"15", "ci.yml refs/pull/1/head", "ci.yml " + sha}
 	closedRun := run(15, "ci.yml", sha, "pull_request", "closed")
 	for name, test := range map[string]struct {
 		later   string
@@ -200,10 +238,16 @@ func TestCapturedClosed(t *testing.T) {
 		"closed again":          {list("2", run(19, "ci.yml", sha, "pull_request", "closed"), closedRun), true},
 		"reopened before":       {list("2", closedRun, run(14, "ci.yml", sha, "pull_request", "reopened")), true},
 		"a later push":          {list("2", run(19, "ci.yml", sha, "push", ""), closedRun), true},
-		"filters ignored":       {list("3", run(21, "a.yml", sha, "pull_request", "opened"), run(20, "ci.yml", strings.Repeat("b", 40), "pull_request", "opened"), closedRun), true},
-		"the page ends above":   {list("2", run(19, "ci.yml", sha, "pull_request", "closed")), false},
-		"no total":              {`{"workflow_runs":[` + closedRun + `]}`, false},
-		"not a list":            {`[]`, false},
+		"another workflow":      {list("2", run(21, "a.yml", sha, "pull_request", "opened"), closedRun), true},
+		"another head":          {list("2", run(20, "ci.yml", other, "pull_request", "opened"), closedRun), true},
+		// The run of a target has another commit, but its result is of this head.
+		"target, other commit": {list("2", of(1, 19, "ci.yml", other, sha, "pull_request_target", "reopened"), closedRun), false},
+		"head not known":       {list("2", of(1, 19, "ci.yml", other, "", "pull_request_target", "reopened"), closedRun), false},
+		"another pull request": {list("2", of(2, 19, "ci.yml", sha, sha, "pull_request", "opened"), closedRun), false},
+		"no closing run":       {list("0"), false},
+		"the page ends above":  {list("2", run(19, "ci.yml", sha, "pull_request", "closed")), false},
+		"no total":             {`{"workflow_runs":[` + closedRun + `]}`, false},
+		"not a list":           {`[]`, false},
 	} {
 		var requests []string
 		entries, err := closedCapture(t, http.StatusOK, closingRun, test.later, &requests).Statuses(t.Context(), "example/widget", sha)
@@ -213,7 +257,7 @@ func TestCapturedClosed(t *testing.T) {
 		at := slices.IndexFunc(entries, func(e forge.Status) bool { return e.Name == "CI / pass (pull_request)" && e.Conclusion == success })
 		kept := checks.Newest(entries)["CI / pass (pull_request)"]
 		if (kept.Conclusion == success) != test.ignored || test.ignored != (at >= 0 && entries[at].ID == kept.ID) ||
-			!slices.Equal(requests, []string{"15", "ci.yml"}) {
+			test.ignored && !slices.Equal(requests, both) || len(requests) > len(both) {
 			t.Errorf("%s: %+v, requests %v", name, kept, requests)
 		}
 	}
@@ -224,8 +268,8 @@ func TestCapturedClosed(t *testing.T) {
 	}{
 		"closing":                 {http.StatusOK, closingRun, true},
 		"closing, target":         {http.StatusOK, change(`"pull_request","event_payload"`, `"pull_request_target","event_payload"`), true},
-		"target, another commit":  {http.StatusOK, strings.Replace(change(`"pull_request","event_payload"`, `"pull_request_target","event_payload"`), sha, strings.Repeat("b", 40), 1), true},
-		"another commit":          {http.StatusOK, change(sha, strings.Repeat("b", 40)), false},
+		"target, another commit":  {http.StatusOK, strings.Replace(change(`"pull_request","event_payload"`, `"pull_request_target","event_payload"`), sha, other, 1), true},
+		"another commit":          {http.StatusOK, change(sha, other), false},
 		"another action":          {http.StatusOK, change(`\"closed`, `\"reopened`), false},
 		"another event":           {http.StatusOK, change(`"pull_request","event_payload"`, `"push","event_payload"`), false},
 		"a branch":                {http.StatusOK, change(`"#1"`, `"main"`), false},
@@ -235,7 +279,7 @@ func TestCapturedClosed(t *testing.T) {
 		"the run is not readable": {http.StatusBadGateway, closingRun, false},
 	} {
 		var requests []string
-		entries, err := closedCapture(t, test.code, test.run, list("1", closedRun), &requests).Statuses(t.Context(), "example/widget", sha)
+		entries, err := closedCapture(t, test.code, test.run, strings.Replace(test.run, "{", `{"total_count":1,`, 1), &requests).Statuses(t.Context(), "example/widget", sha)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -257,12 +301,44 @@ func TestCapturedClosed(t *testing.T) {
 			// skipped entries have no finished result below.
 			want := []string{"15"}
 			if test.ignored {
-				want = append(want, "ci.yml")
+				want = both
 			}
 			if !slices.Equal(requests, want) {
 				t.Errorf("runs read: %v", requests)
 			}
 		})
+	}
+}
+
+// A server that ignores the filters of the list changes no answer.
+func TestClosingFiltersIgnored(t *testing.T) {
+	run := func(index int, workflow, head, action string) string {
+		return fmt.Sprintf(`{"id":%[1]d,"index_in_repo":%[1]d,"workflow_id":%[2]q,"commit_sha":%[3]q,"prettyref":"#1",`+
+			`"trigger_event":"pull_request","event_payload":"{\"action\":\"%[4]s\",\"pull_request\":{\"head\":{\"sha\":\"%[3]s\"}}}"}`,
+			index, workflow, head, action)
+	}
+	closing := run(2, "ci.yml", sha, "closed")
+	others := run(4, "a.yml", sha, "opened") + "," + run(3, "ci.yml", strings.Repeat("b", 40), "opened")
+	for list, want := range map[string]string{
+		others + "," + closing: success,
+		others:                 skipped, // The page ends above the closing run.
+	} {
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.Contains(r.URL.Path, "/statuses/"):
+				w.Header().Set("X-Total-Count", "2")
+				io.WriteString(w, `[{"id":1,"context":"a","status":"success","description":"","target_url":"","creator":null},`+
+					`{"id":2,"context":"a","status":"skipped","description":"","target_url":"/o/r/actions/runs/2/jobs/0","creator":null}]`)
+			case r.URL.Query().Has("run_number"):
+				io.WriteString(w, `{"workflow_runs":[`+closing+`]}`)
+			default:
+				io.WriteString(w, `{"total_count":3,"workflow_runs":[`+list+`]}`)
+			}
+		})
+		got, err := c.Statuses(t.Context(), "o/r", sha)
+		if err != nil || checks.Newest(got)["a"].Conclusion != want {
+			t.Errorf("want %s: %+v %v", want, got, err)
+		}
 	}
 }
 
@@ -312,7 +388,7 @@ func closingForge(t *testing.T, code map[string]int, entries ...[2]string) *Clie
 			return
 		}
 		read := "run"
-		if query.Has("head_sha") {
+		if query.Has("workflow_id") {
 			read = "list"
 		}
 		if code[read] != 0 {

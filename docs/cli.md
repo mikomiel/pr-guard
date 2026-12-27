@@ -433,7 +433,8 @@ backend process, and the cursor is all that the next one needs.
 
 - With [`"until":"settled"`](contract.md#waiting-until-settled), the event is `settled`
   as soon as the pull request is not open, or its [`next_step`](#next-step) is known and
-  is not `wait`.
+  is not `wait`. A required check whose closing run cannot be read, see below, holds
+  up the second case for every step.
 - Without `until`, the event is `ci_completed` for a job that ended, on Forgejo only.
   `run` and `attempt` are those of [`ci_status`](#runs-and-log-excerpts). The backend
   reports the current result of each check name, the oldest first. A check without
@@ -560,10 +561,13 @@ commit statuses. For GitHub, also read [its rules](#results-on-github).
   reads the run and needs the action `closed` in it. This is the closing of any pull
   request with this head. The `pending` results of that run go with it, for example of
   a job that needs another one. Forgejo writes no new result for a job that is skipped
-  again. So pr-guard also reads the later runs of the same workflow for this head. If
-  one of them is not of a closing, for example after a reopen, the skipped result
-  counts. Every other skipped result counts as the newest one, also if the runs cannot
-  be read.
+  again. So pr-guard also reads the newest 50 runs of the same workflow file for the
+  same pull request, and the newest 50 for this head. The skipped result counts if one
+  of them is later than the closing, was started by `pull_request` or
+  `pull_request_target` but not by a closing, and can have results of this head, for
+  example after a reopen. It also counts if a list does not go back to the run of the
+  closing. Every other skipped result counts as the newest one, also if the runs cannot
+  be read. So do the skipped results of a merge: its runs do not name the pull request.
 - A commit status names neither the pull request nor its base. A result of the same
   commit can come from another pull request.
 - Anyone who may write statuses can set a required name, also to `success`.

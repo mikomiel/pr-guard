@@ -129,12 +129,12 @@ func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, rep
 	// The steps above release_hold do not depend on a hold.
 	case state.NextStep == contract.NextRefresh, state.NextStep == contract.NextFixChecks,
 		state.NextStep == contract.NextAddressReview:
-		return state, nil
-	case err == nil: // The step stays, but a result that was not read is not final.
-		return state, unreadRequired(statuses, repository)
+		err = nil
+	case err != nil:
+		state.NextStep = ""
 	}
-	state.NextStep = ""
-	return state, err
+	// The step stays, but a result that was not read is not final.
+	return state, errors.Join(err, unreadRequired(statuses, repository))
 }
 
 // unreadRequired is why a result of a required check is not final, or nil.
