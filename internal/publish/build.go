@@ -101,6 +101,9 @@ func (w writer) build(ctx context.Context, req contract.PublishRequest) (draft, 
 	if state.Snapshot != req.Snapshot {
 		return draft{}, ErrStale
 	}
+	if len(state.Nested) > 0 {
+		return draft{}, refuse("the workspace has a nested repository, move or remove it first: %.200q", state.Nested[0])
+	}
 	named := slices.Sorted(slices.Values(req.Paths))
 	if err := sameNames(named, slices.Sorted(maps.Keys(state.Files)), "it is not a change", "a change is not named"); err != nil {
 		return draft{}, err
