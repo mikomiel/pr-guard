@@ -109,12 +109,13 @@ func (v *View) Report(ctx context.Context, git *gitcmd.Runner, tip string, check
 	if err != nil {
 		return contract.Report{}, err
 	}
-	// The content of another commit would not be in changes, but a publication
-	// would send it. A kill can leave HEAD at the publication below the last one.
-	if !v.Own(state.Head, v.entry.Publication) {
-		return contract.Report{}, ErrOtherHead
-	}
 	requirements := []contract.Requirement{}
+	// The content of another commit is not in changes, so the report names it: the
+	// snapshot also confirms it for a discard. A publication refuses it. A kill can
+	// leave HEAD at the publication below the last one.
+	if !v.Own(state.Head, v.entry.Publication) {
+		requirements = append(requirements, contract.Requirement{Name: otherHead(state.Head), Evidence: "failed"})
+	}
 	for _, name := range checks {
 		requirements = append(requirements, contract.Requirement{Name: name, Evidence: "missing"})
 	}
@@ -122,6 +123,13 @@ func (v *View) Report(ctx context.Context, git *gitcmd.Runner, tip string, check
 		Workspace: contract.Workspace{Repository: v.Repository, Base: v.Base, Handle: v.Handle},
 		Tip:       tip, Snapshot: state.Snapshot, Changes: state.Changes, Requirements: requirements,
 	}, nil
+}
+
+// otherHead is the requirement that a HEAD fails which pr-guard did not make. It is
+// longer than the name of a check can be, so no check has the same name.
+func otherHead(head string) string {
+	return "HEAD must be a commit that pr-guard made, but it is " + head + ". The changes do not show what is in " +
+		"that commit. publish does not send it, and retire with discard gives it up."
 }
 
 // Own reports whether pr-guard made head the commit of the workspace: the base,

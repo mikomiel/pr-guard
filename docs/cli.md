@@ -69,8 +69,9 @@ see its stderr:
 `--config FILE` selects the built-in backend. **It is experimental.** It reads the Forgejo
 server or [github.com](#github), as its [configuration file](#configuration-file) says,
 and it creates, lists, claims and previews [workspaces](#workspaces) for Forgejo
-repositories, [publishes](#publish) from them, [refreshes](#refresh) them, [holds](#holds)
-their pull requests and [retires](#retire) them. It needs Forgejo 17 or later. GitHub
+repositories, [publishes](#publish) from them, [refreshes](#refresh) them,
+[resolves](#resolve) a conflict, [holds](#holds) their pull requests and
+[retires](#retire) them. It needs Forgejo 17 or later. GitHub
 Enterprise Server is not supported. The plan is in
 [#106](https://github.com/mikomiel/pr-guard/issues/106). To set it up, follow the [quick
 start](quick-start.md).
@@ -93,8 +94,9 @@ printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
 | `wait_event` | [`ci_completed`](#waiting) on Forgejo, [`settled`](#waiting) or `timeout`. |
 
 Every other operation, except [`prepare`, `claim`, `preview`](#workspaces),
-[`publish`](#publish), [`refresh`](#refresh), [`hold` and `release_hold`](#holds) and
-[`retire`](#retire), is `refused` with `backend_unavailable` and has no effect.
+[`publish`](#publish), [`refresh`](#refresh), [`resolve`](#resolve),
+[`hold` and `release_hold`](#holds) and [`retire`](#retire), is `refused` with
+`backend_unavailable` and has no effect.
 
 ```sh
 printf '%s\n' '{"pull_request":7}' | ./pr-guard read --config /etc/pr-guard/config.toml workflow_status
@@ -136,12 +138,12 @@ processes, and you can try it with one request on stdin.
 
 With `--config`, `mcp` offers only the [workspace tools](contract.md#workspace-operations)
 that the built-in backend implements: `prepare`, `claim`, `preview`, `publish`, `refresh`,
-`hold`, `release_hold` and `retire`. `publish` and `refresh` can push, so they appear
-only if at least one repository has a [`secret_scan`](#checks), also `"off"`. `mcp` reads
-the file for this once, when it starts, so restart it after your first `secret_scan`. The
-others appear also without [`forge.hold_label`](#forge), and `hold` and `release_hold` are
-then refused. `doctor` reports `backend` as `program`. Its `ok` shows that the backend
-process answers, not that a forge works.
+`resolve`, `hold`, `release_hold` and `retire`. `publish`, `refresh` and `resolve` appear
+only if at least one repository has a [`secret_scan`](#checks), also `"off"`, because
+they can push. `mcp` reads the file for this once, when it starts, so restart it after
+your first `secret_scan`. The others appear also without [`forge.hold_label`](#forge), and
+`hold` and `release_hold` are then refused. `doctor` reports `backend` as `program`. Its
+`ok` shows that the backend process answers, not that a forge works.
 
 ### Workspaces
 
@@ -150,12 +152,13 @@ detached at the tip of `target_branch`, from a private clone below `state_dir`. 
 agent can edit its files. `lanes` lists the workspaces of the `principal`, `claim`
 makes a connection the holder of one, `preview` [reports its changes](#preview-the-changes),
 `publish` [commits and pushes them](#publish), `refresh`
-[brings in the target branch](#refresh) and `retire` [removes it](#retire).
+[brings in the target branch](#refresh), `resolve` [ends a held conflict](#resolve) and
+`retire` [removes it](#retire).
 
 - `prepare` needs [`[forge]`](#forge) with `kind = "forgejo"`, `state_dir`,
   `workspace_dir` and `principal`. With GitHub, `prepare`, `claim`, `preview`, `publish`,
-  `refresh` and `retire` are always refused. It fetches with the read token. With `mcp`,
-  `git` must be in `/usr/local/bin`, `/usr/bin` or `/bin`.
+  `refresh`, `resolve` and `retire` are always refused. It fetches with the read token.
+  With `mcp`, `git` must be in `/usr/local/bin`, `/usr/bin` or `/bin`.
 - `claim` and `lanes` need `state_dir` and `principal`. Without `state_dir`, `lanes`
   lists no workspace. With `state_dir` and no `principal`, `lanes` and therefore
   [`doctor`](#doctor) are refused.
@@ -213,10 +216,13 @@ uses the workspace. No other connection can claim it then.
 - `requirements` has each name of `checks` of the repository as `missing`, because
   `preview` runs no [check](#checks). Without such names it is empty. There are no
   `inputs`. A repository that is no longer configured gives `backend_unavailable`.
-- Commit nothing by hand in a workspace: `preview` then answers `requirements_not_met`,
-  also after a checkout or a merge by hand. The problem names no command that undoes it,
-  because the clone cannot tell where a commit comes from. Ask the operator. A commit that
-  `publish` or `refresh` made is not a commit by hand: `changes` then compares with it.
+- Commit nothing by hand in a workspace: `publish` and `refresh` then answer
+  `requirements_not_met`, also after a checkout or a merge by hand. `changes` compares with
+  `HEAD`, so it does not show what is in that commit. The first of the `requirements` is
+  then `failed` and names the commit. It names no command that undoes it, because the clone
+  cannot tell where a commit comes from. Ask the operator, or give the commit up with
+  [`discard`](#discard-the-work). A commit that `publish` or `refresh` made is not a commit
+  by hand.
 - A nested repository, such as one that `git init` made in a directory, is reported: each
   of its files is a `??` change, and its `.git` is one more. Git does not look into it, so
   this includes the files that your `.gitignore` names. If the directory itself is
@@ -295,19 +301,20 @@ secret_scan = "secrets"
 - If the remote branch has commits that the workspace does not have, `publish` does not
   merge them. [`refresh`](#refresh) takes them over, but not with uncommitted changes.
 
-Not yet:
-
 - Empty `paths` without a record of a publication are refused, also if the pull request
   is open.
+
+Not yet:
+
 - Without a [text command](#text-command), a later `publish` does not fill in a
   description that the forge lost during an interrupted create.
 
 #### Refresh
 
 [`refresh`](contract.md#refresh-and-resolve) brings the current target branch into a
-workspace when no conflict has to be solved. It never rebases and never forces. It needs
-what `preview` needs, a read token and a [choice about the secret scan](#checks), and a
-[`forge.write_token`](#forge) only when it pushes.
+workspace. It never rebases and never forces. It needs what `preview` needs, a read token
+and a [choice about the secret scan](#checks), and a [`forge.write_token`](#forge) only
+when it pushes.
 
 - It pushes only a branch that exists, so it creates no branch and no pull request.
   Without a remote branch, a fast-forward keeps your uncommitted files.
@@ -316,8 +323,14 @@ what `preview` needs, a read token and a [choice about the secret scan](#checks)
   in the workspace is pushed only after the same checks.
 - With a [text command](#text-command), a push also replaces the description of the open
   pull request. The title stays.
-- `conflicted` lists `paths` and changes nothing. The built-in backend has no `resolve`
-  yet, so prepare a new workspace and make your changes there.
+- A conflict between commits gives `resolving`: the files of the workspace hold the
+  merge, with markers in text conflicts, and `HEAD` does not move. A file that has a
+  directory or another type in its place has the name `path~commit`. Until
+  [`resolve`](#resolve) ends the merge, the workspace is `unresolved`. A repeat returns
+  the same merge. If the target branch has moved, it is refused with
+  `requirements_not_met` and changes nothing: abort, then refresh again.
+- `conflicted` lists `paths` and changes nothing: uncommitted changes of tracked files
+  are where the target branch changes them.
 - `refused` with `local_changes`: the workspace has a remote branch and uncommitted
   changes, or an ignored or untracked file is where the target branch has one.
 - After an uncertain result or a lost reply, call `refresh` again. Until its push is
@@ -325,6 +338,26 @@ what `preview` needs, a read token and a [choice about the secret scan](#checks)
   or `publish` changes that. A `publish` of new changes on top pushes the merge too.
   `refresh` first finishes an interrupted merge, also if the pull request has closed
   since. If it cannot do that safely, it is `refused` with `unresolved`: ask the operator.
+
+#### Resolve
+
+[`resolve`](contract.md#refresh-and-resolve) ends the merge that `refresh` holds. So far
+the built-in backend only has `abort`. `complete` is refused with `backend_unavailable`.
+
+- `abort` brings back `HEAD`, index and files as before the merge. It gives up every edit
+  in the files of the merge and reads nothing from the forge, so it works also after the
+  pull request has closed.
+- If another file has changed, or a new file exists that Git does not ignore, `abort`
+  changes nothing: `local_changes`. Undo or move that change. The same holds for an
+  ignored file where `abort` has to restore a file.
+- After a lost reply, call `abort` again. `requirements_not_met` then says that no merge
+  is held.
+- If an `abort` was stopped while it wrote, `refresh` first finishes it and then merges
+  again. If you have since edited a restored file or staged a file of the merge, `refresh`
+  and `abort` change nothing: `local_changes`. Save your change and undo it, also in the
+  index.
+- Do not commit during a held merge. After a commit by hand, `refresh` and `resolve` are
+  refused and name no command that undoes it: ask the operator.
 
 #### Holds
 
@@ -380,7 +413,8 @@ what `preview` needs, a read token and a [choice about the secret scan](#checks)
   confirm the comment, the outcome is `uncertain` and the label stays. Repeat the
   request. The forge can notify people whom the reason mentions.
 - A workspace with an unfinished write refuses both with `unresolved`. Finish an
-  unfinished publication with `publish` and an interrupted refresh with `refresh` first.
+  unfinished publication with `publish`, an interrupted refresh with `refresh` and a held
+  merge with [`resolve`](#resolve) first.
 - What keeps a held pull request from being merged is your setup: the merge queue or
   the people who merge must respect the label.
 
@@ -428,6 +462,10 @@ finishes the merge. While its push is not confirmed, `retire` without `discard` 
 `refresh` confirms the push. If the pull request has closed, it no longer pushes, so give
 the merge up with `discard`.
 
+A merge with conflicts that `refresh` holds also gives `unresolved`, and `discard` does not
+end it either. End it with [`resolve`](#resolve) and `abort`, which works also after the
+pull request has closed. Then call `retire` again.
+
 Without `discard`, an unfinished publication gives `unresolved`, unless its commit is on
 the remote branch or has landed in the target branch. Finish it with `publish` first. That
 holds also if you have moved `HEAD` away from the commit: `publish` with empty `paths` then
@@ -463,10 +501,9 @@ A link is deleted, and what it points to stays and is not looked at.
 ##### Discard the work
 
 `discard` is the `snapshot` of a [`preview`](#preview-the-changes). If the workspace or
-the remote branch changed since, the answer is `stale_revision`. `preview` gives no
-snapshot while `HEAD` has a commit that was [made by hand](#preview-the-changes). Ask the
-operator. `git reset --soft` to the `base` keeps the files, and the archive still gets the
-commit, which the reflog names.
+the remote branch changed since, the answer is `stale_revision`. The snapshot also covers a
+commit that was [made by hand](#preview-the-changes). `changes` does not show what is in it,
+so look at the commit first. The archive gets it if it exists only in the workspace.
 
 Before it removes the workspace, pr-guard writes an archive to
 `archives/<name>.tar` below `state_dir`, readable only by its account. `kept` names it
@@ -556,6 +593,10 @@ your account can, also the token files. The agent can write every file of the wo
 and the Git configuration of its clone, so Git in this directory can run a program that
 the agent has set. `run` is not a sandbox.
 
+`run` does not start in a workspace that holds a merge. A program can commit or change
+the index there, and then `abort` could not bring back what was there. End the merge with
+[`resolve`](#resolve) first.
+
 While it runs, `claim` and every write to this workspace get `busy`, also after the
 lease has ended. `run` changes no holder, lease or record. If the connection of the
 holder ends during this time, its lease is not released and ends by itself.
@@ -576,7 +617,8 @@ a script or under `nohup`. An ignored `SIGQUIT` or `SIGTERM` does not: the progr
 default action. If it does not start
 the program, it writes one `pr-guard:` line to stderr. It exits with 2 for a wrong
 command and otherwise with 3, for example if a write is running, another program holds
-the lock, the handle is unknown or the workspace has no complete directory.
+the lock, the handle is unknown, the workspace holds a merge or it has no complete
+directory.
 
 #### Keep the Git configuration
 
@@ -694,7 +736,7 @@ permission to merge.
 
 | `next_step` | When |
 | --- | --- |
-| `refresh` | On GitHub, the pull request has a conflict (`mergeable` is `false`). |
+| `refresh` | A workspace of the `principal` for the pull request [holds a merge](#refresh): `refresh` returns it, and [`resolve`](#resolve) ends it. Or, on GitHub, the pull request has a conflict (`mergeable` is `false`). |
 | `fix_checks` | A required check failed. |
 | `address_review` | A review asks for changes, is not dismissed, and its author did not approve or ask for changes later, also not in a review that is dismissed now. A comment does not replace it. A review of the current head is answered only by a review of that head. After a push it still counts, unless a review of its author was requested again. |
 | `release_hold` | Nothing above, and the `principal` has a [hold](#holds) on the pull request. |
@@ -732,17 +774,17 @@ permission to merge.
   only `refresh`, `fix_checks` and `address_review` still appear.
 - On GitHub, `release_hold` does not occur. `workflow_status` reads no holds and no
   labels there, so a pull request with a label that holds it can get `ask_maintainer`.
-- On Forgejo, `refresh` does not occur yet: Forgejo does not say which pull request has
-  a conflict.
+- On Forgejo, `refresh` occurs only for a held merge: Forgejo does not say which pull
+  request has a conflict.
 
-`next_step` is absent for a closed or merged pull request, and if pr-guard cannot read
-all reviews and checks. On GitHub, it is also absent while GitHub computes whether
-there is a conflict. On Forgejo, it is absent while Forgejo does not say that the pull
-request can be merged without a conflict. That is so for a conflict, while Forgejo
-still looks for one and for **every draft**. It is also absent while the ref
-`refs/pull/<number>/head` is not at the head of the pull request, for example right
-after a push. This check does not catch every case: for a moment after a push, the
-step on Forgejo can still use the conflict state and the time of the earlier head.
+`next_step` is absent for a closed or merged pull request, and if pr-guard cannot read all
+reviews and checks. On GitHub, it is also absent while GitHub computes whether there is a
+conflict. On Forgejo, it is absent while Forgejo does not say that the pull request can be
+merged without a conflict, unless a workspace holds the merge. That is so for a conflict,
+while Forgejo still looks for one and for **every draft**. It is also absent while the ref
+`refs/pull/<number>/head` is not at the head of the pull request, for example right after
+a push. This check does not catch every case: for a moment after a push, the step on
+Forgejo can still use the conflict state and the time of the earlier head.
 
 ### Required checks
 
@@ -1076,6 +1118,84 @@ case $? in
 *) exit 1 ;; # grep failed, so nothing is known.
 esac
 ```
+
+#### Scan with Gitleaks
+
+This example runs [Gitleaks 8.30.1](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1)
+on the files, also binary ones, on their paths, on the commit objects and on the texts.
+It needs Python 3. Test it again before you use another version of Gitleaks. The command
+names the program and its settings:
+
+```toml
+command = ["/usr/local/bin/scan", "/usr/local/bin/gitleaks", "/etc/pr-guard/gitleaks.toml"]
+```
+
+The settings are your own file, outside every workspace. This one has the rules of Gitleaks:
+
+```toml
+[extend]
+useDefault = true
+```
+
+```python
+#!/usr/bin/python3 -I
+import json
+import os
+import subprocess
+import sys
+
+gitleaks, settings = sys.argv[1:]
+request = json.load(sys.stdin)
+parts = [(text["field"], text["file"]) for text in request.get("texts", [])]
+paths, files = [], {}
+for commit in request["commits"]:
+    parts.append(("commit " + commit["id"], commit["file"]))
+    for change in commit["changes"]:
+        paths.append(change["path"])
+        if "file" in change:
+            files.setdefault(change["file"], change["path"])
+parts += [(path, file) for file, path in files.items()]
+with open("paths", "w", encoding="utf-8") as out:
+    out.write("\n".join(paths))
+parts.append(("a path", "paths"))
+
+# Gitleaks skips a file whose first 100 kB look like a binary type, so each copy
+# starts with more text than that. In a binary file a rule can miss the end of a
+# secret, so each byte that is not printable ASCII becomes a new line there.
+lead = b"text\n\n" * 20000
+lines = bytes(b if 32 <= b < 127 else 10 for b in range(256))
+os.mkdir("scan")
+for number, (_, file) in enumerate(parts):
+    with open(file, "rb") as source, open(f"scan/{number}", "wb") as copy:
+        content = source.read()
+        copy.write(lead + (content.translate(lines) if b"\0" in content else content))
+
+# Only the file of the operator has settings. A comment in the content allows nothing.
+run = subprocess.run(
+    [gitleaks, "dir", "scan", "--config", settings, "--ignore-gitleaks-allow",
+     "--redact=100", "--no-banner", "--exit-code=23", "--report-format=json", "--report-path=-"],
+    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+if run.returncode == 0:
+    answer = {"result": "passed"}
+elif run.returncode == 23:
+    # Of the report, use only the names of the copies.
+    found = {parts[int(os.path.basename(f["File"]))][0] for f in json.loads(run.stdout)}
+    if "a path" in found:
+        found = {"a path"}  # The path itself can be the secret.
+    answer = {"result": "refused", "text": "a secret in " + ", ".join(sorted(found))[:300]}
+else:
+    sys.exit(1)  # Gitleaks failed, so nothing is known.
+json.dump({"version": 1, **answer}, sys.stdout)
+```
+
+- The copies have numbers as names, so a `.gitleaks.toml` or `.gitleaksignore` of the
+  commit is only content. For the same reason, a rule or an exception for certain file
+  names has no effect, for example the rule for `.p12` files.
+- The refusal names paths, commits or fields. pr-guard drops this text for `secret_scan`
+  and keeps it for another check.
+- It does not find a secret in a compressed file or in UTF-16 text.
+- Each file needs 120 kB more disk space during the scan. A commit with thousands of
+  files can need more than the time limit, and that is no pass.
 
 ### Text command
 

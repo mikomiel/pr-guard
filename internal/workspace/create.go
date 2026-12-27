@@ -78,6 +78,10 @@ type record struct {
 	PullRequest int64    `json:"pull_request,omitzero"`
 	Head        string   `json:"head,omitzero"`
 	Removal     *removal `json:"removal,omitzero"` // Unresolved is set with it.
+	// The server confirmed that a publication created the remote branch. False
+	// means that it is not proven, as in an older record. It does not say that the
+	// branch is still the same one.
+	BranchCreated bool `json:"branch_created,omitzero"`
 }
 
 // Pending is the record of a publication. It is stored before the first effect,

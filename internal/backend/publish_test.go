@@ -299,7 +299,7 @@ func (f *publishing) api(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(answer)
 }
 
-// snapshot is that of the workspace for a tip, also where preview refuses.
+// snapshot is that of the workspace for any tip.
 func (f *publishing) snapshot(tip string) string {
 	f.t.Helper()
 	bin, err := exec.LookPath("git")
@@ -491,7 +491,11 @@ func TestPublishRefused(t *testing.T) {
 		f.nothing(f.publish("one", f.request()), reply)
 	}
 
+	// Without a record, empty paths do not confirm an open pull request either.
 	f.put(filepath.Join(f.dir, "a.txt"), "content\n")
+	f.pulls = []fakePull{{branch: f.handle, head: other}}
+	f.nothing(f.publish("one", finishing(f.request())), `"requirements_not_met"`, "no record")
+
 	f.pulls = []fakePull{{branch: f.handle, head: other}, {branch: f.handle, head: other}}
 	f.nothing(f.publish("one", f.request()), `"ambiguous_match","field":"handle"`)
 }
@@ -841,12 +845,24 @@ func TestPublishOnOtherHead(t *testing.T) {
 	head := f.remote()
 	f.out("-C", f.dir, "-c", "user.name=a", "-c", "user.email=a@example.com",
 		"commit", "-q", "--allow-empty", "-m", "own")
-	const other = "HEAD is not the commit"
-	want(t, call(t, f.loaded(), "one", "preview", `{"handle":"`+f.handle+`"}`), other)
 	f.put(filepath.Join(f.dir, "a.txt"), "more\n")
-	r := contract.PublishRequest{Handle: f.handle, Base: f.base, ExpectedTip: head, Snapshot: f.snapshot(head),
-		Paths: []string{"a.txt"}, Title: "Change the file"}
-	want(t, f.publish("one", r), other)
+	r := f.request() // With the snapshot of a preview.
+	want(t, f.publish("one", r), "HEAD is not the commit")
+	want(t, f.publish("one", finishing(r)), "is not the recorded one")
+	if f.remote() != head || f.pushes != 1 {
+		t.Error("pushed", f.remote(), f.pushes)
+	}
+
+	// Below it, an unfinished publication is finished without it.
+	f = newPublishing(t)
+	f.stop("committed", f.request())
+	head = f.head()
+	f.git("-C", f.dir, "-c", "user.name=a", "-c", "user.email=a@example.invalid",
+		"commit", "-q", "--allow-empty", "-m", "own")
+	want(t, f.publish("one", finishing(f.request())), `"outcome":"ok"`, `"commit":"`+head+`"`)
+	if f.remote() != head {
+		t.Error("another commit is on the branch", f.remote())
+	}
 }
 
 // No commit is made while another ref can take the place of the branch.

@@ -351,39 +351,50 @@ func TestPreviewMovedDuringTip(t *testing.T) {
 	}
 }
 
-// A commit by hand would hide its files from changes. The refusal names no command:
-// the clone cannot tell a commit of the workspace from a newer one of the target
-// branch, and a reset would give the files of that one to the workspace.
+// The changes do not show a commit by hand, so the report names it. It gives no
+// command: the clone cannot tell a commit of the workspace from a newer one of the
+// target branch, and a reset would give the files of that one to the workspace.
 func TestPreviewOtherHead(t *testing.T) {
-	f, cfg, handle, argument, dir := lane(t)
-	base := reported(t, cfg, "one", argument).Base
-	refused := func(name, text string) {
+	f, cfg, _, argument, dir := lane(t)
+	cfg.Repositories[0].Checks = []string{"secrets"}
+	base := reported(t, cfg, "one", argument)
+	seen := map[string]bool{base.Snapshot: true}
+	other := func(name string) {
 		t.Helper()
-		f.setLease(handle, time.Minute)
-		got := call(t, cfg, "one", "preview", argument)
-		if !strings.Contains(got, `"reason":"requirements_not_met"`) || !strings.Contains(got, text) || strings.Contains(got, "git ") {
-			t.Error(name, got)
+		out, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
+		if err != nil {
+			t.Fatal(err)
 		}
-		if f.leaseEnd(handle).After(time.Now().Add(time.Minute)) {
-			t.Error(name, "renewed by a refused preview")
+		got := reported(t, cfg, "one", argument)
+		if len(got.Changes) != 0 || len(got.Requirements) != 2 || got.Requirements[1] != base.Requirements[0] {
+			t.Fatal(name, got.Changes, got.Requirements)
+		}
+		if seen[got.Snapshot] {
+			t.Error(name, "the snapshot is not new")
+		}
+		seen[got.Snapshot] = true
+		first := got.Requirements[0]
+		// A check with the same name would make the report invalid.
+		if first.Evidence != "failed" || !strings.Contains(first.Name, strings.TrimSpace(string(out))) ||
+			strings.Contains(first.Name, "git ") || len(first.Name) <= config.MaxCheckName {
+			t.Error(name, first)
 		}
 	}
-	const other = "HEAD is not the commit that the workspace is based on, ask the operator"
 	f.git("-C", dir, "checkout", "--quiet", "--detach", "HEAD~1")
-	refused("older:", other)
+	other("older:")
 	// The clone does not know that this commit is from the target branch.
 	write(t, filepath.Join(f.root, "seed", "a"), "upstream\n")
 	f.git("-C", "seed", "commit", "--quiet", "-am", "upstream")
 	f.git("-C", "seed", "push", "--quiet", "../owner/name.git", "main")
 	f.git("-C", dir, "fetch", "--quiet", filepath.Join(f.root, "owner", "name.git"), "main")
 	f.git("-C", dir, "checkout", "--quiet", "--detach", "FETCH_HEAD")
-	refused("upstream:", other)
-	f.git("-C", dir, "checkout", "--quiet", "--detach", base)
+	other("upstream:")
+	f.git("-C", dir, "checkout", "--quiet", "--detach", base.Base)
 	write(t, filepath.Join(dir, "a"), "committed\n")
 	f.git("-C", dir, "commit", "--quiet", "-am", "by hand")
-	refused("by hand:", other)
+	other("by hand:")
 	f.git("-C", dir, "checkout", "--quiet", "--orphan", "new")
-	refused("orphan:", "HEAD is not a commit")
+	want(t, call(t, cfg, "one", "preview", argument), `"reason":"requirements_not_met"`, "HEAD is not a commit")
 }
 
 // The adapter drops a reply over its limit.

@@ -284,7 +284,7 @@ func TestPush(t *testing.T) {
 	}))
 	// Only the push holds the lock file.
 	for line := range strings.Lines(string(log)) {
-		if strings.HasPrefix(line, "kept ") != strings.Contains(line, " push --porcelain --quiet ") {
+		if strings.HasPrefix(line, "kept ") != strings.Contains(line, " push --porcelain ") {
 			t.Error("lock file:", line)
 		}
 	}
@@ -799,6 +799,39 @@ func TestPushResult(t *testing.T) {
 			}
 			if test.missing && f.onServer("topic") == f.d.Commit {
 				t.Error("the commit is on the server")
+			}
+		})
+	}
+}
+
+// Only the reply of the server proves who made the branch, not what a read finds.
+func TestPushCreated(t *testing.T) {
+	for name, test := range map[string]struct {
+		arrange func(f *pushFixture)
+		want    int
+	}{
+		"a new branch": {func(*pushFixture) {}, 1},
+		"an existing branch": {func(f *pushFixture) {
+			f.publish(f.base, "topic")
+			f.d.Expected = f.base
+		}, 0},
+		"another client makes the branch before the push": {func(f *pushFixture) {
+			f.advertise = func() { f.git(f.server, "update-ref", "refs/heads/topic", f.base) }
+		}, 0},
+		"lost reply": {func(f *pushFixture) { f.receive = f.abort(func() {}) }, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPush(t)
+			f.d.Commit = f.commit("b", "two\n")
+			f.fetch()
+			test.arrange(f)
+			created := 0
+			f.d.Created = func() { created++ }
+			f.sync.Store(true)
+			f.push(t.Context(), f.d.Commit, nil)
+			f.sync.Load()
+			if created != test.want || f.pushes.Load() != 1 {
+				t.Errorf("created %d times in %d pushes, want %d", created, f.pushes.Load(), test.want)
 			}
 		})
 	}

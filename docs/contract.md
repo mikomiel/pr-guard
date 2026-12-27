@@ -284,7 +284,7 @@ For `refused`:
 | `not_holder` | Your connection does not [hold](#holder-and-lease) the workspace. | | Claim it, then look at its current state. |
 | `held` | Another connection holds the workspace and its lease has not ended. | | Leave the files alone. Claim again later. |
 | `busy` | A write to the workspace is running, or a program still uses its files. | | Try again later. |
-| `unresolved` | An earlier write to the workspace has no confirmed end. | | If a `refresh` has left a merge or an unconfirmed push, [finish it](#refresh-and-resolve). For a publication, see [how to finish it](#an-unfinished-publication). Do not repeat another write. |
+| `unresolved` | An earlier write to the workspace has no confirmed end. | | If a `refresh` has left a merge or an unconfirmed push, or holds a conflict, [finish it](#refresh-and-resolve). For a publication, see [how to finish it](#an-unfinished-publication). Do not repeat another write. |
 
 The last ten are only for [workspace operations](#workspace-operations).
 
@@ -549,10 +549,11 @@ With a [backend program](#backend-programs), the MCP server also offers the tool
 `prepare`, `claim`, `preview`, `publish`, `hold`, `release_hold`, `refresh`, `resolve` and
 `retire`. With [`--config`](cli.md#built-in-backend), it offers only those that the
 built-in backend implements, so far `prepare`, `claim`, `preview`, `publish`, `refresh`,
-`hold`, `release_hold` and [`retire`](cli.md#retire). It offers `publish` and `refresh` only
-if a repository has a choice about the secret scan. They have no command line form. The
-[ownership design](design/ownership-recovery.md) explains why the rules below exist. A
-backend must check these conditions in this order, before those of the operation itself:
+`resolve`, `hold`, `release_hold` and [`retire`](cli.md#retire). It offers `publish`,
+`refresh` and `resolve` only if a repository has a choice about the secret scan. They have
+no command line form. The [ownership design](design/ownership-recovery.md) explains why
+the rules below exist. A backend must check these conditions in this order, before those
+of the operation itself:
 
 | Condition | Reason |
 | --- | --- |
@@ -579,7 +580,7 @@ above. `problems` says what to do.
 | The target branch was rewritten: its new tip does not contain a tip that the backend has seen. Each operation that needs the current target branch refuses, before it compares `base` or another commit ID with the tip. The backend never forces its old ref forward. | `refused`, `requirements_not_met`. A problem names the branch. The operator must deal with it. |
 | A check command or a scan could not run: a crash, a time limit or an invalid answer. | `preview`: `ok`, and the requirement is `missing`. A write: `refused`, `backend_unavailable`, and a problem names the check. It never passes. |
 | A check command or a scan ran and refused the change. | `preview`: `ok`, and the requirement is `failed`. A write: `refused`, `requirements_not_met`, and a problem has its text. |
-| `publish`, `refresh` and `resolve`: the backend requires a secret scan choice for each repository, and the operator has made none. | `refused`, `backend_unavailable`. A problem names the repository. |
+| `publish`, `refresh` and `resolve` with `complete`: the backend requires a secret scan choice for each repository, and the operator has made none. | `refused`, `backend_unavailable`. A problem names the repository. |
 | `retire` with `discard`, and the backend cannot discard yet. | `invalid_request`, `invalid_value` for `discard`, for every snapshot. |
 | A merge, fast-forward, checkout or `abort` would overwrite or remove an ignored or untracked file. | Nothing changes. `refused`, `local_changes`, and a problem names the file. See the one [exception](#files-in-the-way). |
 
@@ -723,6 +724,12 @@ A program answers, for example:
     with 1 to 4,000 characters and not blank. It has no effect until the client
     sends it.
 
+The current commit of the workspace can be one that the backend did not make, and
+`changes` can lack what is in it. If `publish` refuses such a commit, the backend says
+so in a requirement that is `failed`: its `name` tells that there is such a commit.
+The `snapshot` confirms that commit too, so look at it before you send
+[`discard`](#retire).
+
 An input never asks for a permission. Only the operator can give one, outside this
 contract. The client sends the values with [`publish`](#publication).
 
@@ -741,9 +748,9 @@ Run `go test -race ./internal/backend ./internal/workspace -run
 'TestPreview|TestChanges|TestSnapshot|TestRefused|TestNested'`. The
 [built-in backend](../internal/workspace/snapshot.go) reports each configured check
 as `missing` and has no inputs. It runs the checks during `publish`. It reports the
-tip if it can read the remote branch. It compares against HEAD,
-which must be the prepared commit or the
-[recorded one](#an-unfinished-publication). It reports a rename only for a staged
+tip if it can read the remote branch. It compares against HEAD.
+If that is neither the prepared commit nor one that `publish` or `refresh` made, the first
+requirement is `failed` and names the commit. It reports a rename only for a staged
 removal and addition with the same content. Other moves appear as separate removal
 and addition entries. The snapshot covers HEAD, `tip`, index entries, status and
 working files. It grants no permission: a publisher must recheck the current state
@@ -857,8 +864,9 @@ If no time is left for the push after the commit, the answer is `refused` with
 `backend_unavailable`: nothing was sent. A problem names the step that used the time. The
 publication is unfinished.
 
-Without a record, empty `paths` can only confirm a pull request that already exists.
-Otherwise the answer is `requirements_not_met`.
+Without a record, empty `paths` can only confirm a pull request that already exists. A
+backend can also refuse that. In every other case, and for that refusal, the answer is
+`requirements_not_met`. The built-in backend always refuses.
 
 Run `go test -race ./internal/backend ./internal/publish`. The
 [built-in backend](../internal/backend/publish.go) publishes to a local bare remote and

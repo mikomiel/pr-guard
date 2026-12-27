@@ -41,7 +41,8 @@ the client, or the agent can go around pr-guard.
   [built-in backend](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md#built-in-backend)
   reads pull requests and checks from Forgejo or GitHub. For Forgejo repositories it
   also creates, lists, claims, previews and retires workspaces, publishes from them,
-  refreshes them without a conflict and holds their pull requests. The
+  refreshes them and holds their pull requests. It keeps a merge conflict in the
+  workspace, but can only abort that merge so far. The
   [rest of it](https://github.com/mikomiel/pr-guard/issues/106) is planned.
   Read [what it protects and what it does not](https://github.com/mikomiel/pr-guard/blob/main/docs/design/built-in-backend-trust.md)
   before you ever give it a token.

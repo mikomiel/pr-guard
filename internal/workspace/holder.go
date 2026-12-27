@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -22,6 +23,13 @@ var (
 	ErrNoDirectory = errors.New("the workspace has no complete directory")
 	ErrNotHolder   = errors.New("the connection does not hold the workspace")
 	ErrPending     = errors.New("an earlier write to the workspace is unresolved")
+	// ErrResolving is the ErrPending of a merge with conflicts that is held. Only a
+	// resolve ends it.
+	ErrResolving = fmt.Errorf("%w: a merge with conflicts is held", ErrPending)
+	// ErrHeldMerge keeps a program of the operator out: it can commit or change
+	// the index, and then abort cannot bring back what was there.
+	ErrHeldMerge = errors.New("the workspace holds an unfinished merge, which a program could make impossible " +
+		"to abort; end it with resolve first")
 
 	errDamaged = errors.New("a record of a workspace is damaged")
 )
@@ -66,6 +74,33 @@ func (r record) commits() []string {
 
 // unresolved reports whether an earlier write has no confirmed end.
 func (r record) unresolved() bool { return r.Unresolved || r.Merge != nil || r.Unpushed != "" }
+
+// holds reports whether a merge with conflicts waits for a resolve.
+func (r record) holds() bool { return r.Merge.Waiting() }
+
+// pending is the error of a write that an unfinished one stops.
+func (r record) pending() error {
+	if r.holds() {
+		return ErrResolving
+	}
+	return ErrPending
+}
+
+// HoldsMerge reports whether a workspace of the principal for this pull request
+// holds a merge with conflicts. It takes no lock, and a record that it cannot
+// read says nothing: the workspace can be one of another pull request.
+func HoldsMerge(stateDir, principal, repository string, number int64) bool {
+	records, err := store.Open(stateDir, recordKind)
+	if err != nil {
+		return false
+	}
+	defer records.Close()
+	names, _ := records.Names()
+	return slices.ContainsFunc(names, func(handle string) bool {
+		entry, err := owned(records, principal, handle)
+		return err == nil && entry.Repository == repository && entry.PullRequest == number && entry.holds()
+	})
+}
 
 // owned is load for one principal. It does not tell a foreign workspace from none.
 func owned(records *store.Dir, principal, handle string) (record, error) {
@@ -208,6 +243,9 @@ func Occupy(stateDir, workspaceDir, principal, handle string) (*store.Lock, stri
 	}
 	path := ""
 	entry, err := owned(records, principal, handle)
+	if err == nil && entry.Merge != nil && entry.Merge.Conflicts != nil {
+		err = ErrHeldMerge
+	}
 	if err == nil {
 		if path = location(workspaceDir, handle, entry); path == "" {
 			err = ErrNoDirectory
