@@ -97,6 +97,8 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 	defer t.lock.Close()
 	removing := t.entry.Removal
 	switch {
+	case t.entry.holds():
+		return none, ErrResolving
 	case t.entry.Merge != nil:
 		return none, ErrMerging
 	// No request ends an unfinished preparation.

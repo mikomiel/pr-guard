@@ -19,19 +19,19 @@ func (e OutsideError) Error() string {
 	return fmt.Sprintf("a file outside the merge has changed, the first is %.200q", e[0])
 }
 
-// EditedError names a file that has changed after a stopped abort restored it.
+// EditedError names a file that has changed since an abort was stopped.
 type EditedError string
 
 func (e EditedError) Error() string {
-	return fmt.Sprintf("a file has changed after a stopped abort restored it, the first is %.200q", string(e))
+	return fmt.Sprintf("a file has changed since an abort was stopped, the first is %.200q", string(e))
 }
 
 // Abort brings back HEAD, index and files as they were before the held merge. It
 // gives up edits in the files of the merge. It refuses if another file has
 // changed, or with an *InTheWayError if it would change a local file, and then
 // nothing has changed. A repeat finishes an abort that was interrupted, but
-// gives an EditedError for a change that is newer than the restore. The caller
-// has seen that a merge is held.
+// gives an EditedError for a change that can be newer than the restore. The
+// caller has seen that a merge is held.
 func (p *Publication) Abort(ctx context.Context, git *gitcmd.Runner) error {
 	m := *p.turn.entry.Merge
 	repo, f, err := p.held(ctx, git, m)
@@ -39,23 +39,22 @@ func (p *Publication) Abort(ctx context.Context, git *gitcmd.Runner) error {
 		return hideMerge(ctx, err)
 	}
 	// Git writes the index after the files. With the mark and the index at HEAD,
-	// Git has restored all files, and a difference on disk is newer work.
+	// Git has restored all files.
 	finished := m.Aborting && !slices.ContainsFunc(f.paths, func(name string) bool {
 		return f.unmerged[name] || f.index[name] != f.head[name]
 	})
-	// An interrupted hold can have written nothing, or everything but its stages.
-	restore := !finished && (m.Held || m.Aborting || f.staged(m.Conflicts))
-	if finished {
+	if m.Aborting {
 		for _, name := range f.paths {
-			same, err := f.disk(name, f.head[name])
-			if err != nil {
+			if newer, err := f.newer(name, finished); err != nil {
 				return hideMerge(ctx, err)
-			}
-			if !same {
+			} else if newer {
 				return EditedError(name)
 			}
 		}
-	} else if !restore {
+	}
+	// An interrupted hold can have written nothing, or everything but its stages.
+	restore := !finished && (m.Held || m.Aborting || f.staged(m.Conflicts))
+	if !finished && !restore {
 		before, err := f.all(f.head, f.same)
 		if err != nil {
 			return hideMerge(ctx, err)
@@ -80,6 +79,33 @@ func (p *Publication) Abort(ctx context.Context, git *gitcmd.Runner) error {
 	// The record needs the tree no more. A ref that stays does no harm.
 	git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", "-d", p.mergeRef()}})
 	return nil
+}
+
+// newer says whether a file can have work that is newer than a stopped abort:
+// content that is not from HEAD, nor, before the end of the restore, from the
+// merge.
+func (f *moveFiles) newer(name string, finished bool) (bool, error) {
+	if f.unmerged[name] {
+		return false, nil // The abort put the stage there, and Git has not ended.
+	}
+	head, tree, index := f.head[name], f.tree[name], f.index[name]
+	if finished {
+		tree = head
+	}
+	if index != head && index != tree {
+		return true, nil
+	}
+	// While a stage is left, Git can have written a part of a file that the index
+	// has from the merge.
+	if index != head && f.staged(f.paths) {
+		return false, nil
+	}
+	for _, want := range []entry{head, tree} {
+		if same, err := f.disk(name, want); err != nil || same {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // held reads a held merge that is as pr-guard left it outside of its files.
@@ -237,7 +263,7 @@ func (p *Publication) rehearse(ctx context.Context, git *gitcmd.Runner, repo git
 	return err
 }
 
-// staged says whether the index has stages of the conflicts.
-func (f *moveFiles) staged(conflicts []string) bool {
-	return slices.ContainsFunc(conflicts, func(name string) bool { return f.unmerged[name] })
+// staged says whether the index has stages of names.
+func (f *moveFiles) staged(names []string) bool {
+	return slices.ContainsFunc(names, func(name string) bool { return f.unmerged[name] })
 }

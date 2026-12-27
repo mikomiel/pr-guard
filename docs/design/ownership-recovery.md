@@ -8,8 +8,8 @@ leases. With a
 `resolve` and `retire` are tools and the adapter sends `release`. The
 [built-in backend](../cli.md#workspaces) implements `claim`, `release`, the leases, the
 part for #17 (`wait_event`), the part for #18 (`publish`) and `retire`, the part for
-#20, as [decided on 2026-12-24](#decided-on-2026-12-24). Of the part for #19 it
-implements only a `refresh` without a conflict.
+#20, as [decided on 2026-12-24](#decided-on-2026-12-24). It implements the part for
+#19 (`refresh` and `resolve`) without `complete`.
 
 ## Problem
 

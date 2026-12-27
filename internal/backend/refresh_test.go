@@ -70,18 +70,6 @@ func publishedOnce(t *testing.T) *publishing {
 	return f
 }
 
-// The name that Git gives to a file with a directory in its place is nowhere.
-func TestRefreshConflictedDirectory(t *testing.T) {
-	f := publishedOnce(t)
-	if err := os.Mkdir(filepath.Join(f.root, "seed", "a.txt"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	f.advance("a.txt/y", "below\n")
-	f.unmoved(func() {
-		f.refresh(`"outcome":"ok"`, `"state":"conflicted"`, `"paths":["a.txt"]`)
-	})
-}
-
 func TestRefreshFastForward(t *testing.T) {
 	f := newPublishing(t)
 	f.refresh(`"outcome":"ok"`, `"state":"current"`, `"base":"`+f.base+`"`, `"head":"`+f.base+`"`)
@@ -157,14 +145,6 @@ func TestRefreshRefused(t *testing.T) {
 		if f.content("a.txt") != "more\n" {
 			t.Error(f.content("a.txt"))
 		}
-	})
-	t.Run("conflict", func(t *testing.T) {
-		f := publishedOnce(t)
-		target := f.advance("a.txt", "theirs\n")
-		f.unmoved(func() {
-			f.refresh(`"outcome":"ok"`, `"state":"conflicted"`, `"paths":["a.txt"]`, `"base":"`+target+`"`)
-		})
-		want(t, f.lanes(), `"base":"`+f.base+`"`)
 	})
 	t.Run("both have commits", func(t *testing.T) {
 		f := publishedOnce(t)

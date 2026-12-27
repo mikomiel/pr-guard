@@ -18,6 +18,7 @@ import (
 	"github.com/mikomiel/pr-guard/internal/nextstep"
 	"github.com/mikomiel/pr-guard/internal/redact"
 	"github.com/mikomiel/pr-guard/internal/secret"
+	"github.com/mikomiel/pr-guard/internal/workspace"
 )
 
 // For all of one read, with the token. It is shorter than the 5 minutes of the
@@ -115,6 +116,11 @@ func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, rep
 		return state, err
 	}
 	state.Findings = findings(reviews, rev.Head, token.Reveal())
+	// Until it ends, every other step would be refused. The forge can have seen no
+	// conflict, or not say it.
+	if cfg.StateDir != "" && workspace.HoldsMerge(cfg.StateDir, cfg.Principal, repository.Alias, pull.Number) {
+		pull.Conflict = forge.ConflictFound
+	}
 	// Otherwise the step is absent for any statuses.
 	if pull.State != contract.StateOpen || pull.Conflict == forge.ConflictUnknown {
 		return state, nil

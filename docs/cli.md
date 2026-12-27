@@ -69,8 +69,9 @@ see its stderr:
 `--config FILE` selects the built-in backend. **It is experimental.** It reads the Forgejo
 server or [github.com](#github), as its [configuration file](#configuration-file) says,
 and it creates, lists, claims and previews [workspaces](#workspaces) for Forgejo
-repositories, [publishes](#publish) from them, [refreshes](#refresh) them, [holds](#holds)
-their pull requests and [retires](#retire) them. It needs Forgejo 17 or later. GitHub
+repositories, [publishes](#publish) from them, [refreshes](#refresh) them,
+[resolves](#resolve) a conflict, [holds](#holds) their pull requests and
+[retires](#retire) them. It needs Forgejo 17 or later. GitHub
 Enterprise Server is not supported. The plan is in
 [#106](https://github.com/mikomiel/pr-guard/issues/106). To set it up, follow the [quick
 start](quick-start.md).
@@ -93,8 +94,9 @@ printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
 | `wait_event` | [`ci_completed`](#waiting) on Forgejo, [`settled`](#waiting) or `timeout`. |
 
 Every other operation, except [`prepare`, `claim`, `preview`](#workspaces),
-[`publish`](#publish), [`refresh`](#refresh), [`hold` and `release_hold`](#holds) and
-[`retire`](#retire), is `refused` with `backend_unavailable` and has no effect.
+[`publish`](#publish), [`refresh`](#refresh), [`resolve`](#resolve),
+[`hold` and `release_hold`](#holds) and [`retire`](#retire), is `refused` with
+`backend_unavailable` and has no effect.
 
 ```sh
 printf '%s\n' '{"pull_request":7}' | ./pr-guard read --config /etc/pr-guard/config.toml workflow_status
@@ -136,12 +138,12 @@ processes, and you can try it with one request on stdin.
 
 With `--config`, `mcp` offers only the [workspace tools](contract.md#workspace-operations)
 that the built-in backend implements: `prepare`, `claim`, `preview`, `publish`, `refresh`,
-`hold`, `release_hold` and `retire`. `publish` and `refresh` can push, so they appear
-only if at least one repository has a [`secret_scan`](#checks), also `"off"`. `mcp` reads
-the file for this once, when it starts, so restart it after your first `secret_scan`. The
-others appear also without [`forge.hold_label`](#forge), and `hold` and `release_hold` are
-then refused. `doctor` reports `backend` as `program`. Its `ok` shows that the backend
-process answers, not that a forge works.
+`resolve`, `hold`, `release_hold` and `retire`. `publish`, `refresh` and `resolve` appear
+only if at least one repository has a [`secret_scan`](#checks), also `"off"`, because
+they can push. `mcp` reads the file for this once, when it starts, so restart it after
+your first `secret_scan`. The others appear also without [`forge.hold_label`](#forge), and
+`hold` and `release_hold` are then refused. `doctor` reports `backend` as `program`. Its
+`ok` shows that the backend process answers, not that a forge works.
 
 ### Workspaces
 
@@ -150,12 +152,13 @@ detached at the tip of `target_branch`, from a private clone below `state_dir`. 
 agent can edit its files. `lanes` lists the workspaces of the `principal`, `claim`
 makes a connection the holder of one, `preview` [reports its changes](#preview-the-changes),
 `publish` [commits and pushes them](#publish), `refresh`
-[brings in the target branch](#refresh) and `retire` [removes it](#retire).
+[brings in the target branch](#refresh), `resolve` [ends a held conflict](#resolve) and
+`retire` [removes it](#retire).
 
 - `prepare` needs [`[forge]`](#forge) with `kind = "forgejo"`, `state_dir`,
   `workspace_dir` and `principal`. With GitHub, `prepare`, `claim`, `preview`, `publish`,
-  `refresh` and `retire` are always refused. It fetches with the read token. With `mcp`,
-  `git` must be in `/usr/local/bin`, `/usr/bin` or `/bin`.
+  `refresh`, `resolve` and `retire` are always refused. It fetches with the read token.
+  With `mcp`, `git` must be in `/usr/local/bin`, `/usr/bin` or `/bin`.
 - `claim` and `lanes` need `state_dir` and `principal`. Without `state_dir`, `lanes`
   lists no workspace. With `state_dir` and no `principal`, `lanes` and therefore
   [`doctor`](#doctor) are refused.
@@ -309,9 +312,9 @@ Not yet:
 #### Refresh
 
 [`refresh`](contract.md#refresh-and-resolve) brings the current target branch into a
-workspace when no conflict has to be solved. It never rebases and never forces. It needs
-what `preview` needs, a read token and a [choice about the secret scan](#checks), and a
-[`forge.write_token`](#forge) only when it pushes.
+workspace. It never rebases and never forces. It needs what `preview` needs, a read token
+and a [choice about the secret scan](#checks), and a [`forge.write_token`](#forge) only
+when it pushes.
 
 - It pushes only a branch that exists, so it creates no branch and no pull request.
   Without a remote branch, a fast-forward keeps your uncommitted files.
@@ -320,8 +323,14 @@ what `preview` needs, a read token and a [choice about the secret scan](#checks)
   in the workspace is pushed only after the same checks.
 - With a [text command](#text-command), a push also replaces the description of the open
   pull request. The title stays.
-- `conflicted` lists `paths` and changes nothing. The built-in backend has no `resolve`
-  yet, so prepare a new workspace and make your changes there.
+- A conflict between commits gives `resolving`: the files of the workspace hold the
+  merge, with markers in text conflicts, and `HEAD` does not move. A file that has a
+  directory or another type in its place has the name `path~commit`. Until
+  [`resolve`](#resolve) ends the merge, the workspace is `unresolved`. A repeat returns
+  the same merge. If the target branch has moved, it is refused with
+  `requirements_not_met` and changes nothing: abort, then refresh again.
+- `conflicted` lists `paths` and changes nothing: uncommitted changes of tracked files
+  are where the target branch changes them.
 - `refused` with `local_changes`: the workspace has a remote branch and uncommitted
   changes, or an ignored or untracked file is where the target branch has one.
 - After an uncertain result or a lost reply, call `refresh` again. Until its push is
@@ -329,6 +338,26 @@ what `preview` needs, a read token and a [choice about the secret scan](#checks)
   or `publish` changes that. A `publish` of new changes on top pushes the merge too.
   `refresh` first finishes an interrupted merge, also if the pull request has closed
   since. If it cannot do that safely, it is `refused` with `unresolved`: ask the operator.
+
+#### Resolve
+
+[`resolve`](contract.md#refresh-and-resolve) ends the merge that `refresh` holds. So far
+the built-in backend only has `abort`. `complete` is refused with `backend_unavailable`.
+
+- `abort` brings back `HEAD`, index and files as before the merge. It gives up every edit
+  in the files of the merge and reads nothing from the forge, so it works also after the
+  pull request has closed.
+- If another file has changed, or a new file exists that Git does not ignore, `abort`
+  changes nothing: `local_changes`. Undo or move that change. The same holds for an
+  ignored file where `abort` has to restore a file.
+- After a lost reply, call `abort` again. `requirements_not_met` then says that no merge
+  is held.
+- If an `abort` was stopped while it wrote, `refresh` first finishes it and then merges
+  again. If you have since edited a restored file or staged a file of the merge, `refresh`
+  and `abort` change nothing: `local_changes`. Save your change and undo it, also in the
+  index.
+- Do not commit during a held merge. After a commit by hand, `refresh` and `resolve` are
+  refused and name no command that undoes it: ask the operator.
 
 #### Holds
 
@@ -384,7 +413,8 @@ what `preview` needs, a read token and a [choice about the secret scan](#checks)
   confirm the comment, the outcome is `uncertain` and the label stays. Repeat the
   request. The forge can notify people whom the reason mentions.
 - A workspace with an unfinished write refuses both with `unresolved`. Finish an
-  unfinished publication with `publish` and an interrupted refresh with `refresh` first.
+  unfinished publication with `publish`, an interrupted refresh with `refresh` and a held
+  merge with [`resolve`](#resolve) first.
 - What keeps a held pull request from being merged is your setup: the merge queue or
   the people who merge must respect the label.
 
@@ -431,6 +461,10 @@ finishes the merge. While its push is not confirmed, `retire` without `discard` 
 `unresolved`, unless the merge is on the remote branch or has landed in the target branch.
 `refresh` confirms the push. If the pull request has closed, it no longer pushes, so give
 the merge up with `discard`.
+
+A merge with conflicts that `refresh` holds also gives `unresolved`, and `discard` does not
+end it either. End it with [`resolve`](#resolve) and `abort`, which works also after the
+pull request has closed. Then call `retire` again.
 
 Without `discard`, an unfinished publication gives `unresolved`, unless its commit is on
 the remote branch or has landed in the target branch. Finish it with `publish` first. That
@@ -559,6 +593,10 @@ your account can, also the token files. The agent can write every file of the wo
 and the Git configuration of its clone, so Git in this directory can run a program that
 the agent has set. `run` is not a sandbox.
 
+`run` does not start in a workspace that holds a merge. A program can commit or change
+the index there, and then `abort` could not bring back what was there. End the merge with
+[`resolve`](#resolve) first.
+
 While it runs, `claim` and every write to this workspace get `busy`, also after the
 lease has ended. `run` changes no holder, lease or record. If the connection of the
 holder ends during this time, its lease is not released and ends by itself.
@@ -579,7 +617,8 @@ a script or under `nohup`. An ignored `SIGQUIT` or `SIGTERM` does not: the progr
 default action. If it does not start
 the program, it writes one `pr-guard:` line to stderr. It exits with 2 for a wrong
 command and otherwise with 3, for example if a write is running, another program holds
-the lock, the handle is unknown or the workspace has no complete directory.
+the lock, the handle is unknown, the workspace holds a merge or it has no complete
+directory.
 
 #### Keep the Git configuration
 
@@ -697,7 +736,7 @@ permission to merge.
 
 | `next_step` | When |
 | --- | --- |
-| `refresh` | On GitHub, the pull request has a conflict (`mergeable` is `false`). |
+| `refresh` | A workspace of the `principal` for the pull request [holds a merge](#refresh): `refresh` returns it, and [`resolve`](#resolve) ends it. Or, on GitHub, the pull request has a conflict (`mergeable` is `false`). |
 | `fix_checks` | A required check failed. |
 | `address_review` | A review asks for changes, is not dismissed, and its author did not approve or ask for changes later, also not in a review that is dismissed now. A comment does not replace it. A review of the current head is answered only by a review of that head. After a push it still counts, unless a review of its author was requested again. |
 | `release_hold` | Nothing above, and the `principal` has a [hold](#holds) on the pull request. |
@@ -735,17 +774,17 @@ permission to merge.
   only `refresh`, `fix_checks` and `address_review` still appear.
 - On GitHub, `release_hold` does not occur. `workflow_status` reads no holds and no
   labels there, so a pull request with a label that holds it can get `ask_maintainer`.
-- On Forgejo, `refresh` does not occur yet: Forgejo does not say which pull request has
-  a conflict.
+- On Forgejo, `refresh` occurs only for a held merge: Forgejo does not say which pull
+  request has a conflict.
 
-`next_step` is absent for a closed or merged pull request, and if pr-guard cannot read
-all reviews and checks. On GitHub, it is also absent while GitHub computes whether
-there is a conflict. On Forgejo, it is absent while Forgejo does not say that the pull
-request can be merged without a conflict. That is so for a conflict, while Forgejo
-still looks for one and for **every draft**. It is also absent while the ref
-`refs/pull/<number>/head` is not at the head of the pull request, for example right
-after a push. This check does not catch every case: for a moment after a push, the
-step on Forgejo can still use the conflict state and the time of the earlier head.
+`next_step` is absent for a closed or merged pull request, and if pr-guard cannot read all
+reviews and checks. On GitHub, it is also absent while GitHub computes whether there is a
+conflict. On Forgejo, it is absent while Forgejo does not say that the pull request can be
+merged without a conflict, unless a workspace holds the merge. That is so for a conflict,
+while Forgejo still looks for one and for **every draft**. It is also absent while the ref
+`refs/pull/<number>/head` is not at the head of the pull request, for example right after
+a push. This check does not catch every case: for a moment after a push, the step on
+Forgejo can still use the conflict state and the time of the earlier head.
 
 ### Required checks
 

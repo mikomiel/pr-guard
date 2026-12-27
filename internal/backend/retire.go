@@ -223,6 +223,8 @@ func retired(got contract.Retired, err error) contract.Response {
 		return refusal(contract.BackendUnavailable, "", scanned.text)
 	case errors.Is(err, workspace.ErrNotHolder):
 		return contract.Response{Outcome: contract.Refused, Reason: contract.NotHolder}
+	case errors.Is(err, workspace.ErrResolving):
+		return refusal(contract.Unresolved, "", heldText+" The discard of retire does not end it.")
 	case errors.Is(err, workspace.ErrMerging):
 		return refusal(contract.Unresolved, "", "A refresh of this workspace was interrupted. Only refresh ends it, discard does not.")
 	case errors.Is(err, workspace.ErrUnpushed):

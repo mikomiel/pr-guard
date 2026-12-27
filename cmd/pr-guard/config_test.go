@@ -79,7 +79,7 @@ func TestBuiltInCommands(t *testing.T) {
 	}
 }
 
-// publish and refresh are offered only if a repository has a choice about the
+// publish, refresh and resolve are offered only if a repository has a choice about the
 // secret scan.
 func TestBuiltInTools(t *testing.T) {
 	const head = `version = 1
@@ -111,7 +111,8 @@ repository = "owner/other"
 		var out, diag bytes.Buffer
 		code := runCLI(t.Context(), []string{"tools", "--config", path}, nil, &out, &diag, nil)
 		for tool, count := range map[string]int{"lanes": 1, "prepare": 1, "claim": 1, "preview": 1, "hold": 1,
-			"release_hold": 1, "retire": 1, "publish": tc.pushes, "refresh": tc.pushes} {
+			"release_hold": 1, "retire": 1, "publish": tc.pushes, "refresh": tc.pushes,
+			"resolve": tc.pushes} {
 			if code != 0 || strings.Count(out.String(), `"name":"`+tool+`"`) != count {
 				t.Errorf("%s: exit %d, %s is not listed %d times", name, code, tool, count)
 			}

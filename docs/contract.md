@@ -284,7 +284,7 @@ For `refused`:
 | `not_holder` | Your connection does not [hold](#holder-and-lease) the workspace. | | Claim it, then look at its current state. |
 | `held` | Another connection holds the workspace and its lease has not ended. | | Leave the files alone. Claim again later. |
 | `busy` | A write to the workspace is running, or a program still uses its files. | | Try again later. |
-| `unresolved` | An earlier write to the workspace has no confirmed end. | | If a `refresh` has left a merge or an unconfirmed push, [finish it](#refresh-and-resolve). For a publication, see [how to finish it](#an-unfinished-publication). Do not repeat another write. |
+| `unresolved` | An earlier write to the workspace has no confirmed end. | | If a `refresh` has left a merge or an unconfirmed push, or holds a conflict, [finish it](#refresh-and-resolve). For a publication, see [how to finish it](#an-unfinished-publication). Do not repeat another write. |
 
 The last ten are only for [workspace operations](#workspace-operations).
 
@@ -549,10 +549,11 @@ With a [backend program](#backend-programs), the MCP server also offers the tool
 `prepare`, `claim`, `preview`, `publish`, `hold`, `release_hold`, `refresh`, `resolve` and
 `retire`. With [`--config`](cli.md#built-in-backend), it offers only those that the
 built-in backend implements, so far `prepare`, `claim`, `preview`, `publish`, `refresh`,
-`hold`, `release_hold` and [`retire`](cli.md#retire). It offers `publish` and `refresh` only
-if a repository has a choice about the secret scan. They have no command line form. The
-[ownership design](design/ownership-recovery.md) explains why the rules below exist. A
-backend must check these conditions in this order, before those of the operation itself:
+`resolve`, `hold`, `release_hold` and [`retire`](cli.md#retire). It offers `publish`,
+`refresh` and `resolve` only if a repository has a choice about the secret scan. They have
+no command line form. The [ownership design](design/ownership-recovery.md) explains why
+the rules below exist. A backend must check these conditions in this order, before those
+of the operation itself:
 
 | Condition | Reason |
 | --- | --- |
@@ -579,7 +580,7 @@ above. `problems` says what to do.
 | The target branch was rewritten: its new tip does not contain a tip that the backend has seen. Each operation that needs the current target branch refuses, before it compares `base` or another commit ID with the tip. The backend never forces its old ref forward. | `refused`, `requirements_not_met`. A problem names the branch. The operator must deal with it. |
 | A check command or a scan could not run: a crash, a time limit or an invalid answer. | `preview`: `ok`, and the requirement is `missing`. A write: `refused`, `backend_unavailable`, and a problem names the check. It never passes. |
 | A check command or a scan ran and refused the change. | `preview`: `ok`, and the requirement is `failed`. A write: `refused`, `requirements_not_met`, and a problem has its text. |
-| `publish`, `refresh` and `resolve`: the backend requires a secret scan choice for each repository, and the operator has made none. | `refused`, `backend_unavailable`. A problem names the repository. |
+| `publish`, `refresh` and `resolve` with `complete`: the backend requires a secret scan choice for each repository, and the operator has made none. | `refused`, `backend_unavailable`. A problem names the repository. |
 | `retire` with `discard`, and the backend cannot discard yet. | `invalid_request`, `invalid_value` for `discard`, for every snapshot. |
 | A merge, fast-forward, checkout or `abort` would overwrite or remove an ignored or untracked file. | Nothing changes. `refused`, `local_changes`, and a problem names the file. See the one [exception](#files-in-the-way). |
 

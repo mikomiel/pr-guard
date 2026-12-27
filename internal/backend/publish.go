@@ -69,6 +69,8 @@ func refusedWrite(err error) contract.Response {
 	switch {
 	case errors.Is(err, workspace.ErrNotHolder):
 		return contract.Response{Outcome: contract.Refused, Reason: contract.NotHolder}
+	case errors.Is(err, workspace.ErrResolving):
+		return refusal(contract.Unresolved, "", heldText)
 	case errors.Is(err, workspace.ErrPending):
 		return contract.Response{Outcome: contract.Refused, Reason: contract.Unresolved}
 	}

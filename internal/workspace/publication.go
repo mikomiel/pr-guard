@@ -42,7 +42,7 @@ func begun(stateDir, workspaceDir, principal, label, handle string, refresh bool
 		return nil, err
 	}
 	if entry := p.turn.entry; entry.Inode == 0 || entry.Unresolved && entry.Publication == nil || entry.Merge != nil && !refresh {
-		return nil, ErrPending
+		return nil, entry.pending()
 	}
 	if p.View, err = Look(stateDir, workspaceDir, principal, handle); err != nil {
 		return nil, err
@@ -57,7 +57,7 @@ func BeginForgeWrite(stateDir, workspaceDir, principal, label, handle string) (*
 	p, err := BeginPublication(stateDir, workspaceDir, principal, label, handle)
 	if err == nil && p.turn.entry.unresolved() {
 		p.Close()
-		return nil, ErrPending
+		return nil, p.turn.entry.pending()
 	}
 	return p, err
 }
