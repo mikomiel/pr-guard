@@ -480,7 +480,7 @@ func (p *publisher) publishNew(ctx context.Context) contract.Response {
 	publishStep("committed")
 
 	d := p.delivery
-	d.Commit, d.Step = commit, "the commit"
+	d.Commit, d.Step, d.Created = commit, "the commit", p.turn.BranchCreated
 	tip, err := publish.Push(afterCommit(ctx), d)
 	publishStep("pushed")
 	if err != nil {
@@ -554,7 +554,7 @@ func (p *publisher) finish(ctx context.Context, record *workspace.Pending, tip s
 	wrote := !pushed
 	if !pushed {
 		d := p.delivery
-		d.Commit = record.Commit
+		d.Commit, d.Created = record.Commit, p.turn.BranchCreated
 		tip, err = publish.Push(ctx, d)
 		publishStep("pushed")
 		switch {
