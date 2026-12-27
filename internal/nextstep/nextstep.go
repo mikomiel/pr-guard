@@ -32,17 +32,17 @@ func Decide(pull forge.Pull, statuses []forge.Status, reviews []forge.Review, he
 	// Only required checks and the waiting names count as running: another
 	// entry can stay pending for ever.
 	newest, running, passed := checks.Newest(statuses), false, true
+	late := Late(pull, repository, now)
 	for _, name := range repository.RequiredChecks {
 		entry, found := newest[name]
 		passed = passed && entry.Conclusion == contract.ConclusionSuccess
 		switch {
 		case !found:
-			late := repository.StartLimit > 0 && !pull.Changed.IsZero() && now.Sub(pull.Changed) >= repository.StartLimit
 			running = running || !late
 		case entry.Conclusion == contract.ConclusionFailure && !entry.Unknown:
 			return contract.NextFixChecks
 		default:
-			running = running || runs(entry)
+			running = running || runs(entry) && !(entry.Queued && late)
 		}
 	}
 	// Somebody else is at work on a waiting name, also when a person must act.
@@ -71,6 +71,12 @@ func Decide(pull forge.Pull, statuses []forge.Status, reviews []forge.Review, he
 		return ""
 	}
 	return contract.NextAskMaintainer
+}
+
+// Late reports whether a required check that has not started no longer counts
+// as running.
+func Late(pull forge.Pull, repository config.Repository, now time.Time) bool {
+	return repository.StartLimit > 0 && !pull.Changed.IsZero() && now.Sub(pull.Changed) >= repository.StartLimit
 }
 
 // runs reports whether a result of the name of entry still runs.

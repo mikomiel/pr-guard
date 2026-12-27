@@ -160,6 +160,31 @@ func TestStatuses(t *testing.T) {
 	}
 }
 
+// Only a check run or a workflow run says that it has not started.
+func TestQueued(t *testing.T) {
+	queued, going := job(1, "a", "queued", "", 9), job(2, "a", "in_progress", "", 8)
+	for name, test := range map[string]struct {
+		jobs, statuses, runs []string
+		want                 bool
+	}{
+		"queued":             {jobs: []string{queued}, want: true},
+		"requested":          {jobs: []string{job(1, "a", "requested", "", 9)}, want: true},
+		"pending":            {jobs: []string{job(1, "a", "pending", "", 9)}, want: true},
+		"in progress":        {jobs: []string{going}},
+		"one of two runs":    {jobs: []string{queued, going}},
+		"in the other order": {jobs: []string{job(1, "a", "in_progress", "", 9), job(2, "a", "queued", "", 8)}},
+		"a commit status":    {statuses: []string{commitState(1, "a", "pending")}},
+		"both":               {jobs: []string{queued}, statuses: []string{commitState(1, "a", "pending")}},
+		"a queued run":       {runs: []string{run(1, "queued", "")}, want: true},
+		"failed and queued":  {jobs: []string{job(1, "a", "completed", "failure", 9), job(2, "a", "queued", "", 8)}},
+	} {
+		entries, err := serve(t, commit(test.jobs, test.statuses, test.runs)).Statuses(t.Context(), repo, head)
+		if err != nil || len(entries) != 1 || entries[0].Queued != test.want {
+			t.Errorf("%s: %+v %v", name, entries, err)
+		}
+	}
+}
+
 // A state without a rule, or one that waits for a person, is not known.
 func TestConclude(t *testing.T) {
 	for in, want := range map[[2]string]string{
@@ -200,9 +225,9 @@ func TestStatusFacts(t *testing.T) {
 		"a person must act": {jobs: []string{job(1, "a", "completed", act, 9)},
 			want: forge.Status{Conclusion: "pending", Unknown: true}},
 		"and one runs": {jobs: []string{job(1, "a", "completed", act, 9), job(2, "a", "queued", "", 8)},
-			want: forge.Status{Conclusion: "pending"}},
+			want: forge.Status{Conclusion: "pending", Queued: true}},
 		"in the other order": {jobs: []string{job(1, "a", "queued", "", 9), job(2, "a", "completed", act, 8)},
-			want: forge.Status{Conclusion: "pending"}},
+			want: forge.Status{Conclusion: "pending", Queued: true}},
 		"a known failure counts": {jobs: []string{job(1, "a", "completed", "later", 9), job(2, "a", "completed", "failure", 8)},
 			want: forge.Status{Conclusion: "failure"}},
 		"an unknown status": {statuses: []string{commitState(1, "a", "expected")},

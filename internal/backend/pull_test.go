@@ -460,6 +460,60 @@ func TestNextStep(t *testing.T) {
 	}
 }
 
+// A required check that has an entry and whose job did not start in time asks
+// the maintainer. A wait until settled then ends.
+func TestNextStepQueued(t *testing.T) {
+	shortPolls(t, time.Millisecond)
+	const state = revision + `"state":"open","draft":false`
+	for name, tc := range map[string]struct {
+		job  string // the status of the job
+		code int    // the answer of the run list
+		step string
+	}{
+		"waiting":  {"waiting", 200, `,"next_step":"ask_maintainer"`},
+		"blocked":  {"blocked", 200, `,"next_step":"ask_maintainer"`},
+		"running":  {"running", 200, `,"next_step":"wait"`},
+		"no run":   {"waiting", 404, `,"next_step":"wait"`},
+		"not read": {"waiting", 502, ``},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch strings.TrimPrefix(r.URL.Path, "/api/v1/repos/owner/name/") {
+			case "pulls/7":
+				io.WriteString(w, strings.Replace(pull, `"draft":true`, `"draft":false,"mergeable":true,"updated_at":"2000-01-02T03:04:05Z"`, 1))
+			case "git/refs/pull/7/head":
+				io.WriteString(w, `[{"ref":"refs/pull/7/head","object":{"sha":"`+head+`"}}]`)
+			case "pulls/7/reviews":
+				w.Header().Set("X-Total-Count", "0")
+				io.WriteString(w, "[]")
+			case "statuses/" + head:
+				w.Header().Set("X-Total-Count", "1")
+				io.WriteString(w, `[{"id":1,"context":"CI / test (pull_request)","status":"pending","description":"",`+
+					`"target_url":"/owner/name/actions/runs/3/jobs/0","creator":null}]`)
+			case "actions/runs":
+				w.WriteHeader(tc.code)
+				io.WriteString(w, `{"workflow_runs":[{"id":41,"index_in_repo":3,"commit_sha":"`+head+`","prettyref":"#7"}]}`)
+			case "actions/runs/41/jobs":
+				io.WriteString(w, `[{"id":1,"run_id":41,"attempt":1,"name":"test","status":"`+tc.job+`"}]`)
+			default:
+				w.WriteHeader(http.StatusTeapot)
+			}
+		}))
+		t.Cleanup(server.Close)
+		cfg, _ := load(t, strings.Replace(forgeFile(server.URL, "%TOKEN%"), `"test", "build"`, `"CI / test (pull_request)"`, 1)+
+			"start_limit_seconds = 60\n")
+		if got := ask(t, cfg, "workflow_status", `{"pull_request":7}`); got != state+tc.step+`,"findings":[]}}` {
+			t.Errorf("%s: %s", name, got)
+		}
+		event := "timeout"
+		if strings.Contains(tc.step, "ask_maintainer") {
+			event = "settled"
+		}
+		if got := waited(t, cfg, `"after":0,"timeout_ms":20,"until":"settled"`); got != eventReply(head, event, 0) {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+}
+
 // Only the newest approval or change request of each reviewer on the head can
 // block.
 func TestFindingsAnswered(t *testing.T) {

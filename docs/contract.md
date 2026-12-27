@@ -149,6 +149,8 @@ not say what to do, which is not the same as `wait`. The step describes the mome
 of the read and gives no permission to merge.
 
 A backend gives `ask_maintainer`, never `wait`, for a state that it does not know.
+It can also give `ask_maintainer` for a required check that has not started for too
+long, if the forge says that it has not started. Such a check stays `pending`.
 If it cannot read everything that the step depends on, it leaves `next_step` out.
 A closed or merged pull request has none.
 
