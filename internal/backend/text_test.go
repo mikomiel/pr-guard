@@ -342,9 +342,9 @@ func TestRefreshTextConflict(t *testing.T) {
 	f.refresh(`"outcome":"uncertain"`)
 	base := f.out("-C", "seed", "rev-parse", "HEAD")
 	f.advance("a.txt", "theirs\n")
-	f.refresh(`"outcome":"uncertain"`, `"state":"conflicted"`)
+	f.refresh(`"outcome":"uncertain"`, `"state":"resolving"`)
 	f.refuseEdits(false)
-	f.refresh(`"outcome":"ok"`, `"state":"conflicted"`)
+	f.refresh(`"outcome":"ok"`, `"state":"resolving"`)
 	f.described()
 	runs := f.runs()
 	want(t, runs[len(runs)-1], `"base":"`+base+`"`)
@@ -360,7 +360,9 @@ func TestRefreshTextConflictUnfinished(t *testing.T) {
 	want(t, f.publish("one", r), `"outcome":"uncertain"`)
 	f.refusePush = false
 	f.advance("a.txt", "theirs\n")
-	f.refresh(`"state":"conflicted"`)
+	f.refresh(`"state":"resolving"`)
+	want(t, f.publish("one", r), `"reason":"unresolved"`)
+	f.resolve("abort", `"state":"aborted"`)
 	want(t, f.publish("one", r), `"outcome":"ok"`, `"pull_request":1`)
 	f.described()
 }

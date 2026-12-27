@@ -126,6 +126,9 @@ func TestHoldAndAbort(t *testing.T) {
 		t.Error("another merge:", err)
 	}
 	p.Close()
+	if _, _, err := Occupy(f.state, f.setup.WorkspaceDir, f.setup.Principal, f.handle); !errors.Is(err, ErrHeldMerge) {
+		t.Error("occupy:", err)
+	}
 	// A gc in the workspace does not remove what an abort needs.
 	f.plain(f.dir, "gc", "--quiet", "--prune=now")
 	// A repeat changes nothing, also after the client has edited.

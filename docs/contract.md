@@ -284,7 +284,7 @@ For `refused`:
 | `not_holder` | Your connection does not [hold](#holder-and-lease) the workspace. | | Claim it, then look at its current state. |
 | `held` | Another connection holds the workspace and its lease has not ended. | | Leave the files alone. Claim again later. |
 | `busy` | A write to the workspace is running, or a program still uses its files. | | Try again later. |
-| `unresolved` | An earlier write to the workspace has no confirmed end. | | If a `refresh` has left a merge or an unconfirmed push, [finish it](#refresh-and-resolve). For a publication, see [how to finish it](#an-unfinished-publication). Do not repeat another write. |
+| `unresolved` | An earlier write to the workspace has no confirmed end. | | If a `refresh` has left a merge or an unconfirmed push, or holds a conflict, [finish it](#refresh-and-resolve). For a publication, see [how to finish it](#an-unfinished-publication). Do not repeat another write. |
 
 The last ten are only for [workspace operations](#workspace-operations).
 
@@ -549,10 +549,11 @@ With a [backend program](#backend-programs), the MCP server also offers the tool
 `prepare`, `claim`, `preview`, `publish`, `hold`, `release_hold`, `refresh`, `resolve` and
 `retire`. With [`--config`](cli.md#built-in-backend), it offers only those that the
 built-in backend implements, so far `prepare`, `claim`, `preview`, `publish`, `refresh`,
-`hold`, `release_hold` and [`retire`](cli.md#retire). It offers `publish` and `refresh` only
-if a repository has a choice about the secret scan. They have no command line form. The
-[ownership design](design/ownership-recovery.md) explains why the rules below exist. A
-backend must check these conditions in this order, before those of the operation itself:
+`resolve`, `hold`, `release_hold` and [`retire`](cli.md#retire). It offers `publish`,
+`refresh` and `resolve` only if a repository has a choice about the secret scan. They have
+no command line form. The [ownership design](design/ownership-recovery.md) explains why
+the rules below exist. A backend must check these conditions in this order, before those
+of the operation itself:
 
 | Condition | Reason |
 | --- | --- |

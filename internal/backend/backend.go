@@ -1,7 +1,7 @@
 // Package backend is the built-in backend that --config selects. The adapter
 // starts it as a backend program, once for each request. It answers reads from a
-// forge, it creates, lists, claims, previews, publishes, refreshes and retires
-// workspaces, and it places and releases holds.
+// forge, it creates, lists, claims, previews, publishes, refreshes, resolves and
+// retires workspaces, and it places and releases holds.
 package backend
 
 import (
@@ -52,6 +52,7 @@ var (
 		contract.OpPreview: preview,
 		contract.OpPublish: publication,
 		contract.OpRefresh: refresh,
+		contract.OpResolve: resolve,
 		contract.OpRetire:  retire,
 		// Refused without forge.hold_label.
 		contract.OpHold:        placeHold,
@@ -61,8 +62,9 @@ var (
 
 var errRequest = errors.New("cannot read the request")
 
-// The workspace operations that push. Each needs a choice about the secret scan.
-var pushes = []contract.Operation{contract.OpPublish, contract.OpRefresh}
+// The workspace operations that push, and resolve, which ends a refresh. They need a
+// choice about the secret scan.
+var pushes = []contract.Operation{contract.OpPublish, contract.OpRefresh, contract.OpResolve}
 
 // Workspace returns the workspace operations that the MCP server offers with
 // cfg, which is nil if the file cannot be used. Those that push are left out

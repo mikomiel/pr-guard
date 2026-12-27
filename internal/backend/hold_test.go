@@ -27,6 +27,7 @@ type holding struct {
 	lose, ignore string
 	result       string // of the required check
 	noLabel      bool   // the repository does not have it
+	conflict     bool   // Forgejo does not call the pull request mergeable
 }
 
 const (
@@ -134,7 +135,7 @@ func (f *holding) serve(w http.ResponseWriter, r *http.Request, path string) boo
 		answer = []any{}
 	case path == "pulls/1":
 		entry := f.entry(0)
-		entry["mergeable"] = true
+		entry["mergeable"] = !f.conflict
 		answer = entry
 	case path == "git/refs/pull/1/head":
 		answer = []any{map[string]any{"ref": "refs/pull/1/head", "object": map[string]any{"sha": f.head}}}

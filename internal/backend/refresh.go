@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io/fs"
 	"slices"
-	"strings"
 
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -30,9 +29,10 @@ func refresh(ctx context.Context, cfg *config.Config, req request) (contract.Res
 }
 
 // refresh brings the target branch into the workspace, and pushes the result if
-// the workspace has a remote branch. An interrupted move is finished first. Each
-// refusal comes before the first new change, and after an interrupted refresh a
-// repeat goes on from the workspace and the remote branch.
+// the workspace has a remote branch. A conflict is held in the files of the
+// workspace. An interrupted move is finished first. Each refusal comes before the
+// first new change, and after an interrupted refresh a repeat goes on from the
+// workspace and the remote branch.
 func (p *publisher) refresh(ctx context.Context) contract.Response {
 	s, stopped := p.settle(ctx)
 	if stopped != nil {
@@ -40,9 +40,16 @@ func (p *publisher) refresh(ctx context.Context) contract.Response {
 	}
 	view, target, remote := p.turn.View, p.delivery.Target, s.tip != contract.TipAbsent
 	// An interrupted move is finished first, also if the pull request has ended.
-	// Else the recorded merge would stay for ever.
-	resumed := p.turn.Merging() != nil
-	if resumed {
+	// Else the recorded merge would stay for ever. A held merge is with the client,
+	// and a stopped abort is finished, so that the merge is planned again.
+	if m := p.turn.Merging(); m != nil && m.Aborting {
+		if err := p.turn.Abort(ctx, s.git); err != nil {
+			return notMoved(err)
+		}
+	}
+	m := p.turn.Merging()
+	resumed := m != nil && !m.Waiting()
+	if m != nil && !(m.Waiting() && m.Held) {
 		if err := p.turn.Resume(ctx, s.git); err != nil {
 			return notMoved(err)
 		}
@@ -51,6 +58,9 @@ func (p *publisher) refresh(ctx context.Context) contract.Response {
 	pull, stopped := p.publishedPull(ctx, s)
 	if stopped != nil {
 		return *stopped
+	}
+	if m := p.turn.Merging(); m.Waiting() {
+		return p.stillResolving(ctx, s, pull, *m)
 	}
 	state, err := view.State(ctx, s.git, s.tip)
 	if err != nil {
@@ -90,23 +100,7 @@ func (p *publisher) refresh(ctx context.Context) contract.Response {
 	case err != nil:
 		return refusedPreview(err)
 	case move.Waiting():
-		// Nothing is held, so only the plain name of "path~commit" is there.
-		var paths []string
-		for _, name := range move.Conflicts {
-			if at := strings.LastIndexByte(name, '~'); at > 0 && (name[at+1:] == start || name[at+1:] == target) {
-				name = name[:at]
-			}
-			if !slices.Contains(paths, name) {
-				paths = append(paths, name)
-			}
-		}
-		res := p.refreshed(contract.OK, contract.RefreshConflicted, head, paths)
-		// A conflict is ok, so a description that an earlier push has left behind is
-		// written first. That would close the record of an unfinished publication.
-		if s.unfinished {
-			return res
-		}
-		return p.redescribed(ctx, s.record, pull, p.turn.View.Base, s.tip, res)
+		return p.hold(ctx, s, pull, start, move)
 	}
 
 	// The checks run before the workspace moves, so that a refusal changes nothing.
@@ -190,6 +184,55 @@ func (p *publisher) refresh(ctx context.Context) contract.Response {
 		p.refreshed(contract.OK, contract.RefreshUpdated, move.Commit, nil))
 }
 
+// hold takes over start, the commits of the remote branch, and then holds the
+// merge with its conflicts.
+func (p *publisher) hold(ctx context.Context, s settled, pull int64, start string, m workspace.Merging) contract.Response {
+	moves := []workspace.Merging{m}
+	if start != m.Head {
+		moves = []workspace.Merging{{Head: m.Head, Commit: start, Base: p.turn.View.Base}, m}
+		moves[1].Head = start
+	}
+	for i, move := range moves {
+		if err := p.turn.Merge(ctx, s.git, move); err != nil {
+			var blocked *workspace.InTheWayError
+			switch {
+			case i > 0: // The first move has changed the workspace.
+				tell("the merge has no confirmed end")
+				return contract.Response{Outcome: contract.Uncertain}
+			case errors.As(err, &blocked):
+				return p.inTheWay(m.Head, blocked)
+			}
+			return notMoved(err)
+		}
+	}
+	publishStep("held")
+	return p.resolving(ctx, s, pull, moves[len(moves)-1])
+}
+
+// stillResolving returns the merge that the workspace holds. pr-guard cannot move
+// it to a newer target. Resume refuses a commit that was made on top of it.
+func (p *publisher) stillResolving(ctx context.Context, s settled, pull int64, m workspace.Merging) contract.Response {
+	if p.delivery.Target != m.Base {
+		return unmet("The target branch has moved, and pr-guard cannot move the held merge to it. " +
+			"Call resolve with abort, then refresh again.")
+	}
+	if err := p.turn.Resume(ctx, s.git); err != nil {
+		return notMoved(err)
+	}
+	return p.resolving(ctx, s, pull, m)
+}
+
+// resolving answers for a held merge, which is ok. So a description that an
+// earlier push has left behind is written first. That would close the record of
+// an unfinished publication.
+func (p *publisher) resolving(ctx context.Context, s settled, pull int64, m workspace.Merging) contract.Response {
+	res := p.refreshed(contract.OK, contract.RefreshResolving, m.Head, m.Conflicts)
+	if s.unfinished {
+		return res
+	}
+	return p.redescribed(ctx, s.record, pull, p.turn.View.Base, s.tip, res)
+}
+
 // redescribed ends a refresh with res. It writes the description of the pull
 // request for tip, the head of the remote branch, if the text command still has
 // to. A missing write makes res uncertain. Without a record, pr-guard does not
@@ -262,10 +305,16 @@ func number(open []forge.Pull) int64 {
 // notMoved is for an error of a move of the workspace.
 func notMoved(err error) contract.Response {
 	var blocked *workspace.InTheWayError
+	var outside workspace.OutsideError
+	var edited workspace.EditedError
 	var refused workspace.Refusal
 	switch {
+	case errors.As(err, &outside):
+		return refusal(contract.LocalChanges, "", outside.Error()+". Undo or move that change.")
 	case errors.As(err, &blocked):
 		return refusal(contract.LocalChanges, "", blocked.Error()+". Move or delete them.")
+	case errors.As(err, &edited):
+		return refusal(contract.LocalChanges, "", edited.Error()+". Save your change and undo it.")
 	case errors.Is(err, workspace.ErrMergeUnresolved):
 		tell(err.Error())
 		return refusal(contract.Unresolved, "", err.Error())
