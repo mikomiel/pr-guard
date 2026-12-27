@@ -93,8 +93,9 @@ printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
 | `wait_event` | [`ci_completed`](#waiting) on Forgejo, [`settled`](#waiting) or `timeout`. |
 
 Every other operation, except [`prepare`, `claim`, `preview`](#workspaces),
-[`publish`](#publish), [`refresh`](#refresh), [`hold` and `release_hold`](#holds) and
-[`retire`](#retire), is `refused` with `backend_unavailable` and has no effect.
+[`publish`](#publish), [`refresh`](#refresh), [`resolve`](#resolve),
+[`hold` and `release_hold`](#holds) and [`retire`](#retire), is `refused` with
+`backend_unavailable` and has no effect.
 
 ```sh
 printf '%s\n' '{"pull_request":7}' | ./pr-guard read --config /etc/pr-guard/config.toml workflow_status
