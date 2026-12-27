@@ -563,6 +563,19 @@ func TestFailedAdd(t *testing.T) {
 	s.done(true, "comment", "add")
 }
 
+// A person can use the account of the write token. An add that surely failed
+// does not make a later label of that account ours.
+func TestFailedAddThenAPersonWithTheSameAccount(t *testing.T) {
+	for _, fault := range []string{"refuse", "fail"} {
+		s := newSetup(t)
+		s.f.fault["add"] = fault
+		s.place("alice", ErrUncertain)
+		s.f.label(bot, true)
+		s.release("alice", s.place("alice", nil), contract.RemainingOther, nil)
+		s.done(true, "comment", "add")
+	}
+}
+
 func TestLostAddThenRemovedByAPerson(t *testing.T) {
 	s := newSetup(t)
 	s.f.fault["add"] = "request"
@@ -598,4 +611,39 @@ func TestAccountOfTheTokenChanges(t *testing.T) {
 	a = s.place("alice", nil)
 	s.release("alice", a, contract.RemainingOther, nil)
 	s.release("bob", b, contract.RemainingNone, nil)
+}
+
+// A person was faster than our request, which then made no event. A later label
+// of the token's account is not the result of that request.
+func TestAddWithoutEvent(t *testing.T) {
+	for _, fault := range []string{"", "fail"} { // of the read after the add
+		s := newSetup(t)
+		s.f.before["add"] = func() {
+			s.f.label(person, true)
+			s.f.fault["history"] = fault
+		}
+		if _, err := s.h.Place(t.Context(), req("alice", 0)); (err != nil) != (fault != "") {
+			t.Fatal(err)
+		}
+		s.release("alice", s.place("alice", nil), contract.RemainingOther, nil)
+		s.f.label(person, false)
+		s.f.label(bot, true)
+		s.release("alice", s.place("alice", nil), contract.RemainingOther, nil)
+		s.done(true, "comment", "add", "comment")
+	}
+}
+
+// The first read after the add does not show the label yet.
+func TestAddSeenLater(t *testing.T) {
+	s := newSetup(t)
+	s.f.before["add"] = func() {
+		s.f.before["history"] = func() {
+			on := s.f.h.Events
+			s.f.h.Present, s.f.h.Events = false, nil
+			s.f.before["history"] = func() { s.f.h.Present, s.f.h.Events = true, on }
+		}
+	}
+	s.place("alice", ErrUncertain)
+	s.release("alice", s.place("alice", nil), contract.RemainingNone, nil)
+	s.done(false, "comment", "add", "remove")
 }

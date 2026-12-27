@@ -2,6 +2,19 @@
 // It keeps one record for each pull request. Its errors hold no path, no token
 // and no text of a server. All installations that write with one account must share one
 // state directory: a release does not see the holds of another one.
+//
+// The label has no owner in the forge, so these limits stay:
+//   - Give pr-guard an account of its own. A label that a person adds with that
+//     account while a Place runs, or after a request with an unknown result,
+//     counts as ours.
+//   - The forge cannot remove a label on a condition. If a person takes it off and
+//     puts it on again between the last read and the request of Release, Release
+//     removes the new one.
+//   - If persons change the label while a Place runs, Release can answer
+//     contract.RemainingOther although only our label is left. It stays on until a
+//     new Place and Release, or until a person removes it.
+//   - Change the account of the token only while no hold exists. Otherwise a person
+//     has to remove the label.
 package hold
 
 import (
@@ -38,10 +51,12 @@ const (
 
 // Holds are the holds of one repository.
 type Holds struct {
-	Reader     forge.HistoryReader
-	Writer     forge.Writer // Not for Held.
-	StateDir   string
-	Repository string // owner/name
+	Reader   forge.HistoryReader
+	Writer   forge.Writer // Not for Held.
+	StateDir string
+	// Repository is owner/name. Do not change it while holds exist: their records
+	// are then not found, and the label stays on.
+	Repository string
 	// Label is not empty for Place and Release. Do not change it while holds
 	// exist: their records name events of the old label, so every call for such a
 	// pull request then fails.
@@ -67,7 +82,11 @@ type record struct {
 	// Asked is the hold that last asked to add the label.
 	Asked int64 `json:"asked"`
 	// Since is the last event of the label before we last asked to add it.
-	Since *int64  `json:"since"`
+	Since *int64 `json:"since"`
+	// Until is the last event of the label at the first read after that request
+	// succeeded: a later addition is not ours. It is Since before that read, and
+	// nil without a reply, because the request can then still arrive.
+	Until *int64  `json:"until"`
 	Holds []entry `json:"holds"`
 }
 
@@ -175,7 +194,8 @@ func (t *turn) look(ctx context.Context) (forge.History, error) {
 	if err != nil {
 		return history, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
-	if last, ok := lastEvent(history); ok && last.Added != history.Present {
+	last, ok := lastEvent(history)
+	if ok && last.Added != history.Present {
 		return history, ErrUnavailable
 	}
 	for _, e := range t.record.Holds {
@@ -183,6 +203,9 @@ func (t *turn) look(ctx context.Context) (forge.History, error) {
 		if !known || e.Confirmed && !history.Present && !removedSince(history, e.Mark) {
 			return history, ErrUnavailable
 		}
+	}
+	if t.record.Until != nil && *t.record.Until == *t.record.Since {
+		t.record.Until = &last.ID
 	}
 	// The comment of the hold that asked for the label counts first. If it never
 	// arrived, that of another hold does.
@@ -221,8 +244,8 @@ func comment(h forge.History, id int64) (forge.Comment, bool) {
 }
 
 // ours returns the event of the label that is on the pull request, if it is the
-// first addition of our account since we asked for one. Otherwise it returns 0.
-// While the account is not known, any account can be ours.
+// first addition of our account since we asked for one, and not later than Until.
+// Otherwise it returns 0. While the account is not known, any account can be ours.
 func (t *turn) ours(h forge.History) int64 {
 	last, ok := lastEvent(h)
 	if !ok || !h.Present || t.record.Since == nil {
@@ -231,7 +254,7 @@ func (t *turn) ours(h forge.History) int64 {
 	i := slices.IndexFunc(h.Events, func(v forge.LabelEvent) bool {
 		return v.Added && v.ID > *t.record.Since && (t.record.Actor == 0 || v.User == t.record.Actor)
 	})
-	if i < 0 || h.Events[i].ID != last.ID {
+	if i < 0 || h.Events[i].ID != last.ID || t.record.Until != nil && last.ID > *t.record.Until {
 		return 0
 	}
 	return last.ID
@@ -336,24 +359,34 @@ func (h Holds) Place(ctx context.Context, req Request) (int64, error) {
 	// that a repeat finds the comment by its ID.
 	if !history.Present {
 		since := last.ID
-		t.record.Actor, t.record.Asked, t.record.Since = 0, id, &since
+		before := t.record
+		t.record.Actor, t.record.Asked, t.record.Since, t.record.Until = 0, id, &since, nil
 		if t.save() != nil {
 			return 0, ErrUncertain
 		}
-		if err := h.Writer.AddLabel(ctx, h.Repository, req.PullRequest, h.Label); err != nil && !errors.Is(err, forge.ErrUnknown) {
+		err := h.Writer.AddLabel(ctx, h.Repository, req.PullRequest, h.Label)
+		if err == nil {
+			t.record.Until = &since
+		} else if !errors.Is(err, forge.ErrUnknown) {
+			// This request added nothing, so a later label is not ours because of it.
+			t.record = before
+			if t.save() != nil {
+				return 0, ErrUncertain
+			}
 			return 0, fmt.Errorf("%w: %w", ErrUncertain, err)
 		}
 	}
 	history, err = t.look(ctx)
-	if err != nil || !history.Present {
+	seen := err == nil && history.Present
+	if _, ok := comment(history, id); ok && seen {
+		last, _ = lastEvent(history)
+		mine.Mark, mine.Confirmed = last.ID, true
+	}
+	saved := t.save() // Also without the hold: Until must not get lost.
+	switch {
+	case !seen:
 		return 0, ErrUncertain
-	}
-	if _, ok := comment(history, id); !ok {
-		return id, ErrUncertain
-	}
-	last, _ = lastEvent(history)
-	mine.Mark, mine.Confirmed = last.ID, true
-	if t.save() != nil {
+	case !mine.Confirmed || saved != nil:
 		return id, ErrUncertain
 	}
 	return id, nil

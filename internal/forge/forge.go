@@ -49,8 +49,10 @@ type Writer interface {
 // HistoryReader reads what a pull request has had of one label. A Reader of a
 // forge whose writer pr-guard uses for holds is also one. GitHub is not.
 type HistoryReader interface {
-	// History returns the whole answer or an error. name is a label of the
-	// repository.
+	// History returns the whole answer or an error, also if the answer is larger
+	// than the limit of the driver: then no hold of that pull request can be
+	// placed, checked or released, and a person has to remove the label. name is a
+	// label of the repository.
 	History(ctx context.Context, repo string, number int64, name string) (History, error)
 }
 

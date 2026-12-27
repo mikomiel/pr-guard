@@ -855,7 +855,7 @@ was lost can still arrive after its repeat. The effect is visible in the forge:
 | Late write | Effect | What the client does next |
 | --- | --- | --- |
 | `hold` | Another hold of yours, also after you released the first one. | Call `hold` to get its ID, then release it. |
-| `release_hold` | The hold is gone, even if a later `hold` confirmed it. The pull request can then be merged, and that cannot be undone. | Prevent this: repeat `release_hold` before a new [`hold`](#holds). |
+| `release_hold` | The hold is gone, even if a later `hold` confirmed it. The pull request can then be merged, and that cannot be undone. | Prevent this: repeat `release_hold` before a new [`hold`](#holds). This makes it less likely, but does not exclude it. |
 
 ### Holds
 
@@ -925,6 +925,8 @@ A later version can add values. Never treat an unknown one as `none`.
 After an uncertain `release_hold`, repeat it until the result is `ok`, `not_found` for
 `hold`, or `pull_request_closed` before you call `hold` again. Otherwise the late
 release can remove the hold that `hold` confirmed, and the pull request can be merged.
+If the forge has only one shared hold, a late release can also remove the hold of
+another principal, and it can arrive even after a repeat that was `ok`.
 After `stale_revision`, read the current head and repeat with that one: the hold
 belongs to the pull request, not to the commit.
 
