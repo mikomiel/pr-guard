@@ -200,6 +200,11 @@ uses the workspace. No other connection can claim it then.
   also after a checkout or a merge by hand. The problem names no command that undoes it,
   because the clone cannot tell where a commit comes from. Ask the operator. A commit that
   `publish` made is not a commit by hand: `changes` then compares with it.
+- A nested repository, such as one that `git init` made in a directory, is reported: each
+  of its files is a `??` change, and its `.git` is one more. Git does not look into it, so
+  this includes the files that your `.gitignore` names. If the directory itself is
+  ignored, nothing in it is reported. The `snapshot` covers also every file in that
+  `.git`. While there is a reported one, `publish` makes no commit and names it.
 - A change that cannot be reported, for example a submodule or Git LFS content, refuses
   the whole preview with `requirements_not_met` and a problem. So do a report over the
   1 MiB limit of a reply and a directory that is no longer the worktree. An existing
@@ -211,16 +216,59 @@ uses the workspace. No other connection can claim it then.
 commit to the branch that has the name of the handle, never forced, and opens a pull
 request if there is none. It needs what `preview` needs, a
 [`forge.write_token`](#forge) and a [choice about the secret scan](#checks). It reads
-the write token only when it writes.
+the write token shortly before a write; a call that then finds nothing to write can have
+read it too.
+
+On Forgejo, `write_token` needs the scope `write:repository` for `publish`. Reads,
+`prepare` and `preview` need `read:repository` for `token`. This is tested with Forgejo
+17.0.5. A complete configuration for writes, where `secrets` is a command like the
+[example check](#checks):
+
+```toml
+version = 1
+state_dir = "/var/lib/pr-guard"
+workspace_dir = "/var/lib/pr-guard-work"
+principal = "agent"
+
+[forge]
+kind = "forgejo"
+url = "https://forge.example"
+token = { file = "/etc/pr-guard/token" }
+write_token = { file = "/etc/pr-guard/write-token" }
+
+[[checks]]
+name = "secrets"
+command = ["/usr/local/bin/scan"]
+
+[[repositories]]
+alias = "sample"
+repository = "owner/name"
+checks = ["secrets"]
+secret_scan = "secrets"
+```
 
 - Author and committer are the `principal`, with the address
   `<principal>@pr-guard.invalid`. The commit message is the title, with the body below it.
+  No commit hook of the repository runs, and the commit is not signed.
 - The title has at most 255 bytes. There are no `inputs`.
 - Every [check](#checks) runs before the commit becomes the `HEAD` of the workspace, and
   again before the push. `secret_scan` also judges the title and the body.
 - A request that did not end can be repeated with the same values, while nothing in the
   workspace changes. Empty `paths` push the recorded commit and open the missing pull
-  request. Neither makes a second commit.
+  request. Neither makes a second commit. With empty `paths`, leave out `title`, `body`
+  and `inputs`.
+- A push can be refused, for example by branch protection, or because `write_token` or
+  its account may not write to the repository. The reply is then `refused` with
+  `requirements_not_met`, and a problem says what to check. The commit stays in the
+  workspace and the publication is unfinished. Remove the cause, then publish with
+  empty `paths`. A second problem names the `git reset --soft` that undoes the commit.
+- pr-guard says `refused` only for a 401 or 403 before it sends anything, or if the
+  server refuses the branch and the branch has not changed. A push without a confirmed
+  end is `uncertain`. The reply never has the words of the server.
+- If no pull request from the branch of the workspace is open, but one is closed or
+  merged, a new change is refused with `pull_request_closed` and nothing is written.
+  Prepare a new workspace and copy the changes into it. If a person has opened another
+  pull request from the same branch, publishing goes on.
 - A check can refuse the recorded commit when it runs again before the push. Then empty
   `paths` get the same refusal. A problem names the `git reset --soft` that undoes the
   commit and keeps the files. Change them, preview and publish again.
@@ -330,8 +378,10 @@ backend process, and the cursor is all that the next one needs.
   `run` and `attempt` there gives no event. Neither does a result that a newer one
   replaced before a read saw it, for example after a rerun.
 - On GitHub, a wait without `until` is refused with `backend_unavailable`: the backend
-  cannot read runs and attempts there. It gives no cursor, so `after` above 0 is
-  refused with `unknown_cursor`.
+  cannot read runs and attempts there. With `until`, it gives no cursor, so `after`
+  above 0 is refused with `unknown_cursor`.
+- Forgejo writes no new entry if a check ends again with the same state and text as
+  before, for example skipped twice. Such a job gives no event.
 - A job that ends late writes a new status entry, so it comes after every cursor that
   the backend gave before. The same job can be reported twice with a new cursor.
 - A cursor is that entry and a mark of the repository, pull request and head. Another
@@ -434,6 +484,7 @@ commit statuses. For GitHub, also read [its rules](#results-on-github).
 - A failure with the description exactly "Has been cancelled" counts as `canceled`.
   This is a text match that another Forgejo version can break. It is tested with
   17.0.5.
+- The commit states `error` and `warning` count as `failure`.
 - A commit status names neither the pull request nor its base. A result of the same
   commit can come from another pull request.
 - Anyone who may write statuses can set a required name, also to `success`.
@@ -536,7 +587,7 @@ and the permissions are not checked at all.
 The built-in backend reads the forge of this table. The token must be able to
 read the configured repositories and their pull requests. On Forgejo, the tested scope
 is `read:repository`. For GitHub, see [below](#github). Only [`publish`](#publish)
-writes, with `write_token`.
+writes, with `write_token`, which needs the scope `write:repository` on Forgejo.
 pr-guard uses no proxy from the environment.
 
 ```toml

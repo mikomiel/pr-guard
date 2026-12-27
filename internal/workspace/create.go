@@ -84,7 +84,7 @@ type Pending struct {
 	Previous *Pending `json:"previous,omitzero"`
 }
 
-// CloneURL returns where Git fetches the repository owner/name of a forge.
+// CloneURL returns where Git fetches the repository of this name on a forge.
 func CloneURL(forgeURL, repository string) string {
 	return strings.TrimSuffix(forgeURL, "/") + "/" + repository + ".git"
 }

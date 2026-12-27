@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -140,6 +141,32 @@ func (r Remote) Env() []string {
 	return []string{"GIT_CONFIG_COUNT=2",
 		"GIT_CONFIG_KEY_0=http." + r.URL + ".extraHeader", "GIT_CONFIG_VALUE_0=" + header,
 		"GIT_CONFIG_KEY_1=http.followRedirects", "GIT_CONFIG_VALUE_1=false"}
+}
+
+// PushDenied asks the forge for the refs of a push, as "git push" does first, and
+// reports whether it answers 401 or 403. It sends no object and changes nothing.
+// Every other answer, and no answer within limit, is false.
+func (r Remote) PushDenied(ctx context.Context, limit time.Duration) bool {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.URL+"/info/refs?service=git-receive-pack", nil)
+	if err != nil {
+		return false
+	}
+	req.SetBasicAuth("x-access-token", r.Token.Reveal()) // As Env.
+	// A proxy can admit only Git, and this is the first request of a push.
+	req.Header.Set("User-Agent", "git/pr-guard")
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil // The token goes only to this server.
+	transport.DisableKeepAlives = true
+	client := &http.Client{Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	res.Body.Close()
+	return res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden
 }
 
 // removeRefLock removes the lock of the ref that a fetch writes, which a killed

@@ -51,6 +51,9 @@ type pushFixture struct {
 	backend   http.Handler
 	handler   http.Handler // The server: the token, the counter and the backend.
 	down      atomic.Bool
+	// denyPush answers 403 to the request for the refs of a push. gitOnly answers
+	// it to every client that is not Git.
+	denyPush, gitOnly bool
 	// sync orders the writes of a test and of the server for the race detector,
 	// which does not see that Git is between them.
 	sync atomic.Bool
@@ -83,11 +86,16 @@ func newPush(t *testing.T) *pushFixture {
 			w.WriteHeader(http.StatusUnauthorized)
 		case f.down.Load():
 			w.WriteHeader(http.StatusInternalServerError)
+		case f.denyPush && r.URL.Query().Get("service") == "git-receive-pack",
+			f.gitOnly && !strings.HasPrefix(r.UserAgent(), "git/"):
+			w.WriteHeader(http.StatusForbidden)
 		case strings.HasSuffix(r.URL.Path, "/git-receive-pack"):
 			f.pushes.Add(1)
 			f.receive(w, r)
 		default:
-			if f.advertise != nil && r.URL.Query().Get("service") == "git-receive-pack" {
+			// Only Git, not the request of PushDenied before it.
+			if f.advertise != nil && r.URL.Query().Get("service") == "git-receive-pack" &&
+				r.UserAgent() != "git/pr-guard" {
 				f.advertise()
 			}
 			f.backend.ServeHTTP(w, r)
@@ -274,7 +282,7 @@ func TestPush(t *testing.T) {
 	}))
 	// Only the push holds the lock file.
 	for line := range strings.Lines(string(log)) {
-		if strings.HasPrefix(line, "kept ") != strings.Contains(line, " push --quiet ") {
+		if strings.HasPrefix(line, "kept ") != strings.Contains(line, " push --porcelain --quiet ") {
 			t.Error("lock file:", line)
 		}
 	}
@@ -723,6 +731,20 @@ func TestPushResult(t *testing.T) {
 		"a server hook refuses": {arrange: func(f *pushFixture, _ context.CancelFunc) {
 			f.do(os.Mkdir(filepath.Join(f.server, "hooks"), 0o700))
 			f.do(os.WriteFile(filepath.Join(f.server, "hooks", "pre-receive"), []byte("#!/bin/sh\nexit 1\n"), 0o700))
+		}, tip: func(*pushFixture) string { return "" }, want: ErrRefused, missing: true},
+		"a server hook refuses and the read fails": {arrange: func(f *pushFixture, _ context.CancelFunc) {
+			f.do(os.Mkdir(filepath.Join(f.server, "hooks"), 0o700))
+			f.do(os.WriteFile(filepath.Join(f.server, "hooks", "pre-receive"), []byte("#!/bin/sh\nexit 1\n"), 0o700))
+			f.receive = func(w http.ResponseWriter, r *http.Request) {
+				f.backend.ServeHTTP(w, r)
+				f.down.Store(true)
+				f.sync.Store(true)
+			}
+		}, tip: func(*pushFixture) string { return "" }, want: ErrUnknown, missing: true},
+		"a server that admits only Git": {arrange: func(f *pushFixture, _ context.CancelFunc) { f.gitOnly = true }, tip: pushed},
+		// The pack was sent, so this is no proof.
+		"403 for the pack": {arrange: func(f *pushFixture, _ context.CancelFunc) {
+			f.receive = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }
 		}, tip: absent, want: ErrUnknown, missing: true},
 		// The server would take a forced push here.
 		"the branch moves during the push": {arrange: func(f *pushFixture, _ context.CancelFunc) {
@@ -765,5 +787,57 @@ func TestPushResult(t *testing.T) {
 				t.Error("the commit is on the server")
 			}
 		})
+	}
+}
+
+// A 401 or 403 before the push says nothing about the branch, so the read does.
+func TestPushDenied(t *testing.T) {
+	for name, test := range map[string]struct {
+		arrange func(f *pushFixture)
+		want    error
+	}{
+		"the branch is as expected": {func(*pushFixture) {}, ErrRefused},
+		// As when an earlier push with a lost reply arrives late.
+		"the branch has the commit": {func(f *pushFixture) { f.publish(f.d.Commit, "topic") }, ErrMoved},
+		// The server answers 401 to the read too.
+		"the forge does not know the token": {func(f *pushFixture) {
+			file := filepath.Join(f.root, "other-token")
+			f.do(os.WriteFile(file, []byte("synthetic-unknown-token"), 0o600))
+			token, err := secret.Read(f.t.Context(), secret.Source{File: file})
+			f.do(err)
+			f.d.Remote.Token = token
+		}, ErrDenied},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPush(t)
+			f.d.Commit = f.commit("b", "two\n")
+			f.fetch()
+			test.arrange(f)
+			f.denyPush = true
+			f.sync.Store(true)
+			if _, err := Push(t.Context(), f.d); !errors.Is(err, test.want) {
+				t.Fatal(err)
+			}
+			if f.pushes.Load() != 0 {
+				t.Error("pushed")
+			}
+		})
+	}
+}
+
+// Only the status of the server for the branch of the delivery counts.
+func TestRejected(t *testing.T) {
+	d := Delivery{Branch: "topic"}
+	for line, want := range map[string]bool{
+		"!\tc^{commit}:refs/heads/topic\t[remote rejected] (pre-receive hook declined)\n":     true,
+		"!\tc^{commit}:refs/heads/other\t[remote rejected] (pre-receive hook declined)\n":     false,
+		"!\tc^{commit}:refs/heads/topic\t[remote failure] (remote failed to report status)\n": false,
+		"!\tc^{commit}:refs/heads/topic\t[rejected] (non-fast-forward)\n":                     false,
+		"=\tc^{commit}:refs/heads/topic\t[up to date]\n":                                      false,
+		"remote: [remote rejected] refs/heads/topic\n":                                        false,
+	} {
+		if d.rejected("To somewhere\n"+line+"Done\n") != want {
+			t.Errorf("%q: want %v", line, want)
+		}
 	}
 }

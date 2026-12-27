@@ -10,7 +10,7 @@ file and go around pr-guard. Read
 
 ## 1. Install
 
-You need pr-guard 0.7.0 or later. With Go 1.27.5 or later:
+You need pr-guard 0.8.0 or later. With Go 1.27.5 or later:
 
 ```sh
 go install github.com/mikomiel/pr-guard/cmd/pr-guard@latest
@@ -128,7 +128,8 @@ On GitHub, `wait_event` works only with `"until":"settled"`, see
 
 With this configuration the backend only reads. For a Forgejo repository it can also make
 separate working directories for agents, see [workspaces](cli.md#workspaces), and
-[publish](cli.md#publish) from them.
+[publish](cli.md#publish) from them. That needs more settings and a second token with the
+scope `write:repository`: see the [complete example](cli.md#publish).
 
 More: [all operations of the built-in backend](cli.md#built-in-backend) and
 [every key of the configuration file](cli.md#configuration-file).

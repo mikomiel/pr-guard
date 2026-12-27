@@ -485,6 +485,22 @@ func TestDocumentedConfig(t *testing.T) {
 	want(t, call(t, cfg, "one", "lanes", `{}`), `"outcome":"ok"`, `"repositories":["sample"]`)
 }
 
+// The example configuration for writes is complete and loads.
+func TestDocumentedWriteConfig(t *testing.T) {
+	page, err := os.ReadFile("../../docs/cli.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, block, _ := strings.Cut(string(page), "\n#### Publish\n")
+	_, block, _ = strings.Cut(block, "```toml\n")
+	block, _, _ = strings.Cut(block, "```")
+	cfg, _ := load(t, block)
+	if cfg.StateDir == "" || cfg.WorkspaceDir == "" || cfg.Principal == "" || cfg.Forge == nil ||
+		cfg.Forge.WriteToken == nil || len(cfg.Repositories) != 1 || cfg.Repositories[0].SecretScan == "" {
+		t.Errorf("not complete: %+v", cfg)
+	}
+}
+
 // manual returns the sh blocks of a part of docs/cli.md, with the paths of f.
 func (f *fixture) manual(heading, handle string) (blocks []string) {
 	f.t.Helper()

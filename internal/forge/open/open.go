@@ -27,6 +27,19 @@ func Reader(kind, address, token string) (forge.Reader, error) {
 	return client, nil
 }
 
+// CheckRepository returns nil if name has the form of a repository name on a
+// forge of this kind. Each driver has its own rule. Its error completes a
+// sentence, and does not repeat name. It needs no connection.
+func CheckRepository(kind, name string) error {
+	switch kind {
+	case forge.Forgejo:
+		return forgejo.CheckRepository(name)
+	case forge.GitHub:
+		return github.CheckRepository(name)
+	}
+	return errors.New("of an unknown forge kind")
+}
+
 // Writer also needs the write token, which must not be the read token. It sends
 // no request.
 func Writer(kind, address, token, writeToken string) (forge.Writer, error) {

@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.8.0](https://github.com/mikomiel/pr-guard/compare/v0.7.0...v0.8.0) (2026-12-27)
+
+
+### Features
+
+* preview the changes of a workspace ([#213](https://github.com/mikomiel/pr-guard/issues/213)) ([60141a7](https://github.com/mikomiel/pr-guard/commit/60141a740db867dfb7b7271acdaed4c2d064180b))
+* publish from a workspace ([#221](https://github.com/mikomiel/pr-guard/issues/221)) ([34081ff](https://github.com/mikomiel/pr-guard/commit/34081ff908928d96bea8bc6976fc0655abc83dd4))
+* run a program while it holds the workspace lock ([#210](https://github.com/mikomiel/pr-guard/issues/210)) ([fa8232f](https://github.com/mikomiel/pr-guard/commit/fa8232f5ff9d5a6f7400ed5b785537d5250cae9d)), refs [#146](https://github.com/mikomiel/pr-guard/issues/146)
+* say what the author should do next on Forgejo ([#211](https://github.com/mikomiel/pr-guard/issues/211)) ([e6eead3](https://github.com/mikomiel/pr-guard/commit/e6eead3277d8d90021bb7f7c232a93f0225d288f))
+* say what the author should do next on GitHub ([#217](https://github.com/mikomiel/pr-guard/issues/217)) ([ddf872b](https://github.com/mikomiel/pr-guard/commit/ddf872b1d2262a5d2a7e346cae558d8582ccdb4b))
+* show the run and the end of the log of a failed check ([#205](https://github.com/mikomiel/pr-guard/issues/205)) ([d7bba91](https://github.com/mikomiel/pr-guard/commit/d7bba9170cbfcdd54e3421c2cb5db18d34ac56a3))
+* tell the backend the name of the MCP client ([#212](https://github.com/mikomiel/pr-guard/issues/212)) ([5b9cd9f](https://github.com/mikomiel/pr-guard/commit/5b9cd9fd5d3621ffe84ff061d240201d00efb794))
+* wait for a completed job with the built-in backend on Forgejo ([#224](https://github.com/mikomiel/pr-guard/issues/224)) ([d275bd7](https://github.com/mikomiel/pr-guard/commit/d275bd7e323bf958d3c82f10909768bd93b3eeb1))
+* wait until a pull request is settled with the built-in backend ([#223](https://github.com/mikomiel/pr-guard/issues/223)) ([153864e](https://github.com/mikomiel/pr-guard/commit/153864e7179d934320bf2725cf7aafca4eef5818))
+
+
+### Bug Fixes
+
+* explain a refused push and stop publishing after a closed pull request ([#226](https://github.com/mikomiel/pr-guard/issues/226)) ([7b11127](https://github.com/mikomiel/pr-guard/commit/7b111274441ff3a577c4748664dd077af986cf75))
+* stop showing a change request as blocking after the same reviewer answers ([#219](https://github.com/mikomiel/pr-guard/issues/219)) ([cc667a1](https://github.com/mikomiel/pr-guard/commit/cc667a15dd829737727dda47ef0e7101de0d5189))
+
 ## [0.7.0](https://github.com/mikomiel/pr-guard/compare/v0.6.0...v0.7.0) (2026-12-26)
 
 

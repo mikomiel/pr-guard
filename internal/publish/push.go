@@ -19,6 +19,17 @@ import (
 // commit on the remote branch. It is no proof that the push failed.
 var ErrUnknown = errors.New("it is unknown whether the push reached the remote branch")
 
+// ErrRefused says that the forge refused the push and that the remote branch did
+// not change by it. The text never has words of the server.
+const ErrRefused = workspace.Refusal("the forge refused the push, and the remote branch has not changed. " +
+	"Check the branch protection and that forge.write_token may write to the repository, " +
+	"then publish with empty paths")
+
+// ErrDenied is for a forge that refused the push before anything was sent, when
+// the remote branch could not be read. It says nothing about the branch.
+const ErrDenied = workspace.Refusal("the forge refused the push, and nothing was sent. " +
+	"Check that forge.write_token is valid and may write to the repository, then publish with empty paths")
+
 // Refusals of Push. Nothing was sent.
 const (
 	ErrMoved        = workspace.Refusal("the remote branch is not at the expected commit")
@@ -145,8 +156,8 @@ type Delivery struct {
 //
 // Without an error, the returned tip of the remote branch contains the commit.
 // With ErrUnknown, it is what the read after the push saw: a commit,
-// contract.TipAbsent or "" if the read failed. After any other error, nothing
-// was sent.
+// contract.TipAbsent or "" if the read failed. With ErrRefused, the forge did not
+// take the push. After any other error, nothing was sent.
 func Push(ctx context.Context, d Delivery) (string, error) {
 	// Forgejo can store its branches on a disk that ignores case.
 	if strings.EqualFold(d.Branch, d.Remote.Branch) {
@@ -157,8 +168,17 @@ func Push(ctx context.Context, d Delivery) (string, error) {
 		!absent && !fullID(d.Expected) || (len(d.Checks) == 0) != d.NoChecks {
 		return "", errDelivery
 	}
-	if err := d.unmoved(ctx); err != nil {
+	// A token that may not write gets this answer before anything is sent. The
+	// read still decides what to say about the branch: it can have the commit of
+	// an earlier push. A token that the forge does not know fails the read too.
+	denied := d.Commit != d.Expected && d.Remote.PushDenied(ctx, readLimit)
+	switch err := d.unmoved(ctx); {
+	case denied && errors.Is(err, errRead):
+		return "", ErrDenied
+	case err != nil:
 		return "", err
+	case denied:
+		return "", ErrRefused
 	}
 	// A push of the commit that is there already would send nothing.
 	if d.Commit == d.Expected {
@@ -188,20 +208,41 @@ func Push(ctx context.Context, d Delivery) (string, error) {
 	if short(ctx, pushLimit+readLimit) {
 		return "", noTime(step)
 	}
-	// The exit status of Git proves nothing in either direction, so only the
-	// read decides. Without "+" and without an option to force, the server takes
-	// only a fast-forward.
+	// The exit status of Git proves nothing in either direction, so the read
+	// decides whether the commit arrived. If it did not, only a status of the
+	// server for this branch proves a refusal, see rejected. Without "+" and
+	// without an option to force, the server takes only a fast-forward.
 	// libcurl sends a request again if a connection that it reused closes without
 	// a reply. With this header no connection is used twice. HTTP/2 ignores the
 	// header, so the push uses HTTP/1.1.
 	env := append(d.Remote.Env(), "GIT_CONFIG_COUNT=4",
 		"GIT_CONFIG_KEY_2=http."+d.Remote.URL+".extraHeader", "GIT_CONFIG_VALUE_2=Connection: close",
 		"GIT_CONFIG_KEY_3=http.version", "GIT_CONFIG_VALUE_3=HTTP/1.1")
-	d.git(ctx, gitcmd.Command{Env: env, Limit: pushLimit, Keep: d.Hooks.Keep,
+	out, err := d.git(ctx, gitcmd.Command{Env: env, Limit: pushLimit, Keep: d.Hooks.Keep,
 		// Git takes a local ref that is named like the ID before the commit. No
 		// ref name has a "^".
-		Args: []string{"push", "--quiet", d.Remote.URL, d.Commit + "^{commit}:" + d.ref()}})
-	return d.confirm(ctx)
+		Args: []string{"push", "--porcelain", "--quiet", d.Remote.URL, d.Commit + "^{commit}:" + d.ref()}})
+	tip, confirmed := d.confirm(ctx)
+	// tip is d.Expected only if the read worked and found the branch unchanged.
+	if err != nil && confirmed != nil && tip == d.Expected && d.rejected(out) {
+		return "", ErrRefused
+	}
+	return tip, confirmed
+}
+
+// rejected reports whether out, of "git push --porcelain", says that the server
+// refused to update the branch of d. Git writes "[remote rejected]" only for the
+// status "ng" that the server sends for a ref. It does not translate the line,
+// and the server cannot add one: its messages go to stderr.
+func (d Delivery) rejected(out string) bool {
+	for line := range strings.Lines(out) {
+		f := strings.Split(line, "\t") // Flag, "from:to" and summary.
+		if len(f) == 3 && f[0] == "!" && strings.HasSuffix(f[1], ":"+d.ref()) &&
+			strings.HasPrefix(f[2], "[remote rejected] ") {
+			return true
+		}
+	}
+	return false
 }
 
 func fullID(id string) bool {

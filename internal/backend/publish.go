@@ -247,12 +247,12 @@ func (p *publisher) run(ctx context.Context) contract.Response {
 	return p.finish(ctx, record, tip, pushed, unfinished, undo)
 }
 
-// withUndo adds the way out of an unfinished commit that a check can refuse each
-// time. undo is empty if there is none.
+// withUndo adds the way out of an unfinished commit that a check or the forge can
+// refuse each time. undo is empty if there is none.
 func withUndo(res contract.Response, undo string) contract.Response {
 	if undo != "" && res.Reason == contract.RequirementsNotMet {
 		*res.Problems = append(*res.Problems, contract.ProblemEntry{
-			Message: "If a check refuses the recorded commit, " + undo + "."})
+			Message: "To give up the recorded commit, " + undo + "."})
 	}
 	return res
 }
@@ -313,8 +313,13 @@ func (p *publisher) publishNew(ctx context.Context) contract.Response {
 	if err != nil {
 		return refuse("cannot read from the forge")
 	}
-	if found, _ := publish.Matching(pulls, "", "", 0); len(found) > 1 {
+	switch open, _ := publish.Matching(pulls, "", "", 0); {
+	case len(open) > 1:
 		return ambiguous()
+	// A new pull request of this branch would have the old commits again.
+	case len(open) == 0 && len(pulls) > 0:
+		return refusal(contract.PullRequestClosed, "handle", "The pull request of this workspace is closed or merged, "+
+			"and none is open. Nothing was published. Prepare a new workspace and copy the changes into it.")
 	}
 	if err := p.scan(ctx, p.req); err != nil {
 		return notSent(err)
@@ -370,6 +375,9 @@ func (p *publisher) publishNew(ctx context.Context) contract.Response {
 	publishStep("pushed")
 	if err != nil {
 		tell(err.Error())
+	}
+	if errors.Is(err, publish.ErrRefused) || errors.Is(err, publish.ErrDenied) {
+		return withUndo(notSent(err), p.turn.View.Undo(record.Parent))
 	}
 	// An unconfirmed push leaves the record unresolved.
 	if tip != commit || p.turn.Store(record, false) != nil {
