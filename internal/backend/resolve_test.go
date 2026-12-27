@@ -52,7 +52,7 @@ func TestRefreshHoldsConflict(t *testing.T) {
 		t.Error(f.content("a.txt"))
 	}
 
-	// pr-guard cannot move the merge to a newer target.
+	// pr-guard cannot move an edited merge to a newer target.
 	f.advance("n.txt", "new\n")
 	f.unmoved(func() {
 		f.refresh(`"outcome":"refused"`, `"reason":"requirements_not_met"`, "abort, then refresh again")
@@ -582,6 +582,55 @@ func TestResolveDirectoryOverFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A held merge without edits goes to the new tip, and complete then has that tip
+// as a parent. What stops the move changes nothing.
+func TestRefreshMovesHeld(t *testing.T) {
+	f, _ := conflicting(t)
+	f.refresh(`"state":"resolving"`)
+	head := f.head()
+	target := f.advance("n.txt", "new\n")
+	f.put(filepath.Join(f.dir, "n.txt"), "mine\n")
+	f.unmoved(func() { f.refresh(`"outcome":"refused"`, `"reason":"local_changes"`, "n.txt") })
+	f.git("-C", f.dir, "clean", "--quiet", "--force")
+	f.refresh(`"outcome":"ok"`, `"state":"resolving"`, `"paths":["a.txt"]`, `"base":"`+target+`"`, `"head":"`+head+`"`)
+	if f.content("n.txt") != "new\n" || !strings.Contains(f.content("a.txt"), ">>>>>>> "+target) {
+		t.Error(f.content("n.txt"), f.content("a.txt"))
+	}
+	f.put(filepath.Join(f.dir, "a.txt"), "both\n")
+	f.complete(nil, `"outcome":"ok"`, `"state":"updated"`, `"base":"`+target+`"`)
+	if parents := f.out("-C", f.dir, "show", "--no-patch", "--format=%P", "HEAD"); parents != head+" "+target {
+		t.Error("parents:", parents)
+	}
+
+	f, _ = conflicting(t)
+	f.refresh(`"state":"resolving"`)
+	f.advance("n.txt", "new\n")
+	f.moveBranch(f.remote())
+	f.unmoved(func() { f.refresh(`"reason":"requirements_not_met"`, "remote branch has commits") })
+}
+
+// Only refresh ends a stopped move, also after the pull request has closed.
+func TestRefreshStoppedMove(t *testing.T) {
+	f, _ := conflicting(t)
+	f.refresh(`"state":"resolving"`)
+	f.advance("n.txt", "new\n")
+	restore := f.stopGit("read-tree -m")
+	f.refresh(`"outcome":"uncertain"`)
+	restore()
+	f.unmoved(func() {
+		f.complete(nil, `"outcome":"refused"`, "call refresh")
+		f.resolve("abort", `"outcome":"refused"`, "call refresh")
+	})
+	want(t, call(t, f.loaded(), "one", "claim", `{"handle":"`+f.handle+`"}`), `"unresolved":true`)
+	f.stays(f.discard(f.confirmed()), `"unresolved"`, "Only refresh ends it")
+	f.pulls[0].closed = true
+	f.refresh(`"reason":"pull_request_closed"`)
+	if merge := f.record()["merge"].(map[string]any); merge["next"] != nil || f.content("n.txt") != "new\n" {
+		t.Error("the move has not ended:", merge)
+	}
+	f.resolve("abort", `"state":"aborted"`)
 }
 
 // A submodule that the merge brings is committed as the target has it.

@@ -328,8 +328,15 @@ when it pushes.
   merge, with markers in text conflicts, and `HEAD` does not move. A file that has a
   directory or another type in its place has the name `path~commit`. Until
   [`resolve`](#resolve) ends the merge, the workspace is `unresolved`. A repeat returns
-  the same merge. If the target branch has moved, it is refused with
-  `requirements_not_met` and changes nothing: abort, then refresh again.
+  the same merge.
+- If the target branch has moved, `refresh` moves the held merge to the new tip. If you
+  have edited a file of the merge, if the new merge has no conflict, or if the remote
+  branch has commits that the merge does not have, it is refused with
+  `requirements_not_met`: save your edits, abort, then refresh again.
+- If that move was stopped, only `refresh` ends it. A file that has changed since then can
+  be newer work, so `refresh` changes nothing: `local_changes`. Save your change. Then run
+  `git restore --source=refs/pr-guard/merge/<handle>:old --staged --worktree -- <file>`,
+  or remove the file, also from the index, if that tree does not have it.
 - `conflicted` lists `paths` and changes nothing: uncommitted changes of tracked files
   are where the target branch changes them.
 - `refused` with `local_changes`: the workspace has a remote branch and uncommitted
@@ -354,9 +361,9 @@ branch, and the text command.
   file, after you have saved what you need of it. To keep it, move it to `path` in place
   of the directory. A submodule in conflict can only be kept or removed. A file in
   conflict above 100 MiB can only be removed.
-- If the target branch has moved, `complete` is `stale_revision`: abort, then refresh
-  again. If the remote branch has commits that the merge does not have, do the same.
-- A refusal changes nothing. After an uncertain result of `complete`, call `refresh`.
+- If the target branch has moved, `complete` is `stale_revision`: call `refresh`. If the
+  remote branch has commits that the merge does not have, abort, then refresh again.
+- A refusal changes nothing. After an uncertain result, call `refresh`.
 - After the pull request has closed, only `abort` ends a held merge.
 - `abort` brings back `HEAD`, index and files as before the merge. It gives up every edit
   in the files of the merge and reads nothing from the forge.

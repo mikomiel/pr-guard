@@ -49,7 +49,7 @@ func (p *publisher) refresh(ctx context.Context) contract.Response {
 	}
 	m := p.turn.Merging()
 	resumed := m != nil && !m.Waiting()
-	if m != nil && !(m.Waiting() && m.Held) {
+	if m != nil && !(m.Waiting() && m.Held && m.Next == nil) {
 		if err := p.turn.Resume(ctx, s.git); err != nil {
 			return notMoved(err)
 		}
@@ -218,17 +218,22 @@ func (p *publisher) hold(ctx context.Context, s settled, pull int64, start strin
 	return p.resolving(ctx, s, pull, moves[len(moves)-1])
 }
 
-// stillResolving returns the merge that the workspace holds. pr-guard cannot move
-// it to a newer target. Resume refuses a commit that was made on top of it.
+// stillResolving returns the merge that the workspace holds. If the target
+// branch has moved, it first moves the merge there. A commit that was made on top
+// of it is refused.
 func (p *publisher) stillResolving(ctx context.Context, s settled, pull int64, m workspace.Merging) contract.Response {
-	if p.delivery.Target != m.Base {
-		return unmet("The target branch has moved, and pr-guard cannot move the held merge to it. " +
-			"Call resolve with abort, then refresh again.")
+	var err error
+	if p.delivery.Target == m.Base {
+		err = p.turn.Resume(ctx, s.git)
+	} else if stopped := p.overtaken(ctx, s, m); stopped != nil {
+		return *stopped
+	} else {
+		err = p.turn.MoveHeld(ctx, s.git, p.delivery.Target)
 	}
-	if err := p.turn.Resume(ctx, s.git); err != nil {
+	if err != nil {
 		return notMoved(err)
 	}
-	return p.resolving(ctx, s, pull, m)
+	return p.resolving(ctx, s, pull, *p.turn.Merging())
 }
 
 // resolving answers for a held merge, which is ok. So a description that an
