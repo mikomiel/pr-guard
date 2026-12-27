@@ -71,6 +71,8 @@ type Repository struct {
 	// Recreatable are names, or paths with "/", of ignored files and directories
 	// that can be created again.
 	Recreatable []string
+	// DeleteLandedBranch lets retire delete the remote branch of landed work.
+	DeleteLandedBranch bool
 }
 
 // A key from the file is shown only in this form. Another one could be a
@@ -176,7 +178,7 @@ func parse(raw []byte) (*Config, error) {
 			return nil, errors.New("key repositories must be a list of [[repositories]] tables")
 		}
 		where := fmt.Sprintf(" in entry %d of repositories", i+1)
-		if err := knownKeys(entry, where, "alias", "repository", "required_checks", "checks", "secret_scan", "text", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds", "recreatable"); err != nil {
+		if err := knownKeys(entry, where, "alias", "repository", "required_checks", "checks", "secret_scan", "text", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds", "recreatable", "delete_landed_branch"); err != nil {
 			return nil, err
 		}
 		alias, ok := entry["alias"].(string)
@@ -191,7 +193,7 @@ func parse(raw []byte) (*Config, error) {
 		seen[alias] = true
 		next := Repository{Alias: alias}
 		if cfg.Forge == nil {
-			for _, key := range []string{"repository", "required_checks", "checks", "secret_scan", "text", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds", "recreatable"} {
+			for _, key := range []string{"repository", "required_checks", "checks", "secret_scan", "text", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds", "recreatable", "delete_landed_branch"} {
 				if _, found := entry[key]; found {
 					return nil, errors.New("key " + key + where + " needs a [forge] table")
 				}
@@ -245,6 +247,9 @@ func parse(raw []byte) (*Config, error) {
 						"of at most 255 bytes, without wildcards, backslashes, control characters, a / at the start or end, or a . or .. or .git part")
 				}
 				next.Recreatable = names
+			}
+			if err := parseDelete(entry, where, cfg.Forge, &next); err != nil {
+				return nil, err
 			}
 		}
 		cfg.Repositories = append(cfg.Repositories, next)

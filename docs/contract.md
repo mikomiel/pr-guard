@@ -1229,7 +1229,8 @@ programs of other users or containers.
 - `retire` never deletes a remote branch whose tip is not in the target branch as
   defined above, also with `discard`. It may delete one whose tip is, and `kept` does not
   name that one. The backend deletes it last and only at the tip that it has checked. An earlier deletion would change the snapshot,
-  and a repeat with `discard` would be refused.
+  and a repeat with `discard` would be refused. A repeat proves this again.
+  If the branch has moved since, or its tip is no longer proven, it stays and `kept` names it.
 - Without `discard`, it is also accepted while a publication or the push of a `refresh`
   is unresolved, if the recorded commit is on the remote branch or has landed in the
   target branch: it is then not only in the workspace.

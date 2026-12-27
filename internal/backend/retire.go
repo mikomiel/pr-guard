@@ -111,7 +111,8 @@ func culprit[T any](items []T, run func([]T) (hook.Result, error)) (item T, foun
 	return items[0], err == nil && !res.Passed
 }
 
-// retireRequest writes nothing to the forge, so it needs no write token.
+// retireRequest needs the write token only if the repository lets it delete the
+// remote branch of landed work.
 func retireRequest(ctx context.Context, cfg *config.Config, session string, r contract.RetireRequest) contract.Response {
 	if cfg.Forge == nil || cfg.StateDir == "" || cfg.WorkspaceDir == "" || cfg.Principal == "" {
 		return refuse("retire needs [forge], state_dir, workspace_dir and principal")
@@ -185,6 +186,27 @@ func retireRequest(ctx context.Context, cfg *config.Config, session string, r co
 			return noOpenPull(ctx, reader, repository.Repository, branch)
 		},
 	}
+	if repository.DeleteLandedBranch {
+		_, write, err := openWriter(ctx, cfg, token)
+		if err != nil {
+			return refuse(err.Error())
+		}
+		remote := setup.Remote
+		remote.Token = write
+		guard.Used = func(ctx context.Context) (bool, error) {
+			return branchUsed(ctx, reader, repository.Repository, branch)
+		}
+		guard.Delete = func(ctx context.Context, tip string, lock *os.File) (string, error) {
+			runner := hook.Runner{Git: git, Repo: filepath.Join(cfg.StateDir, "clones", repository.Alias+".git"), Keep: lock}
+			now, err := publish.DeleteBranch(ctx, publish.Delivery{Hooks: runner, Remote: remote, Branch: branch, Expected: tip})
+			var refused workspace.Refusal
+			if errors.As(err, &refused) { // The branch stays, and a repeat would not help.
+				tell("the remote branch of landed work stays: " + err.Error())
+				return now, nil
+			}
+			return now, err
+		}
+	}
 	got, err := workspace.Retire(ctx, git, setup, session, r.Handle, r.Discard, guard)
 	return retired(got, err)
 }
@@ -200,6 +222,22 @@ func noOpenPull(ctx context.Context, reader forge.Reader, repo, branch string) e
 		return errPullOpen
 	}
 	return nil
+}
+
+// branchUsed reports whether an open pull request has the branch as its head or its
+// base.
+func branchUsed(ctx context.Context, reader forge.Reader, repo, branch string) (bool, error) {
+	err := noOpenPull(ctx, reader, repo, branch)
+	if errors.Is(err, errPullOpen) {
+		return true, nil
+	}
+	bases, ok := reader.(forge.BaseReader)
+	if err == nil && ok {
+		if pulls, err := bases.PullsInto(ctx, repo, branch); err == nil {
+			return len(pulls) > 0, nil
+		}
+	}
+	return false, errPullsRead
 }
 
 // retired maps a result of workspace.Retire to the contract.

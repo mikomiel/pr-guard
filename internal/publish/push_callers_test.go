@@ -12,20 +12,23 @@ import (
 	"testing"
 )
 
-// Push is the only function that pushes. A new use of the Git subcommand or a
-// new caller of Push fails here. Add a caller only with a test that its checks
+// Only Push pushes a commit, and only DeleteBranch deletes a branch. A new use of
+// the Git subcommand or a new caller of one of them fails here. Add a caller only with a test that its checks
 // run.
 func TestPushCallers(t *testing.T) {
 	want := map[string]int{
 		// publish of the built-in backend: a new commit and a finished one.
 		`internal/backend/publish.go Push`: 2,
 		// refresh: the merge, or a commit that is only in the workspace.
-		`internal/backend/refresh.go Push`:       1,
-		`internal/gitcmd/gitcmd.go "push"`:       1, // The list of subcommands.
-		`internal/gitcmd/process.go "push"`:      1, // It may use the network.
-		`internal/forge/github/checks.go "push"`: 1, // The name of a GitHub event.
-		`internal/publish/push.go "push"`:        1, // Push itself.
-		`internal/publish/push.go Push`:          1, // Its declaration.
+		`internal/backend/refresh.go Push`:        1,
+		`internal/gitcmd/gitcmd.go "push"`:        1, // The list of subcommands.
+		`internal/gitcmd/process.go "push"`:       1, // It may use the network.
+		`internal/forge/github/checks.go "push"`:  1, // The name of a GitHub event.
+		`internal/publish/push.go "push"`:         1, // Push itself.
+		`internal/publish/push.go Push`:           1, // Its declaration.
+		`internal/publish/delete.go "push"`:       1, // DeleteBranch itself.
+		`internal/publish/delete.go DeleteBranch`: 1, // Its declaration.
+		`internal/backend/retire.go DeleteBranch`: 1,
 		// The test backend, which the program does not import.
 		`internal/sandbox/forge/forge.go Push`: 1, // Its own method.
 	}
@@ -61,8 +64,8 @@ func TestPushCallers(t *testing.T) {
 					got[rel+` "push"`]++
 				}
 			case *ast.Ident: // Also a value, or under another name of the package.
-				if node.Name == "Push" {
-					got[rel+" Push"]++
+				if node.Name == "Push" || node.Name == "DeleteBranch" {
+					got[rel+" "+node.Name]++
 				}
 			}
 			return true
