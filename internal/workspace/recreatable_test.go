@@ -50,8 +50,9 @@ func TestRetireRecreatable(t *testing.T) {
 		"path":               func(dir string) { f.put(dir, "build/out/a/b") },
 		"file":               func(dir string) { f.put(dir, "one.log") },
 		"only ignored files": func(dir string) { f.put(dir, "only/a.log", "only/a/b.log") },
-		"credential names": func(dir string) {
-			f.put(dir, "node_modules/a/cacert.pem", "node_modules/.npmrc", "build/out/.env")
+		"template":           func(dir string) { f.put(dir, "node_modules/.env.example") },
+		"credential name of a directory": func(dir string) {
+			f.put(dir, "node_modules/credentials/a")
 		},
 		"link": func(dir string) { link(dir, "node_modules") },
 		"link inside": func(dir string) {
@@ -88,6 +89,12 @@ func TestRetireRecreatable(t *testing.T) {
 		`uncommitted changes "node_modules/a"`: func(dir string) {
 			f.put(dir, "node_modules/a", "node_modules/b")
 			f.plain(dir, "add", "--force", "node_modules/a")
+		},
+		`credential file, move or delete it "node_modules/a/cacert.pem"`: func(dir string) { f.put(dir, "node_modules/a/cacert.pem") },
+		`credential file, move or delete it "node_modules/a/.env"`:       func(dir string) { f.put(dir, "node_modules/a/.env") },
+		`credential file, move or delete it "node_modules/id_rsa"`: func(dir string) {
+			f.put(dir, "node_modules/")
+			link(dir, "node_modules/id_rsa")
 		},
 		`nested repository, move or delete it "node_modules/a/.git"`: func(dir string) { f.put(dir, "node_modules/a/.git/HEAD") },
 		`nested repository, move or delete it "node_modules/.git"`:   func(dir string) { f.put(dir, "node_modules/.git") },
@@ -188,10 +195,6 @@ func TestUncovered(t *testing.T) {
 	}
 	if _, err := uncovered(t.Context(), root, []string{"deep"}, []string{"deep/"}); err == nil || !strings.HasPrefix(err.Error(), "a path is too long") {
 		t.Error("deep:", err)
-	}
-	// Git names the files of a listed directory that also has a tracked one.
-	if found, err := uncovered(t.Context(), root, []string{"real"}, []string{"real/b.pem"}); err != nil || found != nil {
-		t.Error("credential name:", found, err)
 	}
 	// Git can name a directory and also what is in it.
 	found, err := uncovered(t.Context(), root, []string{"x"}, []string{"real/", "real/a", "real/closed/"})

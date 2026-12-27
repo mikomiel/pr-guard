@@ -405,7 +405,7 @@ and `retire` removes the workspace only with `discard`.
 that `retire` deletes with the workspace, for example:
 
 ```toml
-recreatable = ["node_modules", ".venv", "build/out"]
+recreatable = ["node_modules", "build/out"]
 ```
 
 An entry without `/` is a name at any depth. An entry with `/` is a path from the root of
@@ -415,9 +415,9 @@ case counts. No archive has these files, also with `discard`.
 The setting is only for files that Git ignores. Tracked, changed and untracked files stay
 work, also in a listed directory. These stop the removal although they are listed:
 
-- a file that is listed by its own name, if that is the
-  [name of a credential file](#discard-the-work), such as `.env`. Below a listed
-  directory the name does not matter, because packages bring such files;
+- an ignored file with the [name of a credential file](#discard-the-work). Many packages
+  bring one, for example `cacert.pem` in a Python environment. Delete such a directory
+  by hand first;
 - a nested Git repository, which can have work of its own. pr-guard knows it by its
   `.git`, so it does not find a bare repository;
 - a directory that pr-guard cannot read, or that its owner may not write.

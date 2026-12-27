@@ -43,8 +43,7 @@ func (j *retiring) ignored(ctx context.Context, repo gitcmd.Repo, name string) e
 // A directory in ignored ends with "/". Git can name one that has only ignored
 // files and also each file in it, so uncovered looks into every directory. A nested
 // repository and a directory that cannot be read or emptied are an error, also if
-// list covers them. So is a credential file that list covers only by its own name:
-// packages bring files such as cacert.pem, but nothing makes a credential again.
+// list covers them. So is a file with the name of a credential file, at any depth.
 func uncovered(ctx context.Context, root *os.Root, list, ignored []string) ([]string, error) {
 	type place struct {
 		name    string
@@ -62,7 +61,7 @@ func uncovered(ctx context.Context, root *os.Root, list, ignored []string) ([]st
 			dirs = append(dirs, place{name, covered})
 		case !covered:
 			found = append(found, name)
-		case credential(name) && !covers(list, path.Dir(name)):
+		case credential(name):
 			return blocked("an ignored file has the name of a credential file, move or delete it", []string{name})
 		}
 		return nil
