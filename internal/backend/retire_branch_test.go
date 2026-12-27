@@ -40,12 +40,18 @@ func TestRetireLandedBranch(t *testing.T) {
 	into := func(f *publishing) bool { return add(f, fakePull{branch: "other", head: f.base, base: f.handle}) }
 	from := func(f *publishing) bool { return add(f, fakePull{branch: f.handle, base: "release"}) }
 	unread := func(*publishing) bool { return false }
-	for name, test := range map[string]struct {
+	type row struct {
 		arrange func(f *publishing)
 		first   string // What the first request answers if a repeat is needed.
 		result  string // "deleted", "stays" or "kept", which also names it.
 		pushes  int
-	}{
+	}
+	// Each acts between the request that removed the files and its repeat.
+	between := map[string]func(f *publishing){
+		"changed again before the repeat": func(f *publishing) { f.advance("a.txt", "other\n") },
+		"rewritten before the repeat":     func(f *publishing) { f.git("-C", "owner/name.git", "update-ref", "refs/heads/main", f.base) },
+	}
+	tests := map[string]row{
 		"squashed": {func(*publishing) {}, "", "deleted", 1},
 		"merged":   {func(f *publishing) { f.git("-C", "owner/name.git", "update-ref", "refs/heads/main", f.remote()) }, "", "deleted", 1},
 		"off":      {func(f *publishing) { f.configuration = strings.Replace(f.configuration, "= true", "= false", 1) }, "", "stays", 0},
@@ -77,7 +83,11 @@ func TestRetireLandedBranch(t *testing.T) {
 				panic(http.ErrAbortHandler)
 			}
 		}, `"uncertain"`, "deleted", 1},
-	} {
+	}
+	for name := range between {
+		tests[name] = row{at(2, unread), `"uncertain"`, "kept", 0}
+	}
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			f, kept := landed(t), ""
 			test.arrange(f)
@@ -87,6 +97,9 @@ func TestRetireLandedBranch(t *testing.T) {
 				want(t, f.lanes(), f.handle)
 				f.more, f.receive = nil, nil
 				f.hideBranch.Store(false)
+				if act := between[name]; act != nil {
+					act(f)
+				}
 				got = f.retire("one")
 			}
 			if test.result == "kept" {

@@ -243,18 +243,35 @@ func (j *retiring) deletable(ctx context.Context, tip string, seen found, guard 
 	return seen.remote, nil
 }
 
-// deleteBranch deletes the remote branch at the proven tip. A branch that has moved
-// since stays, and kept names it. An error says that the end is not known.
+// deleteBranch deletes the remote branch at the proven tip. The files are gone, maybe
+// since an earlier request, so it proves again that the tip has landed. A branch that
+// has moved, or whose tip is no longer proven, stays, and kept names it. An error says
+// that the end is not known.
 func (j *retiring) deleteBranch(ctx context.Context, guard Guard) error {
 	proven := j.entry.Removal.Branch
 	if proven == "" || guard.Delete == nil {
 		return nil
 	}
-	now, _, err := j.setup.Remote.Tip(ctx, j.git, gitcmd.Repo{Dir: j.clone}, Branch(j.handle), 0)
+	now, err := j.fetchBranch(ctx)
 	if err != nil {
 		return Hide(ctx, errTip, err)
 	}
+	landed := false
 	if now == proven {
+		_, target, err := FetchTarget(ctx, j.git, j.setup.StateDir, j.setup.Remote)
+		var rewritten *RewrittenError
+		if err != nil && !errors.As(err, &rewritten) {
+			return err
+		}
+		if err == nil {
+			l, err := ProveLanded(ctx, j.git, j.clone, Commits{Head: proven, Start: j.entry.Base, Target: target})
+			if err != nil {
+				return Hide(ctx, errRetire, err)
+			}
+			landed = l.Landed()
+		}
+	}
+	if landed {
 		if used, err := guard.Used(ctx); err != nil || used {
 			return err
 		}
@@ -262,7 +279,7 @@ func (j *retiring) deleteBranch(ctx context.Context, guard Guard) error {
 			return err
 		}
 	}
-	if now == proven || now == contract.TipAbsent {
+	if landed && now == proven || now == contract.TipAbsent {
 		return nil
 	}
 	j.entry.Removal.Kept = append(j.entry.Removal.Kept, contract.Kept{Kind: contract.KeptBranch, Name: Branch(j.handle)})

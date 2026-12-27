@@ -494,10 +494,11 @@ deletes the remote branch of the workspace, after the files and only if:
 - its work [has landed](contract.md#retire) in the target branch;
 - no open pull request has it as head or base.
 
-pr-guard reads the pull requests and the tip again right before the deletion, which names
-the proven commit. It does not see a pull request that opens after that read. A branch that
-has moved stays, and `kept` names it. If the forge refuses, the branch stays and `retire`
-succeeds. If the pull requests cannot all be read, `retire` is refused, or `uncertain` after
+Right before the deletion, also in a repeat, pr-guard fetches the target branch, proves again
+that the work has landed, and reads the tip and the pull requests. The deletion names the
+proven commit. pr-guard does not see what changes after these reads. A branch that has moved,
+or whose work is no longer proven, stays, and `kept` names it. If the forge refuses, the branch stays and `retire`
+succeeds. If the target branch or all pull requests cannot be read, `retire` is refused, or `uncertain` after
 the files are gone. Then, and after a lost reply, repeat the request.
 
 ##### Files that can be created again
