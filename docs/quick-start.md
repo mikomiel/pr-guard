@@ -128,8 +128,9 @@ On GitHub, `wait_event` works only with `"until":"settled"`, see
 
 With this configuration the backend only reads. For a Forgejo repository it can also make
 separate working directories for agents, see [workspaces](cli.md#workspaces), and
-[publish](cli.md#publish) from them. That needs more settings and a second token with the
-scope `write:repository`: see the [complete example](cli.md#publish).
+[publish](cli.md#publish) from them, and [hold](cli.md#holds) their pull requests. That
+needs more settings and a second token with write access: see the
+[complete example](cli.md#publish).
 
 More: [all operations of the built-in backend](cli.md#built-in-backend) and
 [every key of the configuration file](cli.md#configuration-file).

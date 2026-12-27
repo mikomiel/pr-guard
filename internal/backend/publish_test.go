@@ -52,6 +52,9 @@ type publishing struct {
 	blankCreate bool
 	edit        func(apply func(), w http.ResponseWriter)
 	receive     func(take http.Handler, w http.ResponseWriter, r *http.Request)
+	// more answers the API paths that a publication does not need. It reports
+	// whether it did.
+	more func(w http.ResponseWriter, r *http.Request, path string) bool
 }
 
 func newPublishing(t *testing.T) *publishing {
@@ -188,6 +191,8 @@ func (f *publishing) api(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Header.Get("Authorization") != token || !found:
 		w.WriteHeader(http.StatusUnauthorized)
+		return
+	case f.more != nil && f.more(w, r, path):
 		return
 	case r.Method == http.MethodPost && path == "pulls":
 		var in map[string]string

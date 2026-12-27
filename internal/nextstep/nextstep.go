@@ -13,9 +13,12 @@ import (
 )
 
 // Decide returns the first next step of docs/contract.md that applies, or "" if
-// it cannot say. statuses are those of pull.Head. No result, also not "", says
-// that the pull request may be merged.
-func Decide(pull forge.Pull, statuses []forge.Status, reviews []forge.Review, repository config.Repository, now time.Time) string {
+// it cannot say. statuses are those of pull.Head. held says that a hold of the
+// caller is on the pull request. A hold of another owner changes nothing: nothing
+// runs for it, so it ends as ask_maintainer. No result, also not "", says that
+// the pull request may be merged.
+func Decide(pull forge.Pull, statuses []forge.Status, reviews []forge.Review, held bool, repository config.Repository,
+	now time.Time) string {
 	if pull.State != contract.StateOpen {
 		return ""
 	}
@@ -58,6 +61,8 @@ func Decide(pull forge.Pull, statuses []forge.Status, reviews []forge.Review, re
 		}
 	}
 	switch {
+	case held:
+		return contract.NextReleaseHold
 	case running:
 		return contract.NextWait
 	// Without a required check, pr-guard cannot tell that nothing runs. A draft

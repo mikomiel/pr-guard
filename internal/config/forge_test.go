@@ -171,3 +171,20 @@ func TestForgeWriteToken(t *testing.T) {
 		}
 	}
 }
+
+func TestForgeHoldLabel(t *testing.T) {
+	cfg, err := Load(write(t, head+kind+at+token+"hold_label = \"do not merge\""))
+	if err != nil || cfg.Forge.HoldLabel != "do not merge" {
+		t.Fatalf("%+v, %v", cfg, err)
+	}
+	for _, value := range []string{`""`, `" hold"`, `7`} {
+		_, err := Load(write(t, head+kind+at+token+"hold_label = "+value))
+		if err == nil || err.Error() != "key forge.hold_label must be a label name without space at the start or end" {
+			t.Errorf("%s: %v", value, err)
+		}
+	}
+	github := head + "kind = \"github\"\nurl = \"https://github.com\"\n" + token + "hold_label = \"hold\""
+	if _, err := Load(write(t, github)); err == nil || err.Error() != "key forge.hold_label needs a forge that pr-guard can write to" {
+		t.Errorf("github: %v", err)
+	}
+}

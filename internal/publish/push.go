@@ -83,12 +83,14 @@ func timed(ctx context.Context, name string, reserve time.Duration,
 	return result, nil
 }
 
-// Texts are what a publication writes to the forge. An empty one is not there.
-type Texts struct{ Title, Body string }
+// Texts are what a write of pr-guard puts on the forge: the title and body of a
+// publication, or the reason of a hold. An empty one is not there.
+type Texts struct{ Title, Body, Reason string }
 
 func (t Texts) list() []hook.Text {
 	var texts []hook.Text
-	for _, text := range []hook.Text{{Field: "title", Content: t.Title}, {Field: "body", Content: t.Body}} {
+	for _, text := range []hook.Text{{Field: "title", Content: t.Title}, {Field: "body", Content: t.Body},
+		{Field: "reason", Content: t.Reason}} {
 		if text.Content != "" {
 			texts = append(texts, text)
 		}

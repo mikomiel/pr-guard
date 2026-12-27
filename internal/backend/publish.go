@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 
@@ -42,13 +41,8 @@ func publishRequest(ctx context.Context, cfg *config.Config, session string, r c
 		return refuse("publish needs forge.write_token")
 	}
 	turn, err := workspace.BeginPublication(cfg.StateDir, cfg.WorkspaceDir, cfg.Principal, session, r.Handle)
-	switch {
-	case errors.Is(err, workspace.ErrNotHolder):
-		return contract.Response{Outcome: contract.Refused, Reason: contract.NotHolder}
-	case errors.Is(err, workspace.ErrPending):
-		return contract.Response{Outcome: contract.Refused, Reason: contract.Unresolved}
-	case err != nil:
-		return refusedPreview(err)
+	if err != nil {
+		return refusedWrite(err)
 	}
 	defer turn.Close()
 	p := &publisher{cfg: cfg, turn: turn, req: r}
@@ -57,6 +51,17 @@ func publishRequest(ctx context.Context, cfg *config.Config, session string, r c
 		tell("the lease of the workspace is not renewed")
 	}
 	return res
+}
+
+// refusedWrite is the refusal for an error of the start of a write.
+func refusedWrite(err error) contract.Response {
+	switch {
+	case errors.Is(err, workspace.ErrNotHolder):
+		return contract.Response{Outcome: contract.Refused, Reason: contract.NotHolder}
+	case errors.Is(err, workspace.ErrPending):
+		return contract.Response{Outcome: contract.Refused, Reason: contract.Unresolved}
+	}
+	return refusedPreview(err)
 }
 
 // publisher is one publication under the lock of its workspace.
@@ -136,13 +141,9 @@ func (p *publisher) run(ctx context.Context) contract.Response {
 	case err != nil:
 		return refuse(err.Error())
 	}
-	path, err := exec.LookPath("git")
+	git, err := newGit()
 	if err != nil {
-		return refuse("cannot find git")
-	}
-	git, err := gitcmd.New(path)
-	if err != nil {
-		return refuse("cannot run git")
+		return refuse(err.Error())
 	}
 	token, err := secret.Read(ctx, p.cfg.Forge.Token)
 	if err != nil {
@@ -283,17 +284,25 @@ func (p *publisher) scan(ctx context.Context, r contract.PublishRequest) error {
 
 // writer reads the write token. The push uses it from now on.
 func (p *publisher) writer(ctx context.Context) (forge.Writer, error) {
-	read := p.delivery.Remote.Token
-	token, err := secret.Read(ctx, *p.cfg.Forge.WriteToken)
-	if err != nil {
-		return nil, errors.New("cannot read the write token")
+	writer, token, err := openWriter(ctx, p.cfg, p.delivery.Remote.Token)
+	if err == nil {
+		p.delivery.Remote.Token = token
 	}
-	writer, err := open.Writer(p.cfg.Forge.Kind, p.cfg.Forge.URL, read.Reveal(), token.Reveal())
+	return writer, err
+}
+
+// openWriter reads the write token and makes the writer of the forge. read is
+// the read token. Its errors hold nothing private.
+func openWriter(ctx context.Context, cfg *config.Config, read secret.Token) (forge.Writer, secret.Token, error) {
+	token, err := secret.Read(ctx, *cfg.Forge.WriteToken)
 	if err != nil {
-		return nil, errors.New("cannot use the write token")
+		return nil, token, errors.New("cannot read the write token")
 	}
-	p.delivery.Remote.Token = token
-	return writer, nil
+	writer, err := open.Writer(cfg.Forge.Kind, cfg.Forge.URL, read.Reveal(), token.Reveal())
+	if err != nil {
+		return nil, token, errors.New("cannot use the write token")
+	}
+	return writer, token, nil
 }
 
 // publishNew makes the commit of the named files and delivers it.

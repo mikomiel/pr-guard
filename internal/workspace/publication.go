@@ -50,6 +50,18 @@ func begun(stateDir, workspaceDir, principal, label, handle string, refresh bool
 	return p, nil
 }
 
+// BeginForgeWrite is BeginPublication for one write to the forge that has no
+// record, such as a hold. Every unfinished write stops it, also a publication.
+// The caller uses View, Accept, Lock and Close.
+func BeginForgeWrite(stateDir, workspaceDir, principal, label, handle string) (*Publication, error) {
+	p, err := BeginPublication(stateDir, workspaceDir, principal, label, handle)
+	if err == nil && p.turn.entry.unresolved() {
+		p.Close()
+		return nil, ErrPending
+	}
+	return p, err
+}
+
 // Record returns the record of the last publication, or nil, and whether its end
 // is unconfirmed.
 func (p *Publication) Record() (*Pending, bool) {

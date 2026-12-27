@@ -302,7 +302,7 @@ func TestWaitWithoutJobs(t *testing.T) {
 		{waitArguments{PullRequest: 7}, unavailable},
 		{waitArguments{PullRequest: 7, After: 1, Until: contract.UntilSettled}, unknownCursor},
 	} {
-		got := await(t.Context(), statusReader{}, config.Repository{}, secret.Token{}, test.args, time.Now())
+		got := await(t.Context(), &config.Config{Forge: &config.Forge{}}, statusReader{}, config.Repository{}, secret.Token{}, test.args, time.Now())
 		if got != test.want {
 			t.Errorf("%+v: %+v", test.args, got)
 		}

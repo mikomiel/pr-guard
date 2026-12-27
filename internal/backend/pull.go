@@ -31,7 +31,7 @@ var (
 
 // view makes the result of one operation. rev has the head of pull. token is the
 // one of the reader, so that no text of the server can show it.
-type view func(ctx context.Context, reader forge.Reader, repository config.Repository, pull forge.Pull, rev contract.Revision, token secret.Token) (contract.Payload, error)
+type view func(ctx context.Context, cfg *config.Config, reader forge.Reader, repository config.Repository, pull forge.Pull, rev contract.Revision, token secret.Token) (contract.Payload, error)
 
 // pullRead reads the pull request of a request, also if the result needs only
 // its head.
@@ -65,7 +65,7 @@ func pullRead(result view) handler {
 			return unavailable, nil
 		}
 		rev := contract.Revision{Repository: repository.Alias, PullRequest: pull.Number, Head: pull.Head}
-		data, err := result(ctx, reader, repository, pull, rev, token)
+		data, err := result(ctx, cfg, reader, repository, pull, rev, token)
 		if err != nil { // Also not found: the pull request exists.
 			return unavailable, nil
 		}
@@ -98,15 +98,15 @@ func find(cfg *config.Config, alias string) (config.Repository, *contract.Respon
 	return cfg.Repositories[i], nil
 }
 
-func workflowStatus(ctx context.Context, reader forge.Reader, repository config.Repository, pull forge.Pull, rev contract.Revision, token secret.Token) (contract.Payload, error) {
+func workflowStatus(ctx context.Context, cfg *config.Config, reader forge.Reader, repository config.Repository, pull forge.Pull, rev contract.Revision, token secret.Token) (contract.Payload, error) {
 	// A read that fails leaves its part out, so the reply is still true.
-	state, _ := pullState(ctx, reader, repository, pull, rev, token)
+	state, _ := pullState(ctx, cfg, reader, repository, pull, rev, token)
 	return state, nil
 }
 
 // pullState is the state with all that can be read. The error is that of a read
 // that failed.
-func pullState(ctx context.Context, reader forge.Reader, repository config.Repository, pull forge.Pull, rev contract.Revision, token secret.Token) (contract.PullState, error) {
+func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, repository config.Repository, pull forge.Pull, rev contract.Revision, token secret.Token) (contract.PullState, error) {
 	state := contract.PullState{Revision: rev, State: pull.State, Draft: pull.Draft}
 	// Without all reviews, the findings and the next step are absent and the
 	// rest still holds.
@@ -123,8 +123,16 @@ func pullState(ctx context.Context, reader forge.Reader, repository config.Repos
 	if err != nil {
 		return state, err
 	}
-	state.NextStep = nextstep.Decide(pull, statuses, reviews, repository, time.Now())
-	return state, nil
+	held, err := holdsOf(cfg, repository, reader).Held(ctx, cfg.Principal, pull.Number)
+	state.NextStep = nextstep.Decide(pull, statuses, reviews, held, repository, time.Now())
+	switch {
+	// The steps above release_hold do not depend on a hold.
+	case err == nil, state.NextStep == contract.NextRefresh, state.NextStep == contract.NextFixChecks,
+		state.NextStep == contract.NextAddressReview:
+		return state, nil
+	}
+	state.NextStep = ""
+	return state, err
 }
 
 // The limits of the contract for findings.
@@ -182,7 +190,7 @@ func findings(reviews []forge.Review, head, token string) []contract.Finding {
 	return append(list[:maxFindings-1], last)
 }
 
-func requirements(_ context.Context, _ forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision, _ secret.Token) (contract.Payload, error) {
+func requirements(_ context.Context, _ *config.Config, _ forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision, _ secret.Token) (contract.Payload, error) {
 	required := []contract.RequiredCheck{}
 	for _, name := range repository.RequiredChecks {
 		required = append(required, contract.RequiredCheck{Name: name})
@@ -190,7 +198,7 @@ func requirements(_ context.Context, _ forge.Reader, repository config.Repositor
 	return contract.RequiredChecks{Revision: rev, Checks: required}, nil
 }
 
-func status(ctx context.Context, reader forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision, _ secret.Token) (contract.Payload, error) {
+func status(ctx context.Context, _ *config.Config, reader forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision, _ secret.Token) (contract.Payload, error) {
 	entries, err := reader.Statuses(ctx, repository.Repository, rev.Head)
 	if err != nil {
 		return nil, err
@@ -199,7 +207,7 @@ func status(ctx context.Context, reader forge.Reader, repository config.Reposito
 	return contract.CheckSummary{Revision: rev, Conclusion: conclusion}, nil
 }
 
-func ciStatus(ctx context.Context, reader forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision, token secret.Token) (contract.Payload, error) {
+func ciStatus(ctx context.Context, _ *config.Config, reader forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision, token secret.Token) (contract.Payload, error) {
 	entries, err := reader.Statuses(ctx, repository.Repository, rev.Head)
 	if err != nil {
 		return nil, err

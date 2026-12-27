@@ -20,6 +20,7 @@ type facts struct {
 	pull     forge.Pull
 	statuses []forge.Status
 	reviews  []forge.Review
+	held     bool
 	repo     config.Repository
 }
 
@@ -58,7 +59,7 @@ func decide(changes ...change) string {
 	}
 	entry("test", contract.ConclusionSuccess)(&f)
 	both(changes...)(&f)
-	return Decide(f.pull, f.statuses, f.reviews, f.repo, now)
+	return Decide(f.pull, f.statuses, f.reviews, f.held, f.repo, now)
 }
 
 var (
@@ -74,6 +75,7 @@ var (
 	failed  = entry("test", contract.ConclusionFailure)
 	running = entry("test", contract.ConclusionPending)
 	queued  = entry("queue", contract.ConclusionPending)
+	held    = change(func(f *facts) { f.held = true })
 	changes = review(1, forge.ReviewChangesRequested, head)
 	stale   = review(1, forge.ReviewChangesRequested, old)
 	again   = review(1, forge.ReviewRequested, "")
@@ -94,6 +96,13 @@ func TestRules(t *testing.T) {
 		want   string
 	}{
 		"all passed":           {both(), ask},
+		"own hold":             {held, contract.NextReleaseHold},
+		"own hold, running":    {both(held, running), contract.NextReleaseHold},
+		"own hold, draft":      {both(held, draft), contract.NextReleaseHold},
+		"own hold, changes":    {both(held, changes), address},
+		"own hold, failed":     {both(held, failed), fix},
+		"own hold, conflict":   {both(held, conflict), refresh},
+		"own hold, closed":     {both(held, closed), ""},
 		"closed":               {both(closed, conflict, failed), ""},
 		"merged":               {both(merged, changes), ""},
 		"conflict":             {conflict, refresh},

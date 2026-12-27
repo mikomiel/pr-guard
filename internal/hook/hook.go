@@ -20,8 +20,9 @@
 //	   {"path":"a.txt","mode":"100644","id":"<id>","file":"files/<id>"},
 //	   {"path":"old.txt","mode":"000000"}]}]}
 //
-// The secret scan also judges the texts of a publication. They are files below
-// files/ with the name of their field, and no commit is listed:
+// The secret scan also judges the texts of a publication and the reason of a
+// hold. They are files below files/ with the name of their field, title, body or
+// reason, and no commit is listed:
 //
 //	{"version":1,"check":"scan","stage":"check","repository":"/path/clone.git",
 //	 "commits":[],"texts":[{"field":"title","file":"files/title"}]}
@@ -92,7 +93,7 @@ func (r *Runner) Run(ctx context.Context, c Check, commits []string) (Result, er
 	return r.run(ctx, c, func(dir string, req *request) error { return r.fill(ctx, dir, commits, req) })
 }
 
-// Texts is Run for the texts of a publication, at least one and each field once.
+// Texts is Run for texts that pr-guard writes, at least one and each field once.
 func (r *Runner) Texts(ctx context.Context, c Check, texts []Text) (Result, error) {
 	return r.run(ctx, c, func(dir string, req *request) error { return writeTexts(dir, texts, req) })
 }

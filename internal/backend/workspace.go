@@ -62,6 +62,19 @@ func answer(data contract.Payload, err error) contract.Response {
 	return refuse(err.Error()) // The errors of workspace hold nothing private.
 }
 
+// newGit finds git. Its errors hold no path.
+func newGit() (*gitcmd.Runner, error) {
+	path, err := exec.LookPath("git")
+	if err != nil {
+		return nil, errors.New("cannot find git")
+	}
+	git, err := gitcmd.New(path)
+	if err != nil {
+		return nil, errors.New("cannot run git")
+	}
+	return git, nil
+}
+
 func prepare(ctx context.Context, cfg *config.Config, req request) (contract.Response, error) {
 	var args struct {
 		Repository string `json:"repository"`
@@ -83,13 +96,9 @@ func prepare(ctx context.Context, cfg *config.Config, req request) (contract.Res
 	if refusal != nil {
 		return *refusal, nil
 	}
-	path, err := exec.LookPath("git")
+	git, err := newGit()
 	if err != nil {
-		return refuse("cannot find git"), nil
-	}
-	git, err := gitcmd.New(path)
-	if err != nil {
-		return refuse("cannot run git"), nil
+		return refuse(err.Error()), nil
 	}
 	token, err := secret.Read(ctx, cfg.Forge.Token)
 	if err != nil {

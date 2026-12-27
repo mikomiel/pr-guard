@@ -543,7 +543,8 @@ exit status. Both can contain private data.
 With a [backend program](#backend-programs), the MCP server also offers the tools
 `prepare`, `claim`, `preview`, `publish`, `hold`, `release_hold`, `refresh`, `resolve`
 and `retire`. With [`--config`](cli.md#built-in-backend), it offers only those that
-the built-in backend implements, so far `prepare`, `claim`, `preview` and `publish`. They have no command line form. The
+the built-in backend implements, so far `prepare`, `claim`, `preview`, `publish`, `hold`
+and `release_hold`. They have no command line form. The
 [ownership design](design/ownership-recovery.md) explains why the rules below
 exist. A backend must check these conditions in this order, before those of the
 operation itself:

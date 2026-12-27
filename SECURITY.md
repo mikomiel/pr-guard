@@ -16,5 +16,5 @@ pr-guard is not a sandbox. A program that runs as the same account as pr-guard c
 read and change what that account can, including a backend program and its token.
 The built-in backend is experimental. It reads pull requests and checks with a
 read token and creates local workspaces. It publishes from them with a second,
-write token. Read its
+write token, with which it also holds pull requests. Read its
 [trust limits](docs/design/built-in-backend-trust.md).
