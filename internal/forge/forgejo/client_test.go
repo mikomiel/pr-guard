@@ -534,3 +534,57 @@ func TestPulls(t *testing.T) {
 		read(forge.ErrInvalid)
 	}
 }
+
+func TestPullsInto(t *testing.T) {
+	var body, count string
+	status := http.StatusOK
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.URL.Path != "/sub/api/v1/repos/o/r/pulls" || q.Get("state") != "open" || q.Get("base") != "main" ||
+			q.Get("page") != "1" || q.Get("limit") != "50" {
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		w.Header().Set("X-Total-Count", count)
+		w.WriteHeader(status)
+		io.WriteString(w, body)
+	})
+	other := listed(2, `"label":"main","ref":"main"`, `"label":"dev","ref":"dev"`)
+	// A head from a fork that is gone and one without a branch count too.
+	fork := listed(3, `{"full_name":"O/r"}`, `null`)
+	agit := listed(4, `"draft":false`, `"draft":false,"flow":1`)
+	closed := listed(5, `"open"`, `"closed"`)
+	for name, test := range map[string]struct {
+		rows    []string
+		count   string
+		numbers []int64
+		want    error
+	}{
+		"none": {nil, "0", nil, nil},
+		// The server can ignore the filters.
+		"some and others": {[]string{listed(1), other, fork, agit, closed}, "5", []int64{1, 3, 4}, nil},
+		"only others":     {[]string{other}, "1", nil, nil},
+		"over one page":   {[]string{listed(1)}, "2", nil, forge.ErrInvalid},
+		"no count":        {nil, "", nil, forge.ErrInvalid},
+		"null row":        {[]string{"null"}, "1", nil, forge.ErrInvalid},
+		"no base":         {[]string{listed(1, `"label":"main","ref":"main"`, `"label":"main"`)}, "1", nil, forge.ErrInvalid},
+		"bad entry":       {[]string{listed(1, sha, "e")}, "1", nil, forge.ErrInvalid},
+	} {
+		body, count = "["+strings.Join(test.rows, ",")+"]", test.count
+		got, err := c.PullsInto(t.Context(), "o/r", "main")
+		check(t, err, test.want)
+		var numbers []int64
+		for _, p := range got {
+			numbers = append(numbers, p.Number)
+		}
+		if !slices.Equal(numbers, test.numbers) {
+			t.Errorf("%s: numbers %v, want %v", name, numbers, test.numbers)
+		}
+	}
+	body, count = "null", "0"
+	_, err := c.PullsInto(t.Context(), "o/r", "main")
+	check(t, err, forge.ErrInvalid)
+	status = http.StatusInternalServerError
+	_, err = c.PullsInto(t.Context(), "o/r", "main")
+	check(t, err, forge.ErrUnavailable)
+}
