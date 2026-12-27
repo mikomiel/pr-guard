@@ -16,6 +16,8 @@ import (
 	"time"
 
 	jsonv2 "encoding/json/v2"
+
+	"github.com/mikomiel/pr-guard/internal/contract"
 )
 
 // The forge creates the pull request without its description, and the client
@@ -54,6 +56,70 @@ func TestPublishLostDescription(t *testing.T) {
 			f.published(f.publish("one", r))
 			if body := f.pulls[0].body; body != test.body || edits != 1 {
 				t.Errorf("description %q, edits %d", body, edits)
+			}
+		})
+	}
+}
+
+// The server takes the push, its reply is lost and the read after it fails.
+func TestPublishLostPushReply(t *testing.T) {
+	for name, repeat := range map[string]func(contract.PublishRequest) contract.PublishRequest{
+		"same request": func(r contract.PublishRequest) contract.PublishRequest { return r },
+		"empty paths":  finishing,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPublishing(t)
+			f.receive = func(take http.Handler, _ http.ResponseWriter, request *http.Request) {
+				take.ServeHTTP(httptest.NewRecorder(), request)
+				f.hideBranch.Store(true)
+				panic(http.ErrAbortHandler)
+			}
+			r := f.request()
+			got := f.publish("one", r)
+			head := f.out("-C", f.dir, "rev-parse", "HEAD")
+			want(t, got, `"outcome":"uncertain"`, `"commit":"`+head+`"`)
+			if strings.Contains(got, `"remote_tip"`) || f.remote() != head || len(f.pulls) != 0 {
+				t.Error(got, f.remote(), f.pulls)
+			}
+			want(t, f.lanes(), `"unresolved":true`)
+			f.receive = nil
+			f.hideBranch.Store(false)
+			f.published(f.publish("one", repeat(r)))
+		})
+	}
+}
+
+// The reply of the create call is lost, and no read finds the pull request.
+func TestPublishLostCreateUnproven(t *testing.T) {
+	for name, applied := range map[string]bool{"request lost": false, "list unreadable": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newPublishing(t)
+			creates := 0
+			f.loseCreate = applied
+			f.more = func(_ http.ResponseWriter, r *http.Request, path string) bool {
+				if r.Method != http.MethodPost || path != "pulls" {
+					return false
+				}
+				creates++
+				if applied {
+					f.refuseList = true
+				} else if creates == 1 {
+					panic(http.ErrAbortHandler)
+				}
+				return false
+			}
+			r := f.request()
+			got := f.publish("one", r)
+			head := f.out("-C", f.dir, "rev-parse", "HEAD")
+			want(t, got, `"outcome":"uncertain"`, `"commit":"`+head+`"`, `"remote_tip":"`+head+`"`)
+			if opened := len(f.pulls) == 1; opened != applied || creates != 1 {
+				t.Error(f.pulls, creates)
+			}
+			f.loseCreate, f.refuseList = false, false
+			f.published(f.publish("one", r))
+			// Only a pull request that the server does not have is asked for again.
+			if asked := map[bool]int{false: 2, true: 1}[applied]; creates != asked {
+				t.Error("create calls:", creates)
 			}
 		})
 	}
