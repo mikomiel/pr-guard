@@ -355,7 +355,7 @@ func TestRefreshCompletionClosed(t *testing.T) {
 	if f.record()["merge"] != nil || f.out("-C", f.dir, "status", "--porcelain") != "" {
 		t.Error("the merge is still recorded")
 	}
-	f.stays(f.retire("one"), `"unresolved"`, "Call refresh again, or give the work up by retire with discard.")
+	f.stays(f.retire("one"), `"unresolved"`, "Call refresh again. If the pull request has closed, give the work up by retire with discard.")
 	want(t, f.discard(f.confirmed()), `"outcome":"ok"`, `"kind":"archive"`)
 }
 
