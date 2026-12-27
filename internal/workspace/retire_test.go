@@ -1033,6 +1033,88 @@ func TestRetireNamed(t *testing.T) {
 	}
 }
 
+// An interrupted retire on a previously published workspace is unresolved for
+// every write and refuses Occupy, and holding the record lock does not wipe
+// unresolved state on the view passed to callers or Settle.
+func TestInterruptedRetirePublishedUnresolved(t *testing.T) {
+	f := newRetire(t)
+	handle, _ := f.lane()
+	f.edit(handle, func(r *record) {
+		r.Publication = &Pending{Request: contract.PublishRequest{Snapshot: "snap", ExpectedTip: contract.TipAbsent}}
+	})
+	f.kill("recorded", handle)
+	if got, err := Claim(f.state, "agent", testLabel, handle); err != nil || !got.Unresolved {
+		t.Fatalf("claim: %+v %v", got, err)
+	}
+	for name, begin := range map[string]func(string, string, string, string, string) (*Publication, error){
+		"publish": BeginPublication,
+		"refresh": BeginRefresh,
+		"forge":   BeginForgeWrite,
+	} {
+		if _, err := begin(f.state, f.setup.WorkspaceDir, f.setup.Principal, testLabel, handle); !errors.Is(err, ErrPending) {
+			t.Errorf("%s after interrupted retire: got %v, want ErrPending", name, err)
+		}
+	}
+	if lock, _, err := Occupy(f.state, f.setup.WorkspaceDir, f.setup.Principal, handle); !errors.Is(err, ErrUnprepared) {
+		if lock != nil {
+			lock.Close()
+		}
+		t.Errorf("occupy after interrupted retire: got %v, want ErrUnprepared", err)
+	}
+
+	// An interrupted non-conflict merge refuses Occupy with ErrMerging, while
+	// BeginRefresh receives a View that keeps Merge and Unpushed intact.
+	merging, mergingDir := f.lane()
+	commit := f.commit(mergingDir, "merged")
+	f.edit(merging, func(r *record) {
+		r.Merge = &Merging{Head: r.Base, Base: r.Base, Commit: commit}
+		r.Unpushed = commit
+	})
+	if lock, _, err := Occupy(f.state, f.setup.WorkspaceDir, f.setup.Principal, merging); !errors.Is(err, ErrMerging) {
+		if lock != nil {
+			lock.Close()
+		}
+		t.Errorf("occupy during interrupted merge: got %v, want ErrMerging", err)
+	}
+	p, err := BeginRefresh(f.state, f.setup.WorkspaceDir, f.setup.Principal, testLabel, merging)
+	f.do(err)
+	if p.View.entry.Merge == nil || p.View.entry.Unpushed != commit {
+		t.Errorf("BeginRefresh cleared view state: merge=%+v unpushed=%q", p.View.entry.Merge, p.View.entry.Unpushed)
+	}
+	p.Close()
+
+	// Unfinished publication: BeginPublication and Retire's Settle both receive
+	// a View with Unresolved and Unpushed intact instead of self-locking.
+	pub, pubDir := f.lane()
+	pubCommit := f.commit(pubDir, "pub")
+	f.edit(pub, func(r *record) {
+		r.Unresolved = true
+		r.Publication = &Pending{Commit: pubCommit, Parent: r.Base,
+			Request: contract.PublishRequest{Snapshot: "snap", ExpectedTip: contract.TipAbsent}}
+		r.Unpushed = pubCommit
+	})
+	p, err = BeginPublication(f.state, f.setup.WorkspaceDir, f.setup.Principal, testLabel, pub)
+	f.do(err)
+	if !p.View.entry.Unresolved || p.View.entry.Unpushed != pubCommit {
+		t.Errorf("BeginPublication cleared view state: unresolved=%v unpushed=%q", p.View.entry.Unresolved, p.View.entry.Unpushed)
+	}
+	p.Close()
+	called := false
+	_, err = Retire(t.Context(), f.git, f.setup, testLabel, pub, "", Guard{
+		Settle: func(_ context.Context, p *Publication, _ string) error {
+			called = true
+			if !p.View.entry.Unresolved || p.View.entry.Unpushed != pubCommit {
+				t.Errorf("Settle view state cleared: unresolved=%v unpushed=%q", p.View.entry.Unresolved, p.View.entry.Unpushed)
+			}
+			return nil
+		},
+		Pulls: func(context.Context) error { return nil },
+	})
+	if !called || !errors.Is(err, ErrPending) {
+		t.Errorf("retire unfinished: called=%v err=%v", called, err)
+	}
+}
+
 // What is kept stays written for the operator after the record is gone.
 func TestRetireNote(t *testing.T) {
 	f := newRetire(t)
@@ -1183,13 +1265,16 @@ func TestRetireDiscard(t *testing.T) {
 			want = errChanged.Error()
 		}
 		step = func(now string) {
-			if now == "noted" {
+			if now == "saved" {
 				act()
 			}
 		}
 		_, err = Retire(t.Context(), f.git, f.setup, testLabel, handle, f.snapshot(dir), pulls(nil))
 		step = func(string) {}
 		f.whole(handle, before, err, want)
+		if _, noteErr := os.Stat(filepath.Join(f.state, "retired", handle+".json")); !errors.Is(noteErr, fs.ErrNotExist) {
+			t.Errorf("%s: retired note written before re-check passed: %v", name, noteErr)
+		}
 	}
 }
 

@@ -221,15 +221,17 @@ func (j *retiring) remove(ctx context.Context, records *store.Dir, dir fs.FileIn
 		}
 		err = j.save(ctx, &last, scan)
 	}
-	if err == nil {
-		err = j.note(last.kept)
-	}
-	// The record of what is kept is written, and nothing has changed since.
+	// Nothing has changed while the archive was written.
 	if err == nil && j.discard != "" {
-		step("noted")
+		step("saved")
 		var again found
 		if again, err = j.look(ctx, tip, j.away(), j.adminAway()); err == nil && !slices.Equal(again.commits, last.commits) {
 			err = errChanged
+		}
+	}
+	if err == nil {
+		if err = j.note(last.kept); err == nil {
+			step("noted")
 		}
 	}
 	if err != nil {
@@ -326,10 +328,7 @@ func (j *retiring) unfinished(ctx context.Context, records *store.Dir, tip strin
 		return remote != contract.TipAbsent && err == nil && on || j.landed(ctx, commit, tip)
 	}
 	if j.entry.Unresolved {
-		view, err := Look(j.setup.StateDir, j.setup.WorkspaceDir, j.setup.Principal, j.handle)
-		if err != nil {
-			return err
-		}
+		view := newView(j.setup.StateDir, j.setup.WorkspaceDir, j.setup.Principal, j.handle, j.entry)
 		if err := guard.Settle(ctx, &Publication{View: view, records: records, turn: j.turn}, remote); err != nil {
 			return err
 		}
