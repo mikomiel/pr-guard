@@ -911,7 +911,6 @@ func TestRetireRecorded(t *testing.T) {
 		return &Pending{Request: contract.PublishRequest{Snapshot: "s", ExpectedTip: contract.TipAbsent}, Parent: r.Base, Commit: commit}
 	}
 	for name, set := range map[string]func(*record, string){
-		"unpushed":  func(r *record, commit string) { r.Unpushed = commit },
 		"refreshed": func(r *record, commit string) { r.Refreshed = commit },
 		"head":      func(r *record, commit string) { r.PullRequest, r.Head = 1, commit },
 		"published": func(r *record, commit string) { r.Publication = made(r, commit) },
@@ -929,6 +928,36 @@ func TestRetireRecorded(t *testing.T) {
 		before := f.record(handle)
 		_, err := f.retire(handle, nil)
 		f.whole(handle, before, err, "the commit "+commit+" exists only in")
+	}
+}
+
+// An unconfirmed push of a refresh is for refresh to finish, unless its commit
+// is on the remote branch or in the target branch.
+func TestRetireUnpushed(t *testing.T) {
+	f := newRetire(t)
+	remote := filepath.Join(filepath.Dir(f.state), "repo.git")
+	for name, publish := range map[string]func(handle, dir string){
+		"":              func(string, string) {},
+		"remote branch": func(handle, dir string) { f.plain(dir, "push", "--quiet", remote, "HEAD:refs/heads/"+Branch(handle)) },
+		"target branch": func(_, dir string) { f.plain(dir, "push", "--quiet", remote, "HEAD:refs/heads/main") },
+	} {
+		handle, dir := f.lane()
+		commit := f.commit(dir, "merged "+name)
+		publish(handle, dir)
+		f.edit(handle, func(r *record) { r.Unpushed, r.Refreshed = commit, commit })
+		before := f.record(handle)
+		got, err := f.retire(handle, nil)
+		switch name {
+		case "":
+			f.whole(handle, before, err, "the push of a refresh is not confirmed")
+			if !errors.Is(err, ErrPending) || f.record(handle).Unpushed != commit {
+				t.Error(err)
+			}
+		case "remote branch":
+			f.gone(handle, got, err, Branch(handle))
+		default:
+			f.gone(handle, got, err)
+		}
 	}
 }
 
@@ -1152,15 +1181,21 @@ func TestRetireDiscardUnfinished(t *testing.T) {
 // A commit that only a refresh recorded is archived and named once.
 func TestRetireDiscardRefreshed(t *testing.T) {
 	f := newRetire(t)
-	handle, dir := f.lane()
-	commit := f.commit(dir, "merged")
-	f.edit(handle, func(r *record) { r.Unpushed, r.Refreshed = commit, commit })
-	f.plain(dir, "reset", "--quiet", "--hard", "HEAD^")
-	f.plain(dir, "reflog", "expire", "--expire=now", "--all")
-	got, err := Retire(t.Context(), f.git, f.setup, testLabel, handle, f.snapshot(dir), pulls(nil))
-	file := f.discarded(handle, got, err, contract.Kept{Kind: contract.KeptCommit, Name: commit})
-	if m := readManifest(t, file); !slices.Equal(m.Commits, []string{commit}) {
-		t.Error("manifest", m)
+	for _, set := range []func(*record, string){
+		func(r *record, commit string) { r.Unpushed = commit },
+		func(r *record, commit string) { r.Unpushed, r.Refreshed = commit, commit },
+	} {
+		handle, dir := f.lane()
+		commit := f.commit(dir, "merged")
+		f.edit(handle, func(r *record) { set(r, commit) })
+		f.plain(dir, "reset", "--quiet", "--hard", "HEAD^")
+		f.plain(dir, "reflog", "expire", "--expire=now", "--all")
+		f.plain(dir, "update-ref", "-d", "ORIG_HEAD")
+		got, err := Retire(t.Context(), f.git, f.setup, testLabel, handle, f.snapshot(dir), pulls(nil))
+		file := f.discarded(handle, got, err, contract.Kept{Kind: contract.KeptCommit, Name: commit})
+		if m := readManifest(t, file); !slices.Equal(m.Commits, []string{commit}) {
+			t.Error("manifest", m)
+		}
 	}
 }
 

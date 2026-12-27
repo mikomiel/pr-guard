@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.9.0](https://github.com/mikomiel/pr-guard/compare/v0.8.0...v0.9.0) (2026-12-27)
+
+
+### Features
+
+* ask the maintainer about a required check that never starts ([#241](https://github.com/mikomiel/pr-guard/issues/241)) ([d04e335](https://github.com/mikomiel/pr-guard/commit/d04e33588afec001c81875c8de1d48c53cb68baa))
+* give up the work of a workspace with an archive ([#243](https://github.com/mikomiel/pr-guard/issues/243)) ([63bd41a](https://github.com/mikomiel/pr-guard/commit/63bd41a8fd601c3bd6535896ac4340059a5c1b1a))
+* place and release a hold with the built-in backend on Forgejo ([#237](https://github.com/mikomiel/pr-guard/issues/237)) ([97f5346](https://github.com/mikomiel/pr-guard/commit/97f534650c69f6934fcaed48b660b17666ce4031))
+* report a nested repository in a preview ([#230](https://github.com/mikomiel/pr-guard/issues/230)) ([6263d33](https://github.com/mikomiel/pr-guard/commit/6263d33cb19360603bf8a180b364dc5c0efd1f67))
+* retire a workspace with the built-in backend ([#240](https://github.com/mikomiel/pr-guard/issues/240)) ([b7bc37d](https://github.com/mikomiel/pr-guard/commit/b7bc37d7fcaccfc4c46330c2b89904b30b5062aa))
+
+
+### Bug Fixes
+
+* ignore a run that only the closing of a pull request started ([#239](https://github.com/mikomiel/pr-guard/issues/239)) ([323d162](https://github.com/mikomiel/pr-guard/commit/323d162867c6eefc19c7b738db8edb4b4be78e30))
+* keep a write inside the time limit of the adapter ([#238](https://github.com/mikomiel/pr-guard/issues/238)) ([43133c6](https://github.com/mikomiel/pr-guard/commit/43133c61c8ce70e08e5f024174ed75f8fc0c5a09))
+* settle an unfinished publication before claim and preview ([#244](https://github.com/mikomiel/pr-guard/issues/244)) ([6ec5157](https://github.com/mikomiel/pr-guard/commit/6ec5157073d753cd2a6e49939333ef79562631dd))
+
 ## [0.8.0](https://github.com/mikomiel/pr-guard/compare/v0.7.0...v0.8.0) (2026-12-27)
 
 

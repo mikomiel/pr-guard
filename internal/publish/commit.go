@@ -39,8 +39,7 @@ func Commit(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, req contr
 		return "", err
 	}
 	defer os.RemoveAll(temp)
-	w := writer{git, repo, temp, []string{"GIT_AUTHOR_NAME=" + author.Name, "GIT_AUTHOR_EMAIL=" + author.Email,
-		"GIT_COMMITTER_NAME=" + committer.Name, "GIT_COMMITTER_EMAIL=" + committer.Email}}
+	w := writer{git, repo, temp, Env(author, committer)}
 	d, err := w.build(ctx, req)
 	if err != nil {
 		return "", err

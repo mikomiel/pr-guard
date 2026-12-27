@@ -18,7 +18,9 @@ import (
 func TestPushCallers(t *testing.T) {
 	want := map[string]int{
 		// publish of the built-in backend: a new commit and a finished one.
-		`internal/backend/publish.go Push`:       2,
+		`internal/backend/publish.go Push`: 2,
+		// refresh: the merge, or a commit that is only in the workspace.
+		`internal/backend/refresh.go Push`:       1,
 		`internal/gitcmd/gitcmd.go "push"`:       1, // The list of subcommands.
 		`internal/gitcmd/process.go "push"`:      1, // It may use the network.
 		`internal/forge/github/checks.go "push"`: 1, // The name of a GitHub event.

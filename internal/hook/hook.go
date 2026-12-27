@@ -104,19 +104,32 @@ func (r *Runner) Files(ctx context.Context, c Check, files []File) (Result, erro
 }
 
 func (r *Runner) run(ctx context.Context, c Check, fill func(string, *request) error) (Result, error) {
-	res, err := r.start(ctx, c, fill)
+	var res Result
+	out, err := r.start(ctx, c, maxOutput, func(dir string) (any, error) {
+		req := request{Version: 1, Check: c.Name, Stage: c.Stage, Repository: r.Repo, Commits: []commit{}}
+		return req, fill(dir, &req)
+	})
+	if err == nil {
+		res, err = parse(out)
+	}
 	if err != nil {
 		return Result{}, fmt.Errorf("check %s could not run: %w", c.Name, err)
+	}
+	if c.Scan {
+		res.Text = ""
 	}
 	return res, nil
 }
 
-func (r *Runner) start(ctx context.Context, c Check, fill func(string, *request) error) (Result, error) {
+// start runs one command of the operator in a new private directory and returns
+// its stdout, of at most limit bytes. prepare writes the files of the directory
+// and returns what the command gets on stdin.
+func (r *Runner) start(ctx context.Context, c Check, limit int, prepare func(dir string) (any, error)) ([]byte, error) {
 	if len(c.Args) == 0 || !filepath.IsAbs(c.Args[0]) || !filepath.IsAbs(r.Dir) || c.Limit <= 0 {
-		return Result{}, errors.New("it needs an absolute program, an absolute directory and a time limit")
+		return nil, errors.New("it needs an absolute program, an absolute directory and a time limit")
 	}
 	if err := os.MkdirAll(r.Dir, 0700); err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	unlock, err := lock(r.Dir, func() {
 		entries, _ := os.ReadDir(r.Dir)
@@ -127,28 +140,28 @@ func (r *Runner) start(ctx context.Context, c Check, fill func(string, *request)
 		}
 	})
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	defer unlock()
 	dir, err := os.MkdirTemp(r.Dir, "run-")
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	defer remove(dir)
-	req := request{Version: 1, Check: c.Name, Stage: c.Stage, Repository: r.Repo, Commits: []commit{}}
-	if err := fill(dir, &req); err != nil {
-		return Result{}, err
+	req, err := prepare(dir)
+	if err != nil {
+		return nil, err
 	}
 	stdin, err := json.Marshal(req)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, c.Limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.Args[0], c.Args[1:]...)
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "GIT_NO_REPLACE_OBJECTS=1"}
-	out, diagnostics := &capped{}, &capped{}
+	out, diagnostics := &capped{limit: limit}, &capped{limit: maxOutput}
 	cmd.Dir, cmd.Stdin, cmd.Stdout = dir, bytes.NewReader(stdin), out
 	if r.Stderr != nil && !c.Scan {
 		cmd.Stderr = diagnostics
@@ -162,28 +175,25 @@ func (r *Runner) start(ctx context.Context, c Check, fill func(string, *request)
 	}
 	switch {
 	case ctx.Err() != nil: // Also if it then ended well.
-		return Result{}, ctx.Err()
+		return nil, ctx.Err()
 	case out.cut:
-		return Result{}, errors.New("it wrote too much output")
+		return nil, errors.New("it wrote too much output")
 	case err != nil:
-		return Result{}, err // The exit status, or why it did not start.
+		return nil, err // The exit status, or why it did not start.
 	}
-	res, err := parse(out.buf.Bytes())
-	if c.Scan {
-		res.Text = ""
-	}
-	return res, err
+	return out.buf.Bytes(), nil
 }
 
 // capped keeps the first bytes and takes the rest, so that a command never
 // blocks on its output.
 type capped struct {
-	buf bytes.Buffer
-	cut bool
+	buf   bytes.Buffer
+	limit int
+	cut   bool
 }
 
 func (w *capped) Write(b []byte) (int, error) {
-	n := min(len(b), maxOutput-w.buf.Len())
+	n := min(len(b), w.limit-w.buf.Len())
 	w.buf.Write(b[:n])
 	w.cut = w.cut || n < len(b)
 	return len(b), nil
@@ -208,12 +218,7 @@ func parse(raw []byte) (Result, error) {
 	}
 	// Version 2 refuses a repeated name, another case and a second value.
 	err := jsonv2.Unmarshal(raw, &answer, jsonv2.RejectUnknownMembers(true))
-	text := strings.Join(strings.FieldsFunc(answer.Text, func(c rune) bool {
-		return unicode.IsSpace(c) || unicode.IsControl(c)
-	}), " ")
-	if utf8.RuneCountInString(text) > maxText {
-		text = string([]rune(text)[:maxText])
-	}
+	text := oneLine(answer.Text)
 	switch {
 	case err != nil || answer.Version != 1:
 	case answer.Result == "passed" && answer.Text == "":
@@ -223,4 +228,15 @@ func parse(raw []byte) (Result, error) {
 	}
 	// Not err: it can quote the answer.
 	return Result{}, errors.New("its answer is not valid")
+}
+
+// oneLine makes the reason of a refusal fit a problem of the contract.
+func oneLine(reason string) string {
+	line := strings.Join(strings.FieldsFunc(reason, func(c rune) bool {
+		return unicode.IsSpace(c) || unicode.IsControl(c)
+	}), " ")
+	if utf8.RuneCountInString(line) > maxText {
+		line = string([]rune(line)[:maxText])
+	}
+	return line
 }

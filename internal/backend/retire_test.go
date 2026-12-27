@@ -316,6 +316,19 @@ func TestRetireDiscard(t *testing.T) {
 	}
 }
 
+// The setting of the repository reaches the removal.
+func TestRetireRecreatable(t *testing.T) {
+	f := newPublishing(t)
+	if err := os.MkdirAll(filepath.Join(f.dir, "made", "a"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.put(filepath.Join(f.dir, "made", ".gitignore"), "*\n")
+	f.put(filepath.Join(f.dir, "made", "a", "b"), "")
+	f.stays(f.discard(f.confirmed()), `"local_changes"`, `ignored files, move or delete them \"made/`, "list them in recreatable")
+	f.configuration += "recreatable = [\"made\"]\n"
+	want(t, f.discard(f.confirmed()), `"outcome":"ok"`, `"kind":"archive"`)
+}
+
 // The work of a nested repository, also its own commits, is in the archive.
 func TestRetireDiscardNested(t *testing.T) {
 	f := newPublishing(t)

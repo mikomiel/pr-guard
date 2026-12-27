@@ -1,13 +1,12 @@
 package forgejo
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/mikomiel/pr-guard/internal/forge"
@@ -102,64 +101,17 @@ func TestHistory(t *testing.T) {
 	}
 }
 
+// The suite has the other rules of a comment. This checks the request that it
+// sends, and that the text is read back.
 func TestComment(t *testing.T) {
-	for name, c := range map[string]struct {
-		status int
-		stored string
-		want   error
-	}{
-		"added":          {http.StatusCreated, "note", nil},
-		"other text":     {http.StatusCreated, "changed", forge.ErrUnknown},
-		"refused":        {http.StatusForbidden, "note", forge.ErrNotPermitted},
-		"a lost reply":   {0, "note", forge.ErrUnknown},
-		"a server error": {http.StatusInternalServerError, "note", forge.ErrUnknown},
-	} {
-		var posts atomic.Int32 // A lost reply does not order the accesses.
-		client := serve(t, func(w http.ResponseWriter, r *http.Request) {
-			path := strings.TrimPrefix(r.URL.Path, "/sub/api/v1/repos/o/r/")
-			switch {
-			case r.Method == http.MethodPost && path == "issues/7/comments":
-				posts.Add(1)
-				if c.status == 0 {
-					panic(http.ErrAbortHandler)
-				}
-				w.WriteHeader(c.status)
-				io.WriteString(w, `{"id":9}`)
-			case path == "issues/comments/9":
-				io.WriteString(w, `{"id":9,"body":`+strconv.Quote(c.stored)+`}`)
-			default:
-				io.WriteString(w, pullBody("T", "B"))
-			}
-		})
-		writer, err := NewWriter(client, writeMarker)
-		if err != nil {
-			t.Fatal(err)
+	for stored, want := range map[string]error{"note": nil, "changed": forge.ErrUnknown} {
+		w, f := newWriter(t)
+		f.pull = `{"id":9,"body":"` + stored + `"}` // every read gets it
+		if err := w.Comment(t.Context(), "o/r", 7, "note"); !errors.Is(err, want) {
+			t.Errorf("%s: %v", stored, err)
 		}
-		err = writer.Comment(t.Context(), "o/r", 7, "note")
-		t.Run(name, func(t *testing.T) {
-			if c.want != nil {
-				check(t, err, c.want)
-			} else if err != nil {
-				t.Error(err)
-			}
-			if n := posts.Load(); n != 1 {
-				t.Error("posts:", n)
-			}
-		})
-	}
-}
-
-// A plain issue has the same comment path, so nothing is posted to it.
-func TestCommentOnAnIssue(t *testing.T) {
-	client := serve(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			t.Error("a write:", r.URL.Path)
+		if got := f.requests(); len(got) != 1 || !sent(got[0], `POST issues/7/comments {"body":"note"}`) {
+			t.Errorf("requests %q", got)
 		}
-		w.WriteHeader(http.StatusNotFound)
-	})
-	writer, err := NewWriter(client, writeMarker)
-	if err != nil {
-		t.Fatal(err)
 	}
-	check(t, writer.Comment(t.Context(), "o/r", 7, "note"), forge.ErrNotFound)
 }

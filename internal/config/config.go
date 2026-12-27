@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/pelletier/go-toml/v2"
 
@@ -27,6 +28,7 @@ const (
 	defaultArchiveDays, maxArchiveDays = 30, 3650
 	defaultWorkspaces                  = 20
 	maxWorkspaces                      = 1000
+	maxRecreatable, maxRecreatablePath = 50, 255
 )
 
 // Config is the content of a valid file.
@@ -55,13 +57,19 @@ type Repository struct {
 	// Set only with [forge]. Checks are names in Config.Checks, in their order.
 	Checks []string
 	// SecretScan is a name in Checks, SecretScanOff or "": no choice.
-	SecretScan    string
+	SecretScan string
+	// Text is the name in Config.Checks of the command that writes the texts of
+	// a publication, or "": the texts of the caller.
+	Text          string
 	TargetBranch  string // Without "refs/heads/".
 	MaxWorkspaces int
 	// WaitingChecks are names whose pending means that somebody else is at work.
 	WaitingChecks []string
 	// StartLimit is how long a required check may have no entry. 0: no limit.
 	StartLimit time.Duration
+	// Recreatable are names, or paths with "/", of ignored files and directories
+	// that can be created again.
+	Recreatable []string
 }
 
 // A key from the file is shown only in this form. Another one could be a
@@ -167,7 +175,7 @@ func parse(raw []byte) (*Config, error) {
 			return nil, errors.New("key repositories must be a list of [[repositories]] tables")
 		}
 		where := fmt.Sprintf(" in entry %d of repositories", i+1)
-		if err := knownKeys(entry, where, "alias", "repository", "required_checks", "checks", "secret_scan", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds"); err != nil {
+		if err := knownKeys(entry, where, "alias", "repository", "required_checks", "checks", "secret_scan", "text", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds", "recreatable"); err != nil {
 			return nil, err
 		}
 		alias, ok := entry["alias"].(string)
@@ -182,7 +190,7 @@ func parse(raw []byte) (*Config, error) {
 		seen[alias] = true
 		next := Repository{Alias: alias}
 		if cfg.Forge == nil {
-			for _, key := range []string{"repository", "required_checks", "checks", "secret_scan", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds"} {
+			for _, key := range []string{"repository", "required_checks", "checks", "secret_scan", "text", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds", "recreatable"} {
 				if _, found := entry[key]; found {
 					return nil, errors.New("key " + key + where + " needs a [forge] table")
 				}
@@ -228,6 +236,14 @@ func parse(raw []byte) (*Config, error) {
 					return nil, errors.New("key max_workspaces" + where + " must be a number from 1 to 1000")
 				}
 				next.MaxWorkspaces = int(number)
+			}
+			if value, found := entry["recreatable"]; found {
+				names, ok := texts(value)
+				if !ok || !isPathList(names) {
+					return nil, errors.New("key recreatable" + where + " must be a list of 1 to 50 different names or relative paths " +
+						"of at most 255 bytes, without wildcards, backslashes, control characters, a / at the start or end, or a . or .. or .git part")
+				}
+				next.Recreatable = names
 			}
 		}
 		cfg.Repositories = append(cfg.Repositories, next)
@@ -280,6 +296,21 @@ func IsBranch(name string) bool {
 		}
 	}
 	return true
+}
+
+func isPathList(names []string) bool {
+	for i, name := range names {
+		if len(name) > maxRecreatablePath || slices.Contains(names[:i], name) ||
+			strings.ContainsFunc(name, func(r rune) bool { return unicode.IsControl(r) || strings.ContainsRune(`\*?[`, r) }) {
+			return false
+		}
+		for part := range strings.SplitSeq(name, "/") {
+			if part == "" || part == "." || part == ".." || strings.EqualFold(part, ".git") {
+				return false
+			}
+		}
+	}
+	return len(names) >= 1 && len(names) <= maxRecreatable
 }
 
 func knownKeys(table map[string]any, where string, known ...string) error {

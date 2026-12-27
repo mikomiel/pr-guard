@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -97,19 +98,19 @@ func TestBuiltInMCP(t *testing.T) {
 	}
 	defer cs.Close()
 	list, err := cs.ListTools(ctx, nil)
-	if err != nil || len(list.Tools) != len(cases)+7 { // The reads and the workspace tools of the backend.
+	if err != nil || len(list.Tools) != len(cases)+8 { // The reads and the workspace tools of the backend.
 		t.Fatalf("tools: %+v, %v", list, err)
 	}
 	for _, tool := range list.Tools {
-		if !knownRead(contract.Operation(tool.Name)) && tool.Name != "prepare" && tool.Name != "claim" && tool.Name != "preview" && tool.Name != "publish" &&
-			tool.Name != "hold" && tool.Name != "release_hold" && tool.Name != "retire" {
+		if !knownRead(contract.Operation(tool.Name)) &&
+			!slices.Contains([]string{"prepare", "claim", "preview", "publish", "refresh", "hold", "release_hold", "retire"}, tool.Name) {
 			t.Errorf("unimplemented tool %s", tool.Name)
 		}
 	}
 	// A tool that is not offered is unknown, also with arguments that no contract accepts.
 	for _, args := range []map[string]any{{"repository": "sample"}, {"credentials": "synthetic-marker"}} {
-		if res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "refresh", Arguments: args}); err == nil {
-			t.Errorf("refresh %v: %+v", args, res)
+		if res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "resolve", Arguments: args}); err == nil {
+			t.Errorf("resolve %v: %+v", args, res)
 		}
 	}
 	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "lanes", Arguments: map[string]any{}})
