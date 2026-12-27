@@ -15,14 +15,19 @@ a write, also not after a disconnect. A repeat is always a decision of the clien
 pr-guard is not a sandbox. A program that runs as the same account as pr-guard can
 read and change what that account can, including a backend program and its token.
 The built-in backend is experimental. It reads pull requests and checks with a
-read token, and creates and removes local workspaces. It publishes from them with a
-second, write token, with which it also holds pull requests. Read its
+read token, and creates and removes local workspaces. It publishes from them and pushes
+the target branch merged into them with a second, write token, with which it also holds
+pull requests. Read its
 [trust limits](docs/design/built-in-backend-trust.md).
 
 `retire` with `discard` copies the discarded work into an archive below `state_dir`,
 private to the account of pr-guard, for `archive_days`. It refuses files with the usual
 names of credential files and what the `secret_scan` refuses. Neither is a proof that
 an archive holds no secret. What a person restores from it was written by the agent.
+
+`retire` deletes the ignored files that the setting `recreatable` lists, without an
+archive. It decides by name and does not read them. An agent can put its only copy of
+something there.
 
 Before the built-in backend retires a workspace, it looks for programs that use the
 files, before it moves the directory and again before it deletes it. It answers `busy`

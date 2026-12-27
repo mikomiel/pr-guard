@@ -267,7 +267,7 @@ func fullID(id string) bool {
 func Judge(ctx context.Context, d Delivery) error {
 	// The clone may not have the tip, and newCommits must compare with it.
 	if d.Expected != contract.TipAbsent {
-		if _, err := d.below(ctx, d.Commit, d.Expected); err != nil {
+		if _, err := d.Below(ctx, d.Commit, d.Expected); err != nil {
 			return workspace.Hide(ctx, errRead, err)
 		}
 	}
@@ -372,19 +372,24 @@ func (d Delivery) confirm(ctx context.Context) (string, error) {
 	case tip == contract.TipAbsent:
 		return tip, ErrUnknown
 	}
-	if found, err := d.below(ctx, d.Commit, tip); err != nil || !found {
+	if found, err := d.Below(ctx, d.Commit, tip); err != nil || !found {
 		return tip, ErrUnknown
 	}
 	return tip, nil
 }
 
-// below reports whether the history of tip, a commit of the remote branch, has
-// the commit. It can be below newer ones. The fetch gets the objects and writes
-// no ref.
-func (d Delivery) below(ctx context.Context, commit, tip string) (bool, error) {
-	if _, err := d.remote(ctx, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
-		d.Remote.URL, d.ref()); err != nil {
-		return false, err
+// Below reports whether the history of tip, a commit of the remote branch, has
+// the commit. It can be below newer ones. It fetches only if the clone does not
+// have all of the history of tip. The fetch gets the objects and writes no ref.
+func (d Delivery) Below(ctx context.Context, commit, tip string) (bool, error) {
+	// A fetch that was cut off can leave tip without its parents or files. Like
+	// the check of fetch itself, this walks to the refs of the clone.
+	whole := gitcmd.Command{Args: []string{"rev-list", "--quiet", "--objects", tip, "--not", "--all"}}
+	if _, err := d.git(ctx, whole); err != nil {
+		if _, err := d.remote(ctx, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+			d.Remote.URL, d.ref()); err != nil {
+			return false, err
+		}
 	}
 	return d.contains(ctx, commit, tip)
 }

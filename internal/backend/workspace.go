@@ -113,7 +113,7 @@ func prepare(ctx context.Context, cfg *config.Config, req request) (contract.Res
 	return answer(workspace.Create(ctx, git, setup, req.Session, args.Base)), nil
 }
 
-func claim(_ context.Context, cfg *config.Config, req request) (contract.Response, error) {
+func claim(ctx context.Context, cfg *config.Config, req request) (contract.Response, error) {
 	var args struct {
 		Handle string `json:"handle"`
 	}
@@ -123,7 +123,11 @@ func claim(_ context.Context, cfg *config.Config, req request) (contract.Respons
 	if cfg.StateDir == "" || cfg.Principal == "" {
 		return refuse("claim needs state_dir and principal"), nil
 	}
-	return answer(workspace.Claim(cfg.StateDir, cfg.Principal, req.Session, args.Handle)), nil
+	claimed, err := workspace.Claim(cfg.StateDir, cfg.Principal, req.Session, args.Handle)
+	if err == nil && claimed.Unresolved && settleClaimed(ctx, cfg, req.Session, args.Handle) {
+		claimed.Unresolved = false
+	}
+	return answer(claimed, err), nil
 }
 
 // release has no data and is not a tool: the adapter sends it.

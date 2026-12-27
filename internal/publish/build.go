@@ -43,6 +43,12 @@ func refuse(format string, args ...any) error {
 	return workspace.Refusal(fmt.Sprintf(format, args...))
 }
 
+// Env gives Git the author and the committer of a new commit.
+func Env(author, committer Identity) []string {
+	return []string{"GIT_AUTHOR_NAME=" + author.Name, "GIT_AUTHOR_EMAIL=" + author.Email,
+		"GIT_COMMITTER_NAME=" + committer.Name, "GIT_COMMITTER_EMAIL=" + committer.Email}
+}
+
 // writer runs Git for one publication. temp is a directory outside the
 // workspace for its index files.
 type writer struct {

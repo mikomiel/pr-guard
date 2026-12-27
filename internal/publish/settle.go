@@ -112,6 +112,14 @@ func Settle(ctx context.Context, repo gitcmd.Repo, d Delivery, p *workspace.Pend
 	return found, p, nil
 }
 
+// Fetch gets the history of tip, a commit of the remote branch, into the clone.
+// After it, Settle with this tip asks the server for nothing, so the caller can
+// read before it takes a lock.
+func (d Delivery) Fetch(ctx context.Context, tip string) error {
+	_, err := d.Below(ctx, tip, tip)
+	return err
+}
+
 // look says where the remote branch has the commit: Pushed, Unreadable, or Unpushed
 // if it does not have it.
 func (d Delivery) look(ctx context.Context, commit, tip string) Outcome {
@@ -123,7 +131,7 @@ func (d Delivery) look(ctx context.Context, commit, tip string) Outcome {
 	case !fullID(tip):
 		return Unreadable
 	}
-	switch found, err := d.below(ctx, commit, tip); {
+	switch found, err := d.Below(ctx, commit, tip); {
 	case err != nil:
 		return Unreadable
 	case found:

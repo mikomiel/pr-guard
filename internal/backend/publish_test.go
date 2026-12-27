@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mikomiel/pr-guard/internal/config"
@@ -56,6 +57,14 @@ type publishing struct {
 	// more answers the API paths that a publication does not need. It reports
 	// whether it did.
 	more func(w http.ResponseWriter, r *http.Request, path string) bool
+	// stopped leaves every request to Git without a reply, until the client goes away.
+	stopped atomic.Bool
+	// hideBranch fails each read of the branch of the workspace, and only that.
+	// requests counts what reaches the server.
+	hideBranch, hangFetch atomic.Bool
+	requests              atomic.Int64
+	hung                  atomic.Int64 // Requests that got no answer.
+	refuseList            bool         // Of the pull requests.
 }
 
 func newPublishing(t *testing.T) *publishing {
@@ -69,13 +78,35 @@ func newPublishing(t *testing.T) *publishing {
 	backend := &cgi.Handler{Path: bin, Args: []string{"http-backend"},
 		Env: []string{"GIT_PROJECT_ROOT=" + f.root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1"}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.requests.Add(1)
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			f.api(w, r)
 			return
 		}
+		if f.stopped.Load() {
+			f.hung.Add(1)
+			hang(r)
+		}
 		if f.refuseFetch && strings.HasSuffix(r.URL.Path, "/git-upload-pack") {
 			raw, _ := io.ReadAll(r.Body) // ls-remote sends no "command=fetch".
 			if bytes.Contains(raw, []byte("command=fetch")) {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+		if f.hangFetch.Load() && strings.HasSuffix(r.URL.Path, "/git-upload-pack") {
+			raw, _ := io.ReadAll(r.Body)
+			if bytes.Contains(raw, []byte("command=fetch")) {
+				f.hung.Add(1)
+				hang(r)
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+		if f.hideBranch.Load() && strings.HasSuffix(r.URL.Path, "/git-upload-pack") {
+			raw, _ := io.ReadAll(r.Body)
+			// Only ls-remote asks for all refs.
+			if bytes.Contains(raw, []byte("command=ls-refs")) && !bytes.Contains(raw, []byte("ref-prefix")) {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
@@ -222,6 +253,9 @@ func (f *publishing) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.edit(func() { f.pulls[n-1].title, f.pulls[n-1].body = in["title"], in["body"] }, w)
+		return
+	case path == "pulls" && f.refuseList:
+		w.WriteHeader(http.StatusInternalServerError)
 		return
 	case path == "pulls":
 		list := []any{}
@@ -447,6 +481,12 @@ func TestPublishRefused(t *testing.T) {
 // stop publishes and ends the process behind one step, as a kill does.
 func (f *publishing) stop(at string, r contract.PublishRequest) {
 	f.t.Helper()
+	f.interrupt(at, func() { f.publish("one", r) })
+}
+
+// interrupt ends act behind one step.
+func (f *publishing) interrupt(at string, act func()) {
+	f.t.Helper()
 	publishStep = func(name string) {
 		if name == at {
 			panic(at)
@@ -458,7 +498,7 @@ func (f *publishing) stop(at string, r contract.PublishRequest) {
 			f.t.Fatal("did not stop at", at)
 		}
 	}()
-	f.publish("one", r)
+	act()
 }
 
 func TestPublishStopped(t *testing.T) {

@@ -7,10 +7,9 @@ leases. With a
 [backend program](../contract.md#backend-programs), `claim`, `publish`, `refresh`,
 `resolve` and `retire` are tools and the adapter sends `release`. The
 [built-in backend](../cli.md#workspaces) implements `claim`, `release`, the leases, the
-part for #17 (`wait_event`) and the part for #18 (`publish`), as
-[decided on 2026-12-24](#decided-on-2026-12-24). It does not implement `refresh`,
-`resolve` or `retire`, which are the parts for #19 and #20. Its `claim` and `preview`
-do not settle an unfinished publication yet.
+part for #17 (`wait_event`), the part for #18 (`publish`) and `retire`, the part for
+#20, as [decided on 2026-12-24](#decided-on-2026-12-24). Of the part for #19 it
+implements only a `refresh` without a conflict.
 
 ## Problem
 

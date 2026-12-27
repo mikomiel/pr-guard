@@ -66,13 +66,14 @@ see its stderr:
 
 ## Built-in backend
 
-`--config FILE` selects the built-in backend. **It is experimental.** It reads the
-Forgejo server or [github.com](#github), as its
-[configuration file](#configuration-file) says, and it creates, lists, claims
-and previews [workspaces](#workspaces) for Forgejo repositories, [publishes](#publish)
-from them, [holds](#holds) their pull requests and [retires](#retire) them. It needs Forgejo 17 or later. GitHub Enterprise Server is not supported. The
-plan is in [#106](https://github.com/mikomiel/pr-guard/issues/106). To set it up, follow
-the [quick start](quick-start.md).
+`--config FILE` selects the built-in backend. **It is experimental.** It reads the Forgejo
+server or [github.com](#github), as its [configuration file](#configuration-file) says,
+and it creates, lists, claims and previews [workspaces](#workspaces) for Forgejo
+repositories, [publishes](#publish) from them, [refreshes](#refresh) them, [holds](#holds)
+their pull requests and [retires](#retire) them. It needs Forgejo 17 or later. GitHub
+Enterprise Server is not supported. The plan is in
+[#106](https://github.com/mikomiel/pr-guard/issues/106). To set it up, follow the [quick
+start](quick-start.md).
 
 ```sh
 printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
@@ -92,7 +93,8 @@ printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
 | `wait_event` | [`ci_completed`](#waiting) on Forgejo, [`settled`](#waiting) or `timeout`. |
 
 Every other operation, except [`prepare`, `claim`, `preview`](#workspaces),
-[`publish`](#publish), [`hold` and `release_hold`](#holds) and [`retire`](#retire), is `refused` with `backend_unavailable` and has no effect.
+[`publish`](#publish), [`refresh`](#refresh), [`hold` and `release_hold`](#holds) and
+[`retire`](#retire), is `refused` with `backend_unavailable` and has no effect.
 
 ```sh
 printf '%s\n' '{"pull_request":7}' | ./pr-guard read --config /etc/pr-guard/config.toml workflow_status
@@ -133,11 +135,11 @@ to run `backend` yourself. It is listed here because you can see it among the
 processes, and you can try it with one request on stdin.
 
 With `--config`, `mcp` offers only the [workspace tools](contract.md#workspace-operations)
-that the built-in backend implements: `prepare`, `claim`, `preview`, `publish`, `hold`,
-`release_hold` and `retire`. They appear also without [`forge.hold_label`](#forge), and `hold`
-and `release_hold` are then refused. `doctor`
-reports `backend` as `program`. Its `ok` shows that the backend
-process answers, not that a forge works.
+that the built-in backend implements: `prepare`, `claim`, `preview`, `publish`, `refresh`,
+`hold`, `release_hold` and `retire`. They appear also without
+[`forge.hold_label`](#forge), and `hold` and `release_hold` are then refused. `doctor`
+reports `backend` as `program`. Its `ok` shows that the backend process answers, not that
+a forge works.
 
 ### Workspaces
 
@@ -145,21 +147,29 @@ This part is **experimental**. `prepare` makes a Git worktree below `workspace_d
 detached at the tip of `target_branch`, from a private clone below `state_dir`. The
 agent can edit its files. `lanes` lists the workspaces of the `principal`, `claim`
 makes a connection the holder of one, `preview` [reports its changes](#preview-the-changes),
-`publish` [commits and pushes them](#publish) and `retire` [removes it](#retire).
+`publish` [commits and pushes them](#publish), `refresh`
+[brings in the target branch](#refresh) and `retire` [removes it](#retire).
 
 - `prepare` needs [`[forge]`](#forge) with `kind = "forgejo"`, `state_dir`,
-  `workspace_dir` and `principal`. With GitHub, `prepare`, `claim`, `preview`,
-  `publish` and `retire` are always refused. It fetches with the read token. With `mcp`, `git` must be in
-  `/usr/local/bin`, `/usr/bin` or `/bin`.
+  `workspace_dir` and `principal`. With GitHub, `prepare`, `claim`, `preview`, `publish`,
+  `refresh` and `retire` are always refused. It fetches with the read token. With `mcp`,
+  `git` must be in `/usr/local/bin`, `/usr/bin` or `/bin`.
 - `claim` and `lanes` need `state_dir` and `principal`. Without `state_dir`, `lanes`
   lists no workspace. With `state_dir` and no `principal`, `lanes` and therefore
   [`doctor`](#doctor) are refused.
 - The [holder and lease](contract.md#holder-and-lease) rules apply, with a lease of 30
   minutes. When an MCP connection ends, its leases end too.
+- `claim` and `preview` first settle an
+  [unfinished publication](contract.md#an-unfinished-publication), for at most 30
+  seconds. They push nothing and make no commit. They can update the index of the
+  workspace. What they cannot read or prove stays unfinished, also a commit that `HEAD`
+  does not have any more, and neither fails for it. They read the forge first, so a slow
+  forge does not block another request. To settle, they need `[forge]`, the read token
+  and `workspace_dir`. `lanes` settles nothing.
 - `lanes` leaves `path` out if the directory is no longer the worktree that was made.
   It lists a workspace also after its repository has left the configuration file.
-- `lanes` shows `pull_request` and `head` as the last `publish` with the outcome `ok`
-  proved them. It does not ask the forge, so both can be old.
+- `lanes` shows `pull_request` and `head` as the last `publish` or `refresh` with the
+  outcome `ok` proved them. It does not ask the forge, so both can be old.
 - One record that cannot be read, such as a damaged one, makes `lanes` fail as a whole:
   it is refused and lists nothing, also no other workspace. The `pr-guard: backend:` line
   names the record.
@@ -190,7 +200,8 @@ If this succeeds, it makes a workspace.
 #### Preview the changes
 
 [`preview`](contract.md#preview) needs `state_dir`, `workspace_dir` and `principal`.
-It changes nothing in the workspace, in the private clone or on the forge. A report to the
+It changes nothing on the forge, and nothing in the workspace or the private clone unless it
+settles an [unfinished publication](#workspaces). A report to the
 holder renews its lease, except while a [`run`](#run-a-program-in-a-workspace) or a write
 uses the workspace. No other connection can claim it then.
 
@@ -203,7 +214,7 @@ uses the workspace. No other connection can claim it then.
 - Commit nothing by hand in a workspace: `preview` then answers `requirements_not_met`,
   also after a checkout or a merge by hand. The problem names no command that undoes it,
   because the clone cannot tell where a commit comes from. Ask the operator. A commit that
-  `publish` made is not a commit by hand: `changes` then compares with it.
+  `publish` or `refresh` made is not a commit by hand: `changes` then compares with it.
 - A nested repository, such as one that `git init` made in a directory, is reported: each
   of its files is a `??` change, and its `.git` is one more. Git does not look into it, so
   this includes the files that your `.gitignore` names. If the directory itself is
@@ -277,18 +288,37 @@ secret_scan = "secrets"
 - A check can refuse the recorded commit when it runs again before the push. Then empty
   `paths` get the same refusal. A problem names the `git reset --soft` that undoes the
   commit and keeps the files. Change them, preview and publish again.
-- If the remote branch has commits that the workspace does not have, `publish` cannot
-  merge them. Prepare a new workspace and copy the changes into it.
+- If the remote branch has commits that the workspace does not have, `publish` does not
+  merge them. [`refresh`](#refresh) takes them over, but not with uncommitted changes.
 
 Not yet:
 
-- `claim` and `preview` do not settle an unfinished publication before they report, so
-  `lanes` can show it as `unresolved` although the branch has the commit. The next
-  `publish`, for example with empty `paths`, settles it.
 - Empty `paths` without a record of a publication are refused, also if the pull request
   is open.
 - A later `publish` does not fill in a description that the forge lost during an
   interrupted create.
+
+#### Refresh
+
+[`refresh`](contract.md#refresh-and-resolve) brings the current target branch into a
+workspace when no conflict has to be solved. It never rebases and never forces. It needs
+what `preview` needs, a read token and a [choice about the secret scan](#checks), and a
+[`forge.write_token`](#forge) only when it pushes.
+
+- It pushes only a branch that exists, so it creates no branch and no pull request.
+  Without a remote branch, a fast-forward keeps your uncommitted files.
+- A merge has the `principal` as author and committer. Every [check](#checks) judges the
+  new commits before the workspace changes. A commit that an interrupted `publish` left
+  in the workspace is pushed only after the same checks.
+- `conflicted` lists `paths` and changes nothing. The built-in backend has no `resolve`
+  yet, so prepare a new workspace and make your changes there.
+- `refused` with `local_changes`: the workspace has a remote branch and uncommitted
+  changes, or an ignored or untracked file is where the target branch has one.
+- After an uncertain result or a lost reply, call `refresh` again. Until its push is
+  confirmed, `lanes` and `claim` show the workspace as `unresolved`, and only `refresh`
+  or `publish` changes that. A `publish` of new changes on top pushes the merge too.
+  `refresh` first finishes an interrupted merge, also if the pull request has closed
+  since. If it cannot do that safely, it is `refused` with `unresolved`: ask the operator.
 
 #### Holds
 
@@ -344,7 +374,7 @@ Not yet:
   confirm the comment, the outcome is `uncertain` and the label stays. Repeat the
   request. The forge can notify people whom the reason mentions.
 - A workspace with an unfinished write refuses both with `unresolved`. Finish an
-  unfinished publication with `publish` first.
+  unfinished publication with `publish` and an interrupted refresh with `refresh` first.
 - What keeps a held pull request from being merged is your setup: the merge queue or
   the people who merge must respect the label.
 
@@ -367,8 +397,8 @@ It removes nothing, and says why, while:
   clone has it. This includes commits that only a reflog of the workspace, its
   `ORIG_HEAD`, its `BISECT_HEAD` or its record names. What only `FETCH_HEAD` names does
   not count;
-- there is an ignored file, also with `discard`. No setting marks files that can be
-  created again, so move or delete each one, build output too;
+- there is an ignored file, also with `discard`, that
+  [`recreatable`](#files-that-can-be-created-again) does not cover. Move or delete it;
 - there is a submodule repository;
 - a program has its working directory or an open file in the workspace, or pr-guard
   cannot tell: `busy`, see [the limits of this check](../SECURITY.md).
@@ -385,7 +415,11 @@ it or, before the last check, decides again and can leave the workspace whole. U
 keep `workspace_dir` as it was: with another directory, the answer is `uncertain`.
 
 A `refresh` that was interrupted during its merge gives `unresolved`. Only `refresh` ends
-it, `discard` does not.
+it, `discard` does not: call `refresh` again, also if the pull request has closed. It
+finishes the merge. While its push is not confirmed, `retire` without `discard` also gives
+`unresolved`, unless the merge is on the remote branch or has landed in the target branch.
+`refresh` confirms the push. If the pull request has closed, it no longer pushes, so give
+the merge up with `discard`.
 
 Without `discard`, an unfinished publication gives `unresolved`, unless its commit is on
 the remote branch or has landed in the target branch. Finish it with `publish` first. That
@@ -393,6 +427,31 @@ holds also if you have moved `HEAD` away from the commit: `publish` with empty `
 closes the publication without it. If Git no longer has the recorded commit, and neither
 branch brings it back, `publish` answers `unresolved`, `claim` and `preview` still work,
 and `retire` removes the workspace only with `discard`.
+
+##### Files that can be created again
+
+`recreatable` of a [repository](#configuration-file) lists ignored files and directories
+that `retire` deletes with the workspace, for example:
+
+```toml
+recreatable = ["node_modules", "build/out"]
+```
+
+An entry without `/` is a name at any depth. An entry with `/` is a path from the root of
+the workspace. Each entry also covers everything below it. There are no wildcards, and the
+case counts. No archive has these files, also with `discard`.
+
+The setting is only for files that Git ignores. Tracked, changed and untracked files stay
+work, also in a listed directory. These stop the removal although they are listed:
+
+- an ignored file with the [name of a credential file](#discard-the-work). Many packages
+  bring one, for example `cacert.pem` in a Python environment. Delete such a directory
+  by hand first;
+- a nested Git repository, which can have work of its own. pr-guard knows it by its
+  `.git`, so it does not find a bare repository;
+- a directory that pr-guard cannot read, or that its owner may not write.
+
+A link is deleted, and what it points to stays and is not looked at.
 
 ##### Discard the work
 
@@ -789,6 +848,7 @@ alias = "sample"
 | `checks` | A list of [`[[checks]]`](#checks) tables, one for each command. It can be absent. |
 | `repositories.checks` | Only with `[forge]`. Names from `[[checks]]`, each once, in the order in which they run. It can be absent. |
 | `repositories.secret_scan` | Only with `[forge]`. The [choice about the secret scan](#checks): one of the names in this entry's `checks`, or `"off"`. It can be absent. |
+| `repositories.recreatable` | Only with `[forge]`. 1 to 50 different names or relative paths of [ignored files that can be created again](#files-that-can-be-created-again), so `retire` may delete them. Each has at most 255 bytes, no `*`, `?`, `[`, `\` or control character, no `/` at the start or end, and no `.`, `..` or `.git` part. It can be absent. |
 | `repositories.target_branch` | Only with `[forge]`. The branch that changes are for, as a Git branch name without `refs/heads/`. The default is `main`. |
 | `repositories.max_workspaces` | Only with `[forge]`. How many workspaces the repository may have, from 1 to 1000. The default is 20. |
 
@@ -806,8 +866,9 @@ and the permissions are not checked at all.
 The built-in backend reads the forge of this table. The token must be able to
 read the configured repositories and their pull requests. On Forgejo, the tested scope
 is `read:repository`, and [holds](#holds) need more. For GitHub, see [below](#github).
-Only [`publish`](#publish) and [`hold` and `release_hold`](#holds) write, with
-`write_token`. On Forgejo, `publish` needs the scope `write:repository` for it.
+Only [`publish`](#publish), [`refresh`](#refresh) and [`hold` and `release_hold`](#holds)
+write, with `write_token`. On Forgejo, `publish` and `refresh` need the scope
+`write:repository` for it.
 pr-guard uses no proxy from the environment.
 
 ```toml
@@ -897,9 +958,10 @@ error for an empty list.
 ### Checks
 
 A check is your own command that judges new commits before they leave the machine.
-[`publish`](#publish) runs checks. [`hold`](#holds) runs `secret_scan` on a reason, and
-[`retire` with `discard`](#discard-the-work) on the work. [`config check`](#check-the-file) reads these
-keys and runs none, and [`preview`](#preview-the-changes) lists the names as `missing`.
+[`publish`](#publish) and [`refresh`](#refresh) run checks. [`hold`](#holds) runs
+`secret_scan` on a reason, and [`retire` with `discard`](#discard-the-work) on the work.
+[`config check`](#check-the-file) reads these keys and runs none, and
+[`preview`](#preview-the-changes) lists the names as `missing`.
 
 ```toml
 version = 1

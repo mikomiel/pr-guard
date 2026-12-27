@@ -23,8 +23,8 @@ type Claimed struct {
 
 func (Claimed) Operation() Operation { return OpClaim }
 
-// Claim changes only who holds a workspace, never files, commits or the forge.
-// The same connection can repeat it.
+// Claim changes who holds a workspace, never files, commits or the forge. It can
+// settle an unfinished publication first. The same connection can repeat it.
 func Claim(ctx context.Context, backend func(context.Context, ClaimRequest) Response, version int, args json.RawMessage) Response {
 	handle, bad := parseHandle(args)
 	return dispatch(ctx, backend, version, ClaimRequest{version, handle}, bad, func(outcome Outcome, data Payload) bool {

@@ -289,7 +289,8 @@ func TestPreviewRefused(t *testing.T) {
 	})
 	reported(t, cfg, "one", argument)
 	var inode any
-	f.edit(handle, func(r map[string]any) { inode, r["inode"] = r["inode"], 0 })
+	// The preview has closed the record: it has no commit.
+	f.edit(handle, func(r map[string]any) { inode, r["inode"], r["unresolved"] = r["inode"], 0, true })
 	refusal(`"reason":"unresolved"`)
 	records, err := store.Open(f.state, "workspaces")
 	if err != nil {

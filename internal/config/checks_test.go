@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -153,5 +154,37 @@ func TestWaiting(t *testing.T) {
 		if err == nil || err.Error() != "key "+name+" in entry 1 of repositories needs a [forge] table" {
 			t.Errorf("%s: %v", line, err)
 		}
+	}
+}
+
+func TestRecreatable(t *testing.T) {
+	const entry = "[[repositories]]\nalias=\"a\"\nrepository=\"o/n\"\nrecreatable="
+	long := strings.Repeat("x", 255)
+	cfg, err := Load(write(t, withForge+entry+`["node_modules", ".venv", "build/out", "a b", "`+long+`"]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Repositories[0].Recreatable; !reflect.DeepEqual(got, []string{"node_modules", ".venv", "build/out", "a b", long}) {
+		t.Errorf("%q", got)
+	}
+	many := make([]string, 51)
+	for i := range many {
+		many[i] = fmt.Sprintf("%q", fmt.Sprint(i))
+	}
+	if _, err := Load(write(t, withForge+entry+"["+strings.Join(many[:50], ",")+"]")); err != nil {
+		t.Error("50 entries:", err)
+	}
+	const want = "key recreatable in entry 1 of repositories must be a list of 1 to 50 different names or relative paths " +
+		"of at most 255 bytes, without wildcards, backslashes, control characters, a / at the start or end, or a . or .. or .git part"
+	for _, value := range []string{`"marker"`, `[1]`, `[]`, `[""]`, `["/a"]`, `["a/"]`, `["a//b"]`, `["."]`, `["./a"]`, `["a/../b"]`,
+		`[".git"]`, `["a/.GIT/b"]`, `["a*"]`, `["a?"]`, `["[a]"]`, `["a\\b"]`, `["a\nb"]`, `["a\u007fb"]`, `["a","b","a"]`,
+		`["` + long + `x"]`, "[" + strings.Join(many, ",") + "]"} {
+		if cfg, err := Load(write(t, withForge+entry+value)); cfg != nil || err == nil || err.Error() != want {
+			t.Errorf("%s: %+v, %v", value, cfg, err)
+		}
+	}
+	_, err = Load(write(t, "version=1\n[[repositories]]\nalias=\"a\"\nrecreatable=[\"a\"]"))
+	if err == nil || err.Error() != "key recreatable in entry 1 of repositories needs a [forge] table" {
+		t.Error(err)
 	}
 }

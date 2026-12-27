@@ -45,7 +45,12 @@ func preview(ctx context.Context, cfg *config.Config, req request) (contract.Res
 	if missing != nil {
 		return refuse("the repository of the workspace is not configured"), nil
 	}
-	report, err := view.Report(ctx, git, remoteTip(ctx, cfg, repository, git, view), repository.Checks)
+	// Settling reads the remote branch already.
+	tip, read, _ := settleFirst(ctx, cfg, repository, git, view)
+	if !read {
+		tip, _ = remoteTip(ctx, cfg, repository, git, view)
+	}
+	report, err := view.Report(ctx, git, tip, repository.Checks)
 	if err != nil {
 		return refusedPreview(err), nil
 	}
@@ -61,27 +66,30 @@ func preview(ctx context.Context, cfg *config.Config, req request) (contract.Res
 }
 
 // remoteTip returns the tip of the branch of a publication, or "" if it cannot
-// be read. That never means that the branch is absent.
-func remoteTip(ctx context.Context, cfg *config.Config, repository config.Repository, git *gitcmd.Runner, view *workspace.View) string {
+// be read. That never means that the branch is absent. With a tip, it also
+// returns the remote, with the read token.
+func remoteTip(ctx context.Context, cfg *config.Config, repository config.Repository, git *gitcmd.Runner,
+	view *workspace.View) (string, workspace.Remote) {
+	var none workspace.Remote
 	if cfg.Forge == nil {
 		tell("the forge is not configured")
-		return ""
+		return "", none
 	}
 	ctx, cancel := context.WithTimeout(ctx, tipLimit)
 	defer cancel()
 	token, err := secret.Read(ctx, cfg.Forge.Token)
 	if err != nil {
 		tell("cannot read the token")
-		return ""
+		return "", none
 	}
 	remote := workspace.Remote{Alias: repository.Alias, URL: workspace.CloneURL(cfg.Forge.URL, repository.Repository),
 		Branch: repository.TargetBranch, Token: token}
 	tip, _, err := remote.Tip(ctx, git, view.Clone, workspace.Branch(view.Handle), tipLimit)
 	if err != nil {
 		tell("cannot read the remote branch")
-		return ""
+		return "", none
 	}
-	return tip
+	return tip, remote
 }
 
 func refusedPreview(err error) contract.Response {

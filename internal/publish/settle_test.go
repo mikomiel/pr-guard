@@ -252,11 +252,17 @@ func TestSettleLostReply(t *testing.T) {
 	if got, _, err := f.settle(); got != Pushed || err != nil {
 		t.Errorf("below: %v %v", got, err)
 	}
-	// The tip was read, and then the fetch of its commits fails.
+	// A tip that the clone has needs no server. One was read that it does not
+	// have, and then the fetch of its commits fails.
 	_, p, err := f.settle()
 	f.do(err)
+	unfetched := f.commit("c", "c\n")
+	f.publishRef(unfetched)
 	f.down.Store(true)
-	if got, _, err := Settle(t.Context(), f.repo, f.d, p, newer); got != Unreadable || err != nil {
+	if got, _, err := Settle(t.Context(), f.repo, f.d, p, newer); got != Pushed || err != nil {
+		t.Errorf("fetched before: %v %v", got, err)
+	}
+	if got, _, err := Settle(t.Context(), f.repo, f.d, p, unfetched); got != Unreadable || err != nil {
 		t.Errorf("no fetch: %v %v", got, err)
 	}
 	f.down.Store(false)
@@ -267,6 +273,34 @@ func TestSettleLostReply(t *testing.T) {
 	}
 	if f.commits() != "1" || f.pushes.Load() != 1 {
 		t.Errorf("commits %s, pushes %d", f.commits(), f.pushes.Load())
+	}
+}
+
+// A fetch that is cut off can leave the new tip in the clone without its parents
+// or its files. The next settling fetches what is missing.
+func TestSettleAfterCutFetch(t *testing.T) {
+	for _, arrived := range []int{2, 3} { // Some of the new commits, or every one.
+		f := newJournal(t)
+		var err error
+		f.lock, err = openRecord(f.root)
+		f.do(err)
+		f.do(f.publish(t.Context(), nil))
+		f.git(f.seed, "fetch", "--quiet", f.server, "topic")
+		f.git(f.seed, "reset", "--quiet", "--hard", "FETCH_HEAD")
+		commits := []string{f.commit("b", "b\n"), f.commit("c", "c\n"), f.commit("d", "d\n")}
+		tip := commits[2]
+		f.publishRef(tip)
+		for _, id := range commits[3-arrived:] {
+			name := filepath.Join("objects", id[:2], id[2:])
+			object, err := os.ReadFile(filepath.Join(f.seed, ".git", name))
+			f.do(err)
+			f.do(os.MkdirAll(filepath.Dir(filepath.Join(f.clone, name)), 0o700))
+			f.do(os.WriteFile(filepath.Join(f.clone, name), object, 0o400))
+		}
+		if got, _, err := f.settle(); got != Pushed || err != nil {
+			t.Errorf("%d arrived: %v %v", arrived, got, err)
+		}
+		f.git(f.clone, "cat-file", "-e", tip+"^{tree}")
 	}
 }
 

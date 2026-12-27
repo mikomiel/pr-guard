@@ -46,6 +46,8 @@ type Setup struct {
 	Remote                 Remote
 	MaxWorkspaces          int
 	ArchiveLimit           int64 // Bytes. Only Retire writes archives.
+	// Recreatable are names and paths of ignored files that Retire may delete.
+	Recreatable []string
 }
 
 // record is one workspace. It is written before the first effect with
