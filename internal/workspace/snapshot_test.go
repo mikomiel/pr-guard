@@ -458,6 +458,24 @@ func TestNested(t *testing.T) {
 	if second.Snapshot == first.Snapshot {
 		t.Error("a hidden file is not in the snapshot")
 	}
+	// Git reports no ignored file in it. pr-guard shows them instead of hiding them.
+	f.write(".gitignore", "*.log\nout/\n")
+	f.write("a.log", "x")
+	f.write("n/a.log", "x")
+	f.write("n/out/b", "x")
+	ignored, err := f.take("absent")
+	f.do(err)
+	if got := list(ignored); got != "??.gitignore|??n/.git|??n/a.log|??n/out/b|??n/x" {
+		t.Errorf("changes: %q", got)
+	}
+	f.write(".gitignore", "n/\n")
+	ignored, err = f.take("absent")
+	f.do(err)
+	if got := list(ignored); got != "??.gitignore|??a.log" || len(ignored.Nested) != 0 {
+		t.Errorf("changes: %q, %q", got, ignored.Nested)
+	}
+	f.remove(".gitignore")
+	f.remove("a.log")
 	// Also an empty one is reported, so that no removal takes it silently.
 	f.do(os.RemoveAll(f.path("n")))
 	f.do(os.MkdirAll(f.path("d/.GIT"), 0o700))

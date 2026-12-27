@@ -69,6 +69,7 @@ type File struct {
 // the snapshot. It reads every file and believes no flag or cached file status
 // of the index. It writes nothing and runs no filter. Ignored files are left
 // out, and .gitignore files of the workspace decide what is ignored.
+// Git does not look into a nested repository, so there every file counts.
 //
 // It reads everything twice. Two different results mean that something changed,
 // and so does another size or modification time of a file. A program that writes
