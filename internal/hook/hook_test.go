@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -333,5 +334,28 @@ func TestNothingStays(t *testing.T) {
 	}
 	if names, _ := filepath.Glob(f.Dir + "/*"); names != nil {
 		t.Errorf("after it: %v", names)
+	}
+}
+
+// A scanner reads its settings and ignore files by their names. No file of a
+// commit has its own name in the directory of a check.
+func TestSettingsFilesKeepNoName(t *testing.T) {
+	f := newFixture(t)
+	names := []string{".gitleaks.toml", ".gitleaksignore"}
+	var tree string
+	for _, name := range names {
+		tree += "100644 blob " + f.git("synthetic "+name, "hash-object", "-w", "--stdin") + "\t" + name + "\n"
+	}
+	id := f.git("settings", "-c", "user.name=a", "-c", "user.email=a@example.com",
+		"commit-tree", f.git(tree, "mktree"), "-p", f.ids("base")[0])
+	res, err := f.Run(t.Context(), script(`find . -type f >"$OUT/names"; `+passed), []string{id})
+	if err != nil || !res.Passed {
+		t.Fatal(res, err)
+	}
+	found := strings.Fields(f.read("names"))
+	if len(found) < len(names) || slices.ContainsFunc(found, func(path string) bool {
+		return !regexp.MustCompile(`^\./(commits|files)/[0-9a-f]{40}$`).MatchString(path)
+	}) {
+		t.Errorf("files of the check: %q", found)
 	}
 }

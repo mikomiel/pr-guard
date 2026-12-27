@@ -10,7 +10,9 @@ may take time and there is no guaranteed response deadline.
 For a change to documentation only, commit it and run `bash scripts/scan.sh`. It needs
 Git, Bash, Python 3.11+, network access and
 [Gitleaks 8.30.1](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1). CI runs
-the other checks. For any other change, run all checks in this section except the fuzz
+the other checks. In CI, the script also
+tests the gitleaks example of [docs/cli.md](docs/cli.md#a-secret-scan-with-gitleaks). On your
+machine, `go test` does that if `gitleaks` is on `PATH`. For any other change, run all checks in this section except the fuzz
 runs, which are optional. From a clean checkout,
 fetch the public policy engine once, then run its consumer checks offline:
 

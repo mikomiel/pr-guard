@@ -765,6 +765,68 @@ case $? in
 esac
 ```
 
+#### A secret scan with gitleaks
+
+This script runs [gitleaks](https://github.com/gitleaks/gitleaks) as `secret_scan`. It
+is tested with gitleaks 8.30.1. Save it as your own file that the agent cannot change,
+for example `/usr/local/bin/pr-guard-scan`, and make it executable:
+
+```sh
+#!/bin/bash
+# Usage: pr-guard-scan GITLEAKS CONFIG, both absolute paths. pr-guard starts it
+# in a private directory with the files to judge.
+set -euo pipefail
+[[ $1 == /* && $2 == /* ]] || exit 1
+shopt -s nullglob
+code=0
+{
+  # Gitleaks skips a stream that starts like a binary file. So start with more
+  # text than it reads at once.
+  printf 'text%.0s\n\n' {1..25000}
+  for file in commits/* files/*; do
+    cat "$file" || exit 1
+    printf '\n\n'
+  done
+  cat # The request on stdin has the paths.
+} | "$1" stdin --config "$2" --redact=100 --ignore-gitleaks-allow \
+  --no-banner --exit-code 23 >&2 || code=$?
+case $code in
+0) echo '{"version":1,"result":"passed"}' ;;
+23) echo '{"version":1,"result":"refused","text":"gitleaks found a secret"}' ;;
+*) exit 1 ;; # Gitleaks or a read failed, so nothing is known.
+esac
+```
+
+Write the gitleaks configuration yourself, for example `/etc/pr-guard/gitleaks.toml`:
+
+```toml
+[extend]
+useDefault = true
+```
+
+Then name both in the configuration of pr-guard:
+
+```toml
+[[checks]]
+name = "secrets"
+command = ["/usr/local/bin/pr-guard-scan", "/usr/local/bin/gitleaks", "/etc/pr-guard/gitleaks.toml"]
+```
+
+- Gitleaks reads all files as one text stream. `stdin` mode also reads binary files,
+  which `gitleaks dir` can skip.
+- That stream has no file names. So a rule or an allowlist with a `path` has no effect.
+  Among the default rules, this affects for example the ones for Kubernetes Secrets,
+  `nuget.config` passwords and `.p12` files. Copy a rule that you need into your
+  configuration without its `path`. A rule that has only a `path` cannot work here.
+- Only your configuration counts. A `gitleaks:allow` comment does not hide a finding.
+  A `.gitleaks.toml` or `.gitleaksignore` of the repository is only content to judge.
+- A refusal does not say where the secret is, and pr-guard discards what gitleaks writes.
+- Gitleaks does not find every secret. It reads in parts, so it can miss one in a large
+  file without blank lines. The script does not unpack archives or other compressed
+  files.
+- A large publication can need more than the 30 seconds of the default time limit. Then
+  it is refused. Set `timeout_seconds`.
+
 ### Check the file
 
 Test the file before an agent uses it:

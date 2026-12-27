@@ -94,3 +94,11 @@ if [[ $code != 1 || $message != *"checksum differs"* ]]; then
   echo "Checksum regression check failed (exit $code)" >&2
   exit 1
 fi
+# The secret scan example of docs/cli.md needs gitleaks, which CI has only in the
+# job that runs this script. Elsewhere "go test" runs the test.
+if [[ ${CI:-} == true ]]; then
+  PR_GUARD_NEED_GITLEAKS=1 GOTOOLCHAIN=auto go test -count=1 -v -run '^TestScanExample$' ./internal/hook |
+    tee "$tools/example.log"
+  # A test with another name would run nothing and pass.
+  grep -q -- '^--- PASS: TestScanExample ' "$tools/example.log"
+fi
