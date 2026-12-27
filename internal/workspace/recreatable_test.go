@@ -20,7 +20,8 @@ func newRecreatable(t *testing.T, list ...string) *retireFixture {
 	t.Helper()
 	f := newRetire(t)
 	f.do(os.WriteFile(filepath.Join(f.seed, ".gitignore"), []byte("*.log\n.env\nnode_modules\nbuild/\n"), 0o600))
-	f.plain(f.seed, "add", ".gitignore")
+	f.put(f.seed, "mixed/a/tracked")
+	f.plain(f.seed, "add", ".gitignore", "mixed")
 	f.push()
 	f.setup.Recreatable = list
 	return f
@@ -41,16 +42,17 @@ func (f *retireFixture) put(dir string, names ...string) {
 }
 
 func TestRetireRecreatable(t *testing.T) {
-	f := newRecreatable(t, "node_modules", "build/out", "only", "one.log")
+	f := newRecreatable(t, "node_modules", "build/out", "only", "one.log", "mixed")
 	link := func(dir, name string) { f.do(os.Symlink(f.outside, filepath.Join(dir, name))) }
 	f.put(f.outside, ".env") // Nobody looks behind a link.
 	for name, act := range map[string]func(dir string){
-		"directory":          func(dir string) { f.put(dir, "node_modules/a/b", "node_modules/empty/") },
-		"at any depth":       func(dir string) { f.put(dir, "build/x/node_modules/a", "build/node_modules/a") },
-		"path":               func(dir string) { f.put(dir, "build/out/a/b") },
-		"file":               func(dir string) { f.put(dir, "one.log") },
-		"only ignored files": func(dir string) { f.put(dir, "only/a.log", "only/a/b.log") },
-		"template":           func(dir string) { f.put(dir, "node_modules/.env.example") },
+		"directory":             func(dir string) { f.put(dir, "node_modules/a/b", "node_modules/empty/") },
+		"at any depth":          func(dir string) { f.put(dir, "build/x/node_modules/a", "build/node_modules/a") },
+		"path":                  func(dir string) { f.put(dir, "build/out/a/b") },
+		"file":                  func(dir string) { f.put(dir, "one.log") },
+		"beside a tracked file": func(dir string) { f.put(dir, "mixed/a/a.log") },
+		"only ignored files":    func(dir string) { f.put(dir, "only/a.log", "only/a/b.log") },
+		"template":              func(dir string) { f.put(dir, "node_modules/.env.example") },
 		"credential name of a directory": func(dir string) {
 			f.put(dir, "node_modules/credentials/a")
 		},
@@ -143,6 +145,28 @@ func TestRetireRecreatableDiscard(t *testing.T) {
 	f.do(err)
 	if !strings.Contains(string(names), "files/node_modules/tracked\n") || strings.Contains(string(names), "node_modules/ignored") {
 		t.Errorf("archive: %s", names)
+	}
+}
+
+// Git names each ignored file of a directory that also has a tracked one, and not
+// the directory. The rules for the directory hold there too.
+func TestRetireRecreatableMixed(t *testing.T) {
+	f := newRecreatable(t, "mixed")
+	for want, act := range map[string]func(dir string){
+		`nested repository, move or delete it "mixed/.git"`: func(dir string) {
+			f.plain(filepath.Join(dir, "mixed"), "init", "--quiet")
+		},
+		`read-only, make it writable or delete it "mixed"`: func(dir string) {
+			f.do(os.Chmod(filepath.Join(dir, "mixed"), 0o500))
+			t.Cleanup(func() { os.Chmod(filepath.Join(dir, "mixed"), 0o700) })
+		},
+	} {
+		handle, dir := f.lane()
+		before := f.record(handle)
+		f.put(dir, "mixed/a/a.log")
+		act(dir)
+		_, err := Retire(t.Context(), f.git, f.setup, testLabel, handle, f.snapshot(dir), pulls(nil))
+		f.whole(handle, before, err, want)
 	}
 }
 
