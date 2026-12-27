@@ -710,20 +710,129 @@ func TestRetireUndeletable(t *testing.T) {
 	defer func() { step = func(string) {} }()
 	handle, _ := f.lane()
 	moved := filepath.Join(f.setup.WorkspaceDir, "."+handle+".removing")
-	t.Cleanup(func() { os.Chmod(moved, 0o700) })
+	t.Cleanup(func() { os.Chmod(f.setup.WorkspaceDir, 0o700) })
 	step = func(now string) {
 		if now == "proven" {
-			f.do(os.Chmod(moved, 0o500))
+			f.do(os.Chmod(f.setup.WorkspaceDir, 0o500))
 		}
 	}
 	_, err := f.retire(handle, nil)
 	step = func(string) {}
-	if _, left := os.Lstat(filepath.Join(moved, "note")); err != ErrUncertain || left != nil {
+	if _, left := os.Lstat(moved); err != ErrUncertain || left != nil {
 		t.Fatal(err, left)
 	}
-	f.do(os.Chmod(moved, 0o700))
+	f.do(os.Chmod(f.setup.WorkspaceDir, 0o700))
 	got, err := f.retire(handle, nil)
 	f.gone(handle, got, err)
+}
+
+func TestMakeDirsWritable(t *testing.T) {
+	base := t.TempDir()
+	ext := t.TempDir()
+	if err := os.Chmod(ext, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(ext, 0o700) })
+
+	ro := filepath.Join(base, "ro")
+	nested := filepath.Join(ro, "nested")
+	zero := filepath.Join(nested, "zero")
+	four := filepath.Join(nested, "four")
+	file := filepath.Join(nested, "file")
+	for _, d := range []string{ro, nested, zero, four} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(d, 0o700) })
+	}
+	if err := os.WriteFile(file, []byte("x"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(ext, filepath.Join(ro, "extlink")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(ext, filepath.Join(base, "extlink")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path string
+		mode fs.FileMode
+	}{
+		{four, 0o400},
+		{zero, 0o000},
+		{nested, 0o555},
+		{ro, 0o500},
+	} {
+		if err := os.Chmod(tc.path, tc.mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := makeDirsWritable(root, "ro"); err != nil {
+		t.Fatal(err)
+	}
+	if err := makeDirsWritable(root, "extlink"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		path string
+		want fs.FileMode
+	}{
+		{ro, 0o700},
+		{nested, 0o755},
+		{zero, 0o700},
+		{four, 0o700},
+		{file, 0o400},
+		{ext, 0o500},
+	} {
+		info, err := os.Lstat(tc.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != tc.want {
+			t.Errorf("%s: mode %#o, want %#o", tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestRetireAndCleanReadOnlyDir(t *testing.T) {
+	f := newRetire(t)
+	h1, d1 := f.lane()
+	ro1 := filepath.Join(d1, "ro")
+	f.do(os.Mkdir(ro1, 0o700))
+	t.Cleanup(func() { os.Chmod(ro1, 0o700) })
+	f.do(os.WriteFile(filepath.Join(ro1, "file"), []byte("data"), 0o600))
+	f.plain(d1, "add", "ro/file")
+	f.plain(d1, "commit", "--quiet", "-m", "ro")
+	remote := filepath.Join(filepath.Dir(f.state), "repo.git")
+	f.plain(d1, "push", "--quiet", remote, "HEAD:main")
+	f.do(os.Chmod(ro1, 0o500))
+	got, err := f.retire(h1, nil)
+	f.gone(h1, got, err)
+
+	h2, d2 := f.lane()
+	ro2 := filepath.Join(d2, "ro-clean")
+	f.do(os.Mkdir(ro2, 0o700))
+	t.Cleanup(func() { os.Chmod(ro2, 0o700) })
+	f.landMerge(d2, "ro-clean/file", "data")
+	f.do(os.Chmod(ro2, 0o500))
+	f.releaseLease(h2)
+	res, err := f.clean(f.cleanHooks(nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Removed) != 1 || res.Removed[0].Handle != h2 {
+		t.Fatalf("clean got removed=%+v kept=%+v", res.Removed, res.Kept)
+	}
+	if _, err := os.Lstat(d2); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("workspace still present: %v", err)
+	}
 }
 
 // A record of a removal that lacks a part of it is damaged.

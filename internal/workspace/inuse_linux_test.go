@@ -207,3 +207,227 @@ func TestInUseUnreadable(t *testing.T) {
 		t.Fatalf("closed directory: %v", err)
 	}
 }
+
+type fakeDirEntry string
+
+func (e fakeDirEntry) Name() string               { return string(e) }
+func (e fakeDirEntry) IsDir() bool                { return false }
+func (e fakeDirEntry) Type() fs.FileMode          { return 0 }
+func (e fakeDirEntry) Info() (fs.FileInfo, error) { return nil, fs.ErrNotExist }
+
+func stubProcSeams(t *testing.T) string {
+	t.Helper()
+	oldRoot, oldReadDir, oldReadLink, oldStatLink := procRoot, readDir, readLink, statLink
+	t.Cleanup(func() {
+		procRoot, readDir, readLink, statLink = oldRoot, oldReadDir, oldReadLink, oldStatLink
+	})
+	root := t.TempDir()
+	procRoot = root
+	return root
+}
+
+func TestInUseFDStatErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		wantErr bool
+	}{
+		{"EACCES", fs.ErrPermission, false},
+		{"ESTALE", syscall.ESTALE, false},
+		{"EIO", syscall.EIO, false},
+		{"ENOTCONN", syscall.ENOTCONN, false},
+		{"EINVAL", syscall.EINVAL, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, _, info := useTree(t)
+			only := watch(t)
+			root := stubProcSeams(t)
+			proc := filepath.Join(root, "5")
+			fd9 := filepath.Join(proc, "fd", "9")
+			readDir = func(name string) ([]fs.DirEntry, error) {
+				if name == filepath.Join(proc, "fd") {
+					return []fs.DirEntry{fakeDirEntry("9")}, nil
+				}
+				return nil, fs.ErrNotExist
+			}
+			readLink = func(name string) (string, error) {
+				if name == fd9 {
+					return "/unrelated/mount/file", nil
+				}
+				return "/unrelated/other", nil
+			}
+			other := filepath.Join(t.TempDir(), "other")
+			if err := os.WriteFile(other, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			otherInfo, err := os.Stat(other)
+			if err != nil {
+				t.Fatal(err)
+			}
+			statLink = func(name string) (fs.FileInfo, error) {
+				if name == fd9 {
+					return nil, &fs.PathError{Op: "stat", Path: name, Err: tc.err}
+				}
+				return otherInfo, nil
+			}
+			only(5)
+			count, err := inUse(context.Background(), dir, info)
+			if tc.wantErr {
+				if count != 0 || !errors.Is(err, errUseUnknown) {
+					t.Fatalf("got %d, %v, want errUseUnknown", count, err)
+				}
+				return
+			}
+			if count != 0 || err != nil {
+				t.Fatalf("got %d, %v, want 0, nil", count, err)
+			}
+		})
+	}
+}
+
+func TestInUseFDTargetMatchesBeforeStat(t *testing.T) {
+	dir, _, info := useTree(t)
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(t.TempDir(), "other")
+	if err := os.WriteFile(other, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	otherInfo, err := os.Stat(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		target string
+		err    error
+	}{
+		{"root EACCES", resolved, fs.ErrPermission},
+		{"below ESTALE", filepath.Join(resolved, "sub", "note"), syscall.ESTALE},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			only := watch(t)
+			root := stubProcSeams(t)
+			proc := filepath.Join(root, "5")
+			fd9 := filepath.Join(proc, "fd", "9")
+			readDir = func(name string) ([]fs.DirEntry, error) {
+				if name == filepath.Join(proc, "fd") {
+					return []fs.DirEntry{fakeDirEntry("9")}, nil
+				}
+				return nil, fs.ErrNotExist
+			}
+			readLink = func(name string) (string, error) {
+				if name == fd9 {
+					return tc.target, nil
+				}
+				return "/unrelated/other", nil
+			}
+			statLink = func(name string) (fs.FileInfo, error) {
+				if name == fd9 {
+					return nil, &fs.PathError{Op: "stat", Path: name, Err: tc.err}
+				}
+				return otherInfo, nil
+			}
+			only(5)
+			if count, err := inUse(context.Background(), dir, info); count != 1 || err != nil {
+				t.Fatalf("got %d, %v, want 1, nil", count, err)
+			}
+		})
+	}
+}
+
+func TestInUseTaskEnumOnlyWhenGone(t *testing.T) {
+	dir, _, info := useTree(t)
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("EACCES skips task", func(t *testing.T) {
+		only := watch(t)
+		root := stubProcSeams(t)
+		proc := filepath.Join(root, "5")
+		taskCalled := false
+		readDir = func(name string) ([]fs.DirEntry, error) {
+			if name == filepath.Join(proc, "task") {
+				taskCalled = true
+				return nil, fs.ErrPermission
+			}
+			return nil, fs.ErrPermission
+		}
+		readLink = func(string) (string, error) { return "", fs.ErrPermission }
+		only(5)
+		if count, err := inUse(context.Background(), dir, info); count != 0 || err != nil {
+			t.Fatalf("got %d, %v, want 0, nil", count, err)
+		}
+		if taskCalled {
+			t.Fatal("enumerated /task on EACCES")
+		}
+	})
+	t.Run("ENOENT enumerates task", func(t *testing.T) {
+		only := watch(t)
+		root := stubProcSeams(t)
+		proc := filepath.Join(root, "5")
+		taskCalled := false
+		readDir = func(name string) ([]fs.DirEntry, error) {
+			if name == filepath.Join(proc, "task") {
+				taskCalled = true
+				return []fs.DirEntry{fakeDirEntry("6")}, nil
+			}
+			return nil, fs.ErrNotExist
+		}
+		readLink = func(name string) (string, error) {
+			if name == filepath.Join(proc, "task", "6", "cwd") {
+				return resolved, nil
+			}
+			return "", fs.ErrNotExist
+		}
+		only(5)
+		if count, err := inUse(context.Background(), dir, info); count != 1 || err != nil {
+			t.Fatalf("got %d, %v, want 1, nil", count, err)
+		}
+		if !taskCalled {
+			t.Fatal("did not enumerate /task on ENOENT")
+		}
+	})
+}
+
+func TestInUseNonFDStatFailsClosed(t *testing.T) {
+	dir, _, info := useTree(t)
+	other := filepath.Join(t.TempDir(), "other")
+	if err := os.WriteFile(other, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	otherInfo, err := os.Stat(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		link string
+		err  error
+	}{
+		{"cwd EIO", "cwd", syscall.EIO},
+		{"exe ESTALE", "exe", syscall.ESTALE},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			only := watch(t)
+			root := stubProcSeams(t)
+			proc := filepath.Join(root, "5")
+			target := filepath.Join(proc, tc.link)
+			readDir = func(string) ([]fs.DirEntry, error) { return nil, fs.ErrNotExist }
+			readLink = func(string) (string, error) { return "/unrelated/other", nil }
+			statLink = func(name string) (fs.FileInfo, error) {
+				if name == target {
+					return nil, &fs.PathError{Op: "stat", Path: name, Err: tc.err}
+				}
+				return otherInfo, nil
+			}
+			only(5)
+			if count, err := inUse(context.Background(), dir, info); count != 0 || !errors.Is(err, errUseUnknown) {
+				t.Fatalf("got %d, %v, want errUseUnknown", count, err)
+			}
+		})
+	}
+}

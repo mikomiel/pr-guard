@@ -14,7 +14,12 @@ import (
 )
 
 // Tests replace these.
-var procRoot = "/proc"
+var (
+	procRoot = "/proc"
+	readDir  = os.ReadDir
+	readLink = os.Readlink
+	statLink = os.Stat
+)
 
 var processes = func() ([]int, error) {
 	entries, err := os.ReadDir(procRoot)
@@ -65,8 +70,8 @@ func (l *look) programs() (int, error) {
 func (l *look) process(dir string) (bool, error) {
 	dirs := []string{dir}
 	var failed error
-	if _, err := os.Readlink(dir + "/cwd"); err != nil {
-		tasks, err := os.ReadDir(dir + "/task")
+	if _, err := readLink(dir + "/cwd"); err != nil && gone(err) {
+		tasks, err := readDir(dir + "/task")
 		if err != nil && !gone(err) {
 			failed = err
 		}
@@ -95,30 +100,42 @@ func (l *look) uses(dir string) (bool, error) {
 			failed = err
 		}
 	}
-	links := []string{dir + "/cwd", dir + "/root", dir + "/exe"}
-	open, err := os.ReadDir(dir + "/fd")
+	type procLink struct {
+		path string
+		isFD bool
+	}
+	links := []procLink{
+		{path: dir + "/cwd"},
+		{path: dir + "/root"},
+		{path: dir + "/exe"},
+	}
+	open, err := readDir(dir + "/fd")
 	keep(err)
 	for _, entry := range open {
-		links = append(links, dir+"/fd/"+entry.Name())
+		links = append(links, procLink{path: dir + "/fd/" + entry.Name(), isFD: true})
 	}
 	for _, link := range links {
 		if err := l.spend(); err != nil {
 			return false, err
 		}
-		target, err := os.Readlink(link)
+		target, err := readLink(link.path)
 		if err != nil {
 			keep(err)
 			continue
 		}
-		// Stat goes to the file itself, also in another mount namespace.
-		info, err := os.Stat(link)
-		keep(err)
-		if err == nil {
-			if id, ok := idOf(info); ok && l.files[id] {
-				return true, nil
-			}
+		if target == l.path || l.below(target) {
+			return true, nil
 		}
-		if l.below(target) {
+		// Stat goes to the file itself, also in another mount namespace.
+		info, err := statLink(link.path)
+		if err != nil {
+			if link.isFD && fdStatIgnored(err) {
+				continue
+			}
+			keep(err)
+			continue
+		}
+		if id, ok := idOf(info); ok && l.files[id] {
 			return true, nil
 		}
 	}
@@ -166,6 +183,13 @@ func gone(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
 }
 
+func fdStatIgnored(err error) bool {
+	return errors.Is(err, fs.ErrPermission) ||
+		errors.Is(err, syscall.ESTALE) ||
+		errors.Is(err, syscall.EIO) ||
+		errors.Is(err, syscall.ENOTCONN)
+}
+
 // harmless reports whether a process that could not be read has ended since, or
 // is closed to this user, which its cwd shows. The kernel closes a process of
 // another user, one that is not dumpable, such as ssh-agent, and one with a
@@ -175,6 +199,6 @@ func harmless(dir string, failed error) bool {
 	if !errors.Is(failed, fs.ErrPermission) {
 		return false
 	}
-	_, err := os.Readlink(dir + "/cwd")
+	_, err := readLink(dir + "/cwd")
 	return errors.Is(err, fs.ErrPermission) || err != nil && gone(err)
 }

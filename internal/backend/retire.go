@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 
@@ -111,8 +110,13 @@ func culprit[T any](items []T, run func([]T) (hook.Result, error)) (item T, foun
 	return items[0], err == nil && !res.Passed
 }
 
-// retireRequest needs the write token only if the repository lets it delete the
-// remote branch of landed work.
+// retireRefusal carries a contract refusal produced inside workspace.Guard.Prepare.
+type retireRefusal struct{ res contract.Response }
+
+func (retireRefusal) Error() string { return "retire refused" }
+
+// retireRequest needs the write token only when deleting the remote branch of
+// landed work.
 func retireRequest(ctx context.Context, cfg *config.Config, session string, r contract.RetireRequest) contract.Response {
 	if cfg.Forge == nil || cfg.StateDir == "" || cfg.WorkspaceDir == "" || cfg.Principal == "" {
 		return refuse("retire needs [forge], state_dir, workspace_dir and principal")
@@ -120,92 +124,96 @@ func retireRequest(ctx context.Context, cfg *config.Config, session string, r co
 	if session == "" {
 		return unavailable
 	}
-	alias, err := workspace.Repository(cfg.StateDir, cfg.Principal, r.Handle)
+	git, err := newGit()
 	if err != nil {
-		return answer(nil, err)
+		return refuse(err.Error())
 	}
-	repository, missing := find(cfg, alias)
-	if missing != nil {
-		return refuse("the repository of the workspace is not configured")
-	}
-	var checks []hook.Check
-	if r.Discard != "" { // Only an archive needs the scan.
-		checks, _, err = hook.Configured(cfg.Checks, repository)
-		switch {
-		case errors.Is(err, hook.ErrNoScanChoice):
-			tell(err.Error())
-			return refusal(contract.BackendUnavailable, "",
-				"The repository "+repository.Alias+" has no secret_scan. Ask the operator.")
-		case err != nil:
-			return refuse(err.Error())
-		}
-	}
-	path, err := exec.LookPath("git")
-	if err != nil {
-		return refuse("cannot find git")
-	}
-	git, err := gitcmd.New(path)
-	if err != nil {
-		return refuse("cannot run git")
-	}
-	token, err := secret.Read(ctx, cfg.Forge.Token)
-	if err != nil {
-		return refuse("cannot read the token")
-	}
-	reader, err := open.Reader(cfg.Forge.Kind, cfg.Forge.URL, token.Reveal())
-	if err != nil {
-		return refuse("cannot use the forge")
-	}
-	// Before the request, which can write a new archive.
-	if err := workspace.Expire(cfg.StateDir, cfg.ArchiveAge); err != nil {
-		tell("cannot remove old archives")
-	}
-	setup := workspace.Setup{StateDir: cfg.StateDir, WorkspaceDir: cfg.WorkspaceDir, Principal: cfg.Principal,
-		ArchiveLimit: cfg.ArchiveLimit, Recreatable: repository.Recreatable,
-		Remote: workspace.Remote{Alias: repository.Alias, URL: workspace.CloneURL(cfg.Forge.URL, repository.Repository),
-			Branch: repository.TargetBranch, Token: token}}
+	setup := workspace.Setup{StateDir: cfg.StateDir, WorkspaceDir: cfg.WorkspaceDir, Principal: cfg.Principal}
 	branch := workspace.Branch(r.Handle)
 	guard := workspace.Guard{
-		Scan: scan(cfg, checks, git),
-		Settle: func(ctx context.Context, turn *workspace.Publication, tip string) error {
-			repo, err := turn.View.Worktree()
+		Prepare: func(ctx context.Context, alias string, g *workspace.Guard) (workspace.Setup, error) {
+			var none workspace.Setup
+			repository, missing := find(cfg, alias)
+			if missing != nil {
+				return none, retireRefusal{refuse("the repository of the workspace is not configured")}
+			}
+			var checks []hook.Check
+			if r.Discard != "" { // Only an archive needs the scan.
+				var err error
+				checks, _, err = hook.Configured(cfg.Checks, repository)
+				switch {
+				case errors.Is(err, hook.ErrNoScanChoice):
+					tell(err.Error())
+					return none, retireRefusal{refusal(contract.BackendUnavailable, "",
+						"The repository "+repository.Alias+" has no secret_scan. Ask the operator.")}
+				case err != nil:
+					return none, retireRefusal{refuse(err.Error())}
+				}
+			}
+			token, err := secret.Read(ctx, cfg.Forge.Token)
 			if err != nil {
-				return err
+				return none, retireRefusal{refuse("cannot read the token")}
 			}
-			d := publish.Delivery{Hooks: hook.Runner{Git: git, Repo: turn.View.Clone.Dir, Keep: turn.Lock()},
-				Remote: setup.Remote, Branch: branch}
-			_, _, _, err = settleRecord(ctx, turn, repo, d, tip, true)
-			if err == nil || errors.Is(err, gitcmd.ErrIndexLocked) || errors.Is(err, errStore) {
-				return err
+			reader, err := open.Reader(cfg.Forge.Kind, cfg.Forge.URL, token.Reveal())
+			if err != nil {
+				return none, retireRefusal{refuse("cannot use the forge")}
 			}
-			// The publication stays unfinished, and Retire looks for a proof.
-			tell("cannot settle the publication")
-			return nil
+			// Before the request, which can write a new archive.
+			if err := workspace.Expire(cfg.StateDir, cfg.ArchiveAge); err != nil {
+				tell("cannot remove old archives")
+			}
+			prepared := workspace.Setup{
+				StateDir: cfg.StateDir, WorkspaceDir: cfg.WorkspaceDir, Principal: cfg.Principal,
+				ArchiveLimit: cfg.ArchiveLimit, Recreatable: repository.Recreatable,
+				Remote: workspace.Remote{
+					Alias:  repository.Alias,
+					URL:    workspace.CloneURL(cfg.Forge.URL, repository.Repository),
+					Branch: repository.TargetBranch,
+					Token:  token,
+				},
+			}
+			g.Scan = scan(cfg, checks, git)
+			g.Settle = func(ctx context.Context, turn *workspace.Publication, tip string) error {
+				repo, err := turn.View.Worktree()
+				if err != nil {
+					return err
+				}
+				d := publish.Delivery{Hooks: hook.Runner{Git: git, Repo: turn.View.Clone.Dir, Keep: turn.Lock()},
+					Remote: prepared.Remote, Branch: branch}
+				_, _, _, err = settleRecord(ctx, turn, repo, d, tip, true)
+				if err == nil || errors.Is(err, gitcmd.ErrIndexLocked) || errors.Is(err, errStore) {
+					return err
+				}
+				// The publication stays unfinished, and Retire looks for a proof.
+				tell("cannot settle the publication")
+				return nil
+			}
+			g.Pulls = func(ctx context.Context) error {
+				return noOpenPull(ctx, reader, repository.Repository, branch)
+			}
+			if repository.DeleteLandedBranch {
+				g.Used = func(ctx context.Context) (bool, error) {
+					return branchUsed(ctx, reader, repository.Repository, branch)
+				}
+				g.Delete = func(ctx context.Context, tip string, lock *os.File) (string, error) {
+					_, write, err := openWriter(ctx, cfg, token)
+					if err != nil {
+						return "", err
+					}
+					remote := prepared.Remote
+					remote.Token = write
+					runner := hook.Runner{Git: git, Repo: filepath.Join(cfg.StateDir, "clones", repository.Alias+".git"), Keep: lock}
+					now, err := publish.DeleteBranch(ctx, publish.Delivery{Hooks: runner, Remote: remote, Branch: branch, Expected: tip})
+					var refused workspace.Refusal
+					if errors.As(err, &refused) { // The branch stays, and a repeat would not help.
+						tell("the remote branch of landed work stays: " + err.Error())
+						return now, nil
+					}
+					return now, err
+				}
+			}
+			return prepared, nil
 		},
-		Pulls: func(ctx context.Context) error {
-			return noOpenPull(ctx, reader, repository.Repository, branch)
-		},
-	}
-	if repository.DeleteLandedBranch {
-		_, write, err := openWriter(ctx, cfg, token)
-		if err != nil {
-			return refuse(err.Error())
-		}
-		remote := setup.Remote
-		remote.Token = write
-		guard.Used = func(ctx context.Context) (bool, error) {
-			return branchUsed(ctx, reader, repository.Repository, branch)
-		}
-		guard.Delete = func(ctx context.Context, tip string, lock *os.File) (string, error) {
-			runner := hook.Runner{Git: git, Repo: filepath.Join(cfg.StateDir, "clones", repository.Alias+".git"), Keep: lock}
-			now, err := publish.DeleteBranch(ctx, publish.Delivery{Hooks: runner, Remote: remote, Branch: branch, Expected: tip})
-			var refused workspace.Refusal
-			if errors.As(err, &refused) { // The branch stays, and a repeat would not help.
-				tell("the remote branch of landed work stays: " + err.Error())
-				return now, nil
-			}
-			return now, err
-		}
 	}
 	got, err := workspace.Retire(ctx, git, setup, session, r.Handle, r.Discard, guard)
 	return retired(got, err)
@@ -244,9 +252,12 @@ func branchUsed(ctx context.Context, reader forge.Reader, repo, branch string) (
 func retired(got contract.Retired, err error) contract.Response {
 	var local workspace.LocalError
 	var scanned *scanFailed
+	var preparedRefusal retireRefusal
 	switch {
 	case err == nil:
 		return contract.Response{Outcome: contract.OK, Data: got}
+	case errors.As(err, &preparedRefusal):
+		return preparedRefusal.res
 	case errors.Is(err, workspace.ErrUncertain):
 		res := answer(nil, err)
 		if got.Handle != "" {
@@ -277,9 +288,11 @@ func retired(got contract.Retired, err error) contract.Response {
 		return refuse(err.Error())
 	case errors.As(err, &local):
 		return refusal(contract.LocalChanges, "", local.Error())
+	case err == workspace.ErrInUse:
+		return refusal(contract.Busy, "", workspace.ErrInUse.Error())
 	case errors.Is(err, workspace.ErrInUse):
 		tell(err.Error())
-		return refusal(contract.Busy, "", err.Error())
+		return refusal(contract.Busy, "", workspace.ErrUseUnknown.Error())
 	case errors.Is(err, store.ErrBusy):
 		return contract.Response{Outcome: contract.Refused, Reason: contract.Busy}
 	}

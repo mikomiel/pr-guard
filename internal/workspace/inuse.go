@@ -5,7 +5,6 @@ package workspace
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -15,7 +14,7 @@ import (
 	"time"
 )
 
-var errUseUnknown = errors.New("cannot see whether a program uses the files of the workspace")
+var errUseUnknown = ErrUseUnknown
 
 // Tests replace these.
 var (

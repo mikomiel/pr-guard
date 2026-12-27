@@ -3,6 +3,8 @@
 package backend
 
 import (
+	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/store"
+	"github.com/mikomiel/pr-guard/internal/workspace"
 )
 
 func (f *publishing) retire(session string) string {
@@ -460,4 +463,146 @@ func TestInterruptedRetirePublishedWritesUnresolved(t *testing.T) {
 			t.Errorf("%s: unexpectedly busy: %s", name, got)
 		}
 	}
+}
+
+func TestRetireInUseHidesProcPath(t *testing.T) {
+	var buf bytes.Buffer
+	old := diagnostics
+	diagnostics = &buf
+	t.Cleanup(func() { diagnostics = old })
+
+	res := retired(contract.Retired{}, workspace.ErrInUse)
+	if res.Outcome != contract.Refused || res.Reason != contract.Busy || res.Problems == nil ||
+		len(*res.Problems) != 1 || (*res.Problems)[0].Message != workspace.ErrInUse.Error() {
+		t.Fatalf("direct ErrInUse: got %+v", res)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("direct ErrInUse wrote diagnostics: %q", buf.String())
+	}
+
+	wrapped := fmt.Errorf("%w: %w: /proc/12345/fd/9: invalid argument", workspace.ErrInUse, workspace.ErrUseUnknown)
+	res = retired(contract.Retired{}, wrapped)
+	if res.Outcome != contract.Refused || res.Reason != contract.Busy || res.Problems == nil ||
+		len(*res.Problems) != 1 || (*res.Problems)[0].Message != workspace.ErrUseUnknown.Error() {
+		t.Fatalf("wrapped ErrInUse: got %+v", res)
+	}
+	if strings.Contains((*res.Problems)[0].Message, "/proc/") {
+		t.Fatalf("response leaked /proc path: %+v", res)
+	}
+	if !strings.Contains(buf.String(), "/proc/12345/fd/9") {
+		t.Fatalf("diagnostics missing detail: %q", buf.String())
+	}
+}
+
+func TestRetireRefusalsBeforePrepare(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		session string
+		want    string
+		setup   func(t *testing.T, f *publishing) func()
+	}{
+		{
+			name:    "busy",
+			session: "one",
+			want:    `"busy"`,
+			setup: func(t *testing.T, f *publishing) func() {
+				records, err := store.Open(f.state, "workspaces")
+				if err != nil {
+					t.Fatal(err)
+				}
+				lock, err := records.Lock(f.handle)
+				if err != nil {
+					records.Close()
+					t.Fatal(err)
+				}
+				return func() { lock.Close(); records.Close() }
+			},
+		},
+		{
+			name:    "not_holder",
+			session: "two",
+			want:    `"not_holder"`,
+			setup:   func(*testing.T, *publishing) func() { return func() {} },
+		},
+		{
+			name:    "unresolved",
+			session: "one",
+			want:    `"unresolved"`,
+			setup: func(t *testing.T, f *publishing) func() {
+				path := filepath.Join(f.state, "workspaces", f.handle+".json")
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				merge := `"merge":{"head":"` + f.base + `","commit":"` + f.base + `","base":"` + f.base + `"},"principal":`
+				if err := os.WriteFile(path, []byte(strings.Replace(string(raw), `"principal":`, merge, 1)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return func() {}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPublishing(t)
+			archives := filepath.Join(f.state, "archives")
+			if err := os.MkdirAll(archives, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			expired := filepath.Join(archives, "archive-"+strings.Repeat("a", 26)+".tar")
+			f.put(expired, "")
+			past := time.Now().Add(-48 * time.Hour)
+			if err := os.Chtimes(expired, past, past); err != nil {
+				t.Fatal(err)
+			}
+			f.configuration = strings.Replace(f.configuration, "version = 1\n", "version = 1\narchive_days = 1\n", 1)
+			f.configuration = strings.Replace(f.configuration, "secret_scan = \"scan\"\n", "", 1)
+			f.configuration = strings.Replace(f.configuration, "%TOKEN%", `{ file = "`+filepath.Join(f.root, "missing-read-token")+`" }`, 1)
+			if err := os.Remove(filepath.Join(f.root, "write-token")); err != nil {
+				t.Fatal(err)
+			}
+			cleanup := tc.setup(t, f)
+			defer cleanup()
+			got := call(t, f.loaded(), tc.session, "retire", `{"handle":"`+f.handle+`","discard":"`+strings.Repeat("0", 64)+`"}`)
+			want(t, got, `"outcome":"refused"`, tc.want)
+			if _, err := os.Stat(expired); err != nil {
+				t.Fatalf("expired archive was removed on %s refusal: %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestRetireLandedBranchLazyWriteToken(t *testing.T) {
+	t.Run("no own commits", func(t *testing.T) {
+		f := newPublishing(t)
+		f.configuration += "delete_landed_branch = true\n"
+		if err := os.Remove(filepath.Join(f.root, "write-token")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(f.dir, "a.txt")); err != nil {
+			t.Fatal(err)
+		}
+		f.removed(f.retire("one"), "")
+	})
+	t.Run("unlanded", func(t *testing.T) {
+		f := newPublishing(t)
+		f.configuration += "delete_landed_branch = true\n"
+		f.published(f.publish("one", f.request()))
+		f.pulls[0].closed, f.pulls[0].head = true, f.remote()
+		if err := os.Remove(filepath.Join(f.root, "write-token")); err != nil {
+			t.Fatal(err)
+		}
+		f.removed(f.retire("one"), `{"kind":"branch","name":"`+f.handle+`"}`)
+		if f.remote() == "" {
+			t.Error("branch was deleted")
+		}
+	})
+	t.Run("discard", func(t *testing.T) {
+		f := newPublishing(t)
+		f.configuration += "delete_landed_branch = true\n"
+		if err := os.Remove(filepath.Join(f.root, "write-token")); err != nil {
+			t.Fatal(err)
+		}
+		f.put(filepath.Join(f.dir, "b.txt"), "local\n")
+		want(t, f.discard(f.confirmed()), `"outcome":"ok"`, `"kind":"archive"`)
+	})
 }
