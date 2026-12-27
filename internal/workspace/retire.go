@@ -418,6 +418,9 @@ func (j *retiring) look(ctx context.Context, tip, name, admin string) ([]contrac
 	}
 	// A reset and an expired reflog leave only the record to name these.
 	recorded := []string{j.entry.Unpushed, j.entry.Refreshed}
+	for p := j.entry.Publication; p != nil; p = p.Previous {
+		recorded = append(recorded, p.Commit)
+	}
 	kept, err := j.commits(ctx, repo, tip, state.Head, recorded)
 	if err != nil {
 		var local LocalError
@@ -541,7 +544,7 @@ func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, head stri
 		if !onRemote && len(refs) == 0 {
 			where := "this workspace"
 			if commit != head {
-				where += ", in its reflog or in a ref of its own"
+				where += ", in its reflog, in its record or in a ref of its own"
 			}
 			return nil, LocalError(fmt.Sprintf("the commit %s exists only in %s, to keep it run git branch NAME %[1]s", commit, where))
 		}

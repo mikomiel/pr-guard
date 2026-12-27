@@ -288,7 +288,7 @@ func TestRetireCommits(t *testing.T) {
 	handle, dir = f.lane()
 	draft := f.commit(dir, "draft")
 	f.plain(dir, "reset", "--quiet", "--hard", "HEAD^")
-	advice := "in its reflog or in a ref of its own, to keep it run git branch NAME " + draft
+	advice := "in its reflog, in its record or in a ref of its own, to keep it run git branch NAME " + draft
 	if _, err := f.retire(handle, nil); err == nil || !strings.HasSuffix(err.Error(), advice) {
 		t.Error(err)
 	}
@@ -859,12 +859,21 @@ func TestRetireInterruptedMerge(t *testing.T) {
 	f.gone(handle, got, err)
 }
 
-// A commit that only a refresh recorded is work, also without a ref or a reflog.
-func TestRetireRefreshed(t *testing.T) {
+// A commit that only the record names is work, also without a ref or a reflog, and
+// after its publication was closed.
+func TestRetireRecorded(t *testing.T) {
 	f := newRetire(t)
+	made := func(r *record, commit string) *Pending {
+		return &Pending{Request: contract.PublishRequest{Snapshot: "s", ExpectedTip: contract.TipAbsent}, Parent: r.Base, Commit: commit}
+	}
 	for name, set := range map[string]func(*record, string){
 		"unpushed":  func(r *record, commit string) { r.Unpushed = commit },
 		"refreshed": func(r *record, commit string) { r.Refreshed = commit },
+		"published": func(r *record, commit string) { r.Publication = made(r, commit) },
+		"published before": func(r *record, commit string) {
+			r.Publication = made(r, r.Base)
+			r.Publication.Previous = made(r, commit)
+		},
 	} {
 		handle, dir := f.lane()
 		commit := f.commit(dir, name)
