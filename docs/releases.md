@@ -13,7 +13,7 @@
 | macOS, arm64 | Release archive, backend program | The program from the archive starts (release pull requests and build changes) |
 | Windows, amd64 | `go install` or your own build; no backend program | `go vet` and build only |
 | MCP client applications | Examples for Claude Code and Codex | None. Tests use the Go SDK client or send protocol messages |
-| [Built-in backend](cli.md#built-in-backend), experimental | Forgejo 17 or later: reads, workspaces and `publish`; github.com: reads | Fake servers, partly with recorded replies of Forgejo 17.0.5 and github.com; no automated run against a real forge. `publish` was also tried by hand on Forgejo 17.0.5 |
+| [Built-in backend](cli.md#built-in-backend), experimental | Forgejo 17 or later: reads, workspaces, `publish`, `refresh`, `resolve`, `hold`, `release_hold` and `retire`; github.com: reads | Fake servers, partly with recorded replies of Forgejo 17.0.5 and github.com; no automated run against a real forge. `publish` was also tried by hand on Forgejo 17.0.5 |
 
 ## Race-test results
 

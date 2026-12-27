@@ -351,10 +351,11 @@ branch, and the text command.
   conflict markers, a file in conflict that is unchanged and not in `keep`, a name in
   `keep` that is not in conflict, or a name `path~commit` that Git has made. Delete that
   file, after you have saved what you need of it. To keep it, move it to `path` in place
-  of the directory. A submodule in conflict can only be kept or removed.
+  of the directory. A submodule in conflict can only be kept or removed. A file in
+  conflict above 100 MiB can only be removed.
 - If the target branch has moved, `complete` is `stale_revision`: abort, then refresh
   again. If the remote branch has commits that the merge does not have, do the same.
-- A refusal changes nothing. After an uncertain result, call `refresh`.
+- A refusal changes nothing. After an uncertain result of `complete`, call `refresh`.
 - After the pull request has closed, only `abort` ends a held merge.
 - `abort` brings back `HEAD`, index and files as before the merge. It gives up every edit
   in the files of the merge and reads nothing from the forge.
@@ -362,8 +363,8 @@ branch, and the text command.
   and `abort` change nothing: `local_changes`. Undo or move that change. The merged
   `.gitignore` counts, so a file that was ignored before can be such a new file. The same
   holds for an ignored file where `abort` has to restore a file.
-- After a lost reply, call `abort` again. `requirements_not_met` then says that no merge
-  is held.
+- After an uncertain result or a lost reply, call `abort` again. `requirements_not_met`
+  then says that no merge is held.
 - If an `abort` was stopped while it wrote, `refresh` first finishes it and then merges
   again. If you have since edited a restored file or staged a file of the merge, `refresh`
   and `abort` change nothing: `local_changes`. Save your change and undo it, also in the
@@ -686,6 +687,24 @@ In the next commands, `state_dir` is `/var/lib/pr-guard`, `workspace_dir` is
 rm -rf /var/lib/pr-guard-work/work-example /var/lib/pr-guard/clones/sample.git/worktrees/work-example
 rm -f /var/lib/pr-guard/workspaces/work-example.json /var/lib/pr-guard/workspaces/work-example.lock
 ```
+
+### After an uncertain result
+
+An `uncertain` result or a lost reply does not say whether a write happened. pr-guard
+never repeats a write by itself. From a new connection, `claim` the workspace before you
+write to it.
+
+| After | Call next | Rule |
+| --- | --- | --- |
+| `prepare` | `lanes`. Do not repeat `prepare`. | [Workspaces](#workspaces) |
+| `claim` | `claim` again. | [Holder and lease](contract.md#holder-and-lease) |
+| `publish` | `publish` with the same values while nothing in the workspace has changed, or with empty `paths`. | [Publish](#publish) |
+| `refresh` | `refresh` again. | [Refresh](#refresh) |
+| `resolve` with `complete` | `refresh`. | [Resolve](#resolve) |
+| `resolve` with `abort` | `resolve` with `abort` again. | [Resolve](#resolve) |
+| `hold` | `hold` again. It returns the ID of your hold. | [Holds](#holds) |
+| `release_hold` | `release_hold` again until the result is `ok`, `not_found` for `hold` or `pull_request_closed`, before a new `hold`. | [Contract](contract.md#holds) |
+| `retire` | `retire` again with the same values. `unknown_workspace` means that the workspace is gone. | [Contract](contract.md#retire) |
 
 ### Waiting
 
