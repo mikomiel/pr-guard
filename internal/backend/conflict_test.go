@@ -1,0 +1,169 @@
+//go:build linux || darwin
+
+package backend
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mikomiel/pr-guard/internal/config"
+	"github.com/mikomiel/pr-guard/internal/store"
+)
+
+// newConflicting is a pull request that Forgejo does not call mergeable. The
+// target branch has another version of its file if both is true.
+func newConflicting(t *testing.T, both bool) *holding {
+	t.Helper()
+	forget := func() { lastPlan.head, lastPlan.target, lastPlan.failed = "", "", time.Time{} }
+	forget()
+	t.Cleanup(forget)
+	f := newHolding(t)
+	f.conflict = true
+	if both {
+		f.advance("a.txt", "theirs\n")
+	} else {
+		f.advance("n.txt", "new\n")
+	}
+	return f
+}
+
+func (f *holding) noStep() {
+	f.t.Helper()
+	got := f.state()
+	want(f.t, got, `"outcome":"ok"`, `"findings":[]`)
+	if strings.Contains(got, "next_step") {
+		f.t.Error("a next step:", got)
+	}
+}
+
+// kept is what a read must not change: the record, the refs, the index and the
+// files of the workspace.
+func (f *holding) kept() string {
+	f.t.Helper()
+	clone := filepath.Join(f.fixture.state, "clones", "sample.git")
+	kept := f.publishing.head() + f.content("a.txt") + f.out("--git-dir", clone, "for-each-ref")
+	for _, name := range []string{filepath.Join(f.fixture.state, "workspaces", f.handle+".json"),
+		filepath.Join(clone, "worktrees", f.handle, "index")} {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		kept += string(data)
+	}
+	return kept
+}
+
+func (f *holding) replace(old, by string) {
+	f.configuration = strings.Replace(f.configuration, old, by, 1)
+}
+
+func TestConflictOnForgejo(t *testing.T) {
+	f := newConflicting(t, true)
+	f.put(filepath.Join(f.dir, "a.txt"), "not published\n")
+	before := f.kept()
+	// A write that runs has these locks.
+	for kind, name := range map[string]string{"workspaces": f.handle, "clones": "sample"} {
+		records, err := store.Open(f.fixture.state, kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer records.Close()
+		lock, err := records.Lock(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Close()
+	}
+	want(t, f.state(), `"next_step":"refresh"`)
+	want(t, f.ask("one", "wait_event", `{"pull_request":1,"after":0,"timeout_ms":60000,"until":"settled"}`), `"event":"settled"`)
+	if after := f.kept(); after != before {
+		t.Errorf("changed: %s\nbefore: %s", after, before)
+	}
+}
+
+// Without a proven conflict, the answer is as before.
+func TestNoConflictOnForgejo(t *testing.T) {
+	for name, change := range map[string]func(*holding){
+		"no conflict":       nil,
+		"another principal": func(f *holding) { f.replace(`principal = "agent"`, `principal = "other"`) },
+		"no workspace":      func(f *holding) { f.replace(f.fixture.state, f.fixture.state+"-new") },
+		"another branch":    func(f *holding) { f.pulls[0].base = "other" },
+		"draft":             func(f *holding) { f.draft = true },
+		"no fetch":          func(f *holding) { f.refuseFetch = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newConflicting(t, change != nil)
+			var told bytes.Buffer
+			old := diagnostics
+			t.Cleanup(func() { diagnostics = old })
+			diagnostics = &told
+			if change != nil {
+				change(f)
+			}
+			f.noStep()
+			failed := "pr-guard: backend: cannot plan the merge of the target branch\n"
+			if name != "no fetch" {
+				failed = ""
+			}
+			if told.String() != failed {
+				t.Errorf("told %q, want %q", told.String(), failed)
+			}
+		})
+	}
+}
+
+// A wait plans again only for a new commit, and not soon after a failure.
+func TestConflictPlans(t *testing.T) {
+	f := newConflicting(t, false)
+	cfg := f.loaded()
+	_, token, err := connect(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// ask returns the answer and the number of requests for it.
+	ask := func(cfg *config.Config) (bool, int64) {
+		before := f.requests.Load()
+		found := planConflict(t.Context(), cfg, cfg.Repositories[0], f.head, f.handle, token)
+		return found, f.requests.Load() - before
+	}
+	found, first := ask(cfg)
+	again, second := ask(cfg)
+	if found || again || second == 0 || second >= first {
+		t.Errorf("%v with %d requests, then %v with %d", found, first, again, second)
+	}
+	f.advance("a.txt", "theirs\n")
+	if found, _ := ask(cfg); !found {
+		t.Error("the new target is not planned")
+	}
+	f.advance("a.txt", "theirs again\n")
+	f.refuseFetch = true
+	if found, n := ask(cfg); found || n == 0 {
+		t.Errorf("%v with %d requests after a failed fetch", found, n)
+	}
+	f.refuseFetch = false
+	if found, n := ask(cfg); found || n != 0 {
+		t.Errorf("%v with %d requests in the pause", found, n)
+	}
+	lastPlan.failed = time.Now().Add(-planPause)
+	if found, _ := ask(cfg); !found {
+		t.Error("no plan after the pause")
+	}
+}
+
+// A forge that does not answer cannot take the time of the last read of a wait.
+func TestConflictTimeLimit(t *testing.T) {
+	old := tipLimit
+	t.Cleanup(func() { tipLimit = old })
+	tipLimit = 2 * time.Second
+	f := newConflicting(t, true)
+	f.hangFetch.Store(true)
+	start := time.Now()
+	want(t, f.ask("one", "wait_event", `{"pull_request":1,"after":0,"timeout_ms":10,"until":"settled"}`), `"event":"timeout"`)
+	if took := time.Since(start); f.hung.Load() != 1 || took > 9*time.Second {
+		t.Errorf("%d fetches in %v", f.hung.Load(), took)
+	}
+}
