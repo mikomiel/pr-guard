@@ -38,6 +38,7 @@ type Writer interface {
 	// CreatePull returns the number of the new pull request. With ErrUnknown a
 	// number that is not 0 is the one the forge gave, which no read confirmed.
 	CreatePull(ctx context.Context, repo string, pull NewPull) (int64, error)
+	// EditPull with an empty title keeps the title.
 	EditPull(ctx context.Context, repo string, number int64, title, body string) error
 	// AddLabel and RemoveLabel leave the other labels as they are.
 	AddLabel(ctx context.Context, repo string, number int64, name string) error

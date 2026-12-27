@@ -60,7 +60,7 @@ type text struct {
 }
 
 // The field gives a file name, so it is one of a closed set. No object ID is one.
-var textField = regexp.MustCompile(`^(title|body|reason)$`)
+var textField = regexp.MustCompile(`^(message|title|body|reason)$`)
 
 // layout makes the directories below dir. Every run has both, so that one command
 // can always search them.

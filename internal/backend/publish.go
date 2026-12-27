@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"strings"
 
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -84,6 +85,8 @@ type publisher struct {
 	shadowed   bool // Another ref can take the place of the branch.
 	reader     forge.Reader
 	delivery   publish.Delivery // With the read token until a write is needed.
+	text       *hook.Check      // Writes the texts, or nil.
+	forge      forge.Writer     // Set by writer.
 }
 
 // refusal is a refusal with one problem for the client.
@@ -160,6 +163,9 @@ func (p *publisher) settle(ctx context.Context) (settled, *contract.Response) {
 		return stop(refusal(contract.BackendUnavailable, "",
 			"The repository "+repository.Alias+" has no secret_scan. Ask the operator."))
 	case err != nil:
+		return stop(refuse(err.Error()))
+	}
+	if p.text, err = hook.TextCommand(p.cfg.Checks, repository); err != nil {
 		return stop(refuse(err.Error()))
 	}
 	git, err := newGit()
@@ -311,16 +317,55 @@ func closedPull() contract.Response {
 	return contract.Response{Outcome: contract.Refused, Reason: contract.PullRequestClosed, Field: "handle"}
 }
 
-func (p *publisher) scan(ctx context.Context, r contract.PublishRequest) error {
-	return publish.ScanTexts(ctx, p.delivery.Hooks, p.cfg.Checks, p.repository,
-		publish.Texts{Title: r.Title, Body: r.Body})
+func (p *publisher) scan(ctx context.Context, texts publish.Texts) error {
+	return publish.ScanTexts(ctx, p.delivery.Hooks, p.cfg.Checks, p.repository, texts)
 }
 
-// writer reads the write token. The push uses it from now on.
+// textInput is what the text command gets about the request of a publication.
+func textInput(r contract.PublishRequest, base, head string) hook.TextInput {
+	return hook.TextInput{Base: base, Head: head, Title: r.Title, Body: r.Body, Inputs: r.Inputs}
+}
+
+// undescribed reports whether the text command still has to describe the pull
+// request for the head that a push of record has made.
+func (p *publisher) undescribed(record *workspace.Pending) bool {
+	return p.text != nil && record != nil && record.Undescribed
+}
+
+// description runs the text command and the secret scan for head.
+func (p *publisher) description(ctx context.Context, record *workspace.Pending, base, head string) (string, error) {
+	return publish.Description(ctx, p.delivery.Hooks, *p.text, p.cfg.Checks, p.repository,
+		textInput(record.Request, base, head))
+}
+
+// describe writes body to pull request number, which must show head, and closes
+// the note of record.
+func (p *publisher) describe(ctx context.Context, record *workspace.Pending, number int64, head, body string) error {
+	writer, err := p.writer(ctx)
+	if err != nil {
+		return err
+	}
+	err = publish.Describe(ctx, p.reader, writer, publish.PullWant{Repository: p.repository.Repository,
+		Branch: p.delivery.Branch, Target: p.repository.TargetBranch, Head: head, Body: body}, number)
+	if err != nil {
+		return err
+	}
+	publishStep("described")
+	record.Undescribed = false
+	return p.turn.Store(record, false)
+}
+
+// writer reads the write token once. The push uses it from now on.
 func (p *publisher) writer(ctx context.Context) (forge.Writer, error) {
+	switch {
+	case p.forge != nil:
+		return p.forge, nil
+	case p.cfg.Forge.WriteToken == nil:
+		return nil, errors.New("there is no forge.write_token")
+	}
 	writer, token, err := openWriter(ctx, p.cfg, p.delivery.Remote.Token)
 	if err == nil {
-		p.delivery.Remote.Token = token
+		p.delivery.Remote.Token, p.forge = token, writer
 	}
 	return writer, err
 }
@@ -355,22 +400,34 @@ func (p *publisher) publishNew(ctx context.Context) contract.Response {
 		return res
 	case p.req.Title == "":
 		return refusal(contract.RequirementsNotMet, "title", "A new commit needs a title.")
-	case len(p.req.Title) > forge.MaxTitle:
+	// A text command writes the title, and Write refuses a long one.
+	case p.text == nil && len(p.req.Title) > forge.MaxTitle:
 		return refusal(contract.RequirementsNotMet, "title", "The title is too long for the forge: at most 255 bytes.")
 	}
 	pulls, err := p.pulls(ctx)
 	if err != nil {
 		return refuse("cannot read from the forge")
 	}
-	switch open, _ := publish.Matching(pulls, "", "", 0); {
-	case len(open) > 1:
+	found, _ := publish.Matching(pulls, "", "", 0)
+	switch {
+	case len(found) > 1:
 		return ambiguous()
 	// A new pull request of this branch would have the old commits again.
-	case len(open) == 0 && len(pulls) > 0:
+	case len(found) == 0 && len(pulls) > 0:
 		return refusal(contract.PullRequestClosed, "handle", "The pull request of this workspace is closed or merged, "+
 			"and none is open. Nothing was published. Prepare a new workspace and copy the changes into it.")
 	}
-	if err := p.scan(ctx, p.req); err != nil {
+	// made has the message of the commit, texts what the forge gets.
+	made, texts := p.req, publish.Texts{Title: p.req.Title, Body: p.req.Body}
+	if p.text != nil {
+		written, err := publish.Write(ctx, p.delivery.Hooks, *p.text, textInput(p.req, p.req.Base, ""))
+		if err != nil {
+			return notSent(err)
+		}
+		texts = publish.Texts{Message: written.Message, Title: written.Title, Body: written.Body}
+		made.Title, made.Body = strings.TrimRight(written.Message, "\n"), ""
+	}
+	if err := p.scan(ctx, texts); err != nil {
 		return notSent(err)
 	}
 	writer, err := p.writer(ctx)
@@ -382,10 +439,13 @@ func (p *publisher) publishNew(ctx context.Context) contract.Response {
 	before, _ := p.turn.Record()
 	// A kill before HEAD moves leaves the earlier one.
 	record := publish.Start(p.req, before)
+	if p.text != nil {
+		record.Title, record.Body, record.Undescribed = texts.Title, texts.Body, true
+	}
 	var refused error
 	judged := false
 	who := p.identity()
-	commit, err := publish.Commit(ctx, p.delivery.Hooks.Git, p.worktree, p.req, who, who, p.turn.Lock(),
+	commit, err := publish.Commit(ctx, p.delivery.Hooks.Git, p.worktree, made, who, who, p.turn.Lock(),
 		func(parent, commit string, entries map[string]string) error {
 			if commit == "" { // HEAD did not move.
 				return p.turn.Store(before, false)
@@ -438,7 +498,7 @@ func (p *publisher) publishNew(ctx context.Context) contract.Response {
 	if tip != commit || p.turn.Store(record, false) != nil {
 		return p.uncertain(commit, tip)
 	}
-	return p.openPull(ctx, writer, record, tip, true)
+	return p.openPull(ctx, writer, record, tip, number(found), true)
 }
 
 // finish pushes a recorded commit that is only in the workspace, and opens a
@@ -463,19 +523,31 @@ func (p *publisher) finish(ctx context.Context, record *workspace.Pending, tip s
 			return refuse("cannot store the record of the publication")
 		}
 		return closedPull()
-	case pushed && len(found) == 1 && found[0].Head == tip:
+	}
+	open := pushed && len(found) == 1 && found[0].Head == tip
+	switch {
+	case open && !p.undescribed(record):
 		return p.published(tip, found[0].Number)
 	// A closed record was pushed once. A branch that lost it stays without it.
 	case !pushed && !unfinished:
 		return unmet("The remote branch no longer has the commit.")
 	}
 	// The record can be older than the configuration of the scan.
-	if err := p.scan(ctx, record.Request); err != nil {
+	title, body := record.Texts()
+	if err := p.scan(ctx, publish.Texts{Title: title, Body: body}); err != nil {
 		return withUndo(notSent(err), undo)
 	}
 	writer, err := p.writer(ctx)
 	if err != nil {
 		return refuse(err.Error())
+	}
+	// The command also describes a pull request that is still to open, for a
+	// commit from before the operator added it.
+	if p.text != nil && (!pushed || len(found) == 0) {
+		record.Undescribed = true
+		if p.turn.Store(record, unfinished) != nil {
+			return refuse("cannot store the record of the publication")
+		}
 	}
 	wrote := !pushed
 	if !pushed {
@@ -495,12 +567,18 @@ func (p *publisher) finish(ctx context.Context, record *workspace.Pending, tip s
 			return p.uncertain(record.Commit, tip)
 		}
 	}
-	return p.openPull(ctx, writer, record, tip, wrote)
+	return p.openPull(ctx, writer, record, tip, number(found), wrote)
 }
 
-// openPull ends a publication whose commit the remote branch has. wrote says
-// that this call has pushed.
-func (p *publisher) openPull(ctx context.Context, writer forge.Writer, record *workspace.Pending, tip string, wrote bool) contract.Response {
+// openPull ends a publication whose commit the remote branch has. open is the
+// number of the pull request that was open before, or 0. wrote says that this
+// call has pushed.
+func (p *publisher) openPull(ctx context.Context, writer forge.Writer, record *workspace.Pending, tip string,
+	open int64, wrote bool) contract.Response {
+	// The push has moved its head, also if a later step fails.
+	if open != 0 {
+		p.turn.Pull(open, tip)
+	}
 	// A commit on top of a refresh has pushed its merge too.
 	if commit := p.turn.Unpushed(); commit != "" {
 		found, err := p.delivery.Below(ctx, commit, tip)
@@ -513,13 +591,35 @@ func (p *publisher) openPull(ctx context.Context, writer forge.Writer, record *w
 		tell("cannot compare the commit with the target branch")
 		return p.uncertain(record.Commit, tip)
 	}
+	title, body := record.Texts()
+	// With the commit in the target and no open one, none is opened, and the
+	// command must not hide that.
+	undescribed := p.undescribed(record) && (open != 0 || !inTarget)
+	if undescribed {
+		if body, err = p.description(ctx, record, p.req.Base, tip); err != nil {
+			tell(err.Error())
+			return p.uncertain(record.Commit, tip)
+		}
+	}
 	result, err := publish.OpenPull(ctx, p.reader, writer, publish.PullWant{
 		Repository: p.repository.Repository, Branch: p.delivery.Branch, Target: p.repository.TargetBranch,
 		Commit: record.Commit, Head: tip, InTarget: inTarget,
-		Title: record.Request.Title, Body: record.Request.Body,
+		Title: title, Body: body,
 	})
 	publishStep("opened")
 	if err == nil && result.Outcome == publish.PullOpen {
+		p.turn.Pull(result.Number, tip)
+		// It was opened since, so the command has not run for it.
+		if !undescribed && p.undescribed(record) {
+			tell("the description is not written")
+			return p.uncertain(record.Commit, tip)
+		}
+		if undescribed {
+			if err := p.describe(ctx, record, result.Number, tip, body); err != nil {
+				tell(err.Error())
+				return p.uncertain(record.Commit, tip)
+			}
+		}
 		return p.published(tip, result.Number)
 	}
 	tell("the pull request is not confirmed")

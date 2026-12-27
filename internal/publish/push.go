@@ -61,7 +61,7 @@ func short(ctx context.Context, need time.Duration) bool {
 	return ok && time.Until(end) < need
 }
 
-// timed runs one check until reserve before the end of ctx. Its own limit holds
+// timed runs one command until reserve before the end of ctx. Its own limit holds
 // too. It refuses if the check could not run or left less than reserve.
 func timed(ctx context.Context, name string, reserve time.Duration,
 	run func(context.Context) (hook.Result, error)) (hook.Result, error) {
@@ -74,23 +74,27 @@ func timed(ctx context.Context, name string, reserve time.Duration,
 	result, err := run(bounded)
 	// A refusal is more useful than the time.
 	if (err != nil || result.Passed) && ctx.Err() == nil && short(ctx, reserve) {
-		return hook.Result{}, noTime("check " + name)
+		return hook.Result{}, noTime(name)
 	}
 	if err != nil {
 		// The cause can name a path of the directory of the checks.
-		return hook.Result{}, workspace.Hide(ctx, fmt.Errorf("check %s could not run", name), err)
+		return hook.Result{}, workspace.Hide(ctx, fmt.Errorf("%s could not run", name), err)
 	}
 	return result, nil
 }
 
 // Texts are what a write of pr-guard puts on the forge: the title and body of a
 // publication, or the reason of a hold. An empty one is not there.
-type Texts struct{ Title, Body, Reason string }
+type Texts struct {
+	// Message is the one of a text command. A commit has it, so the checks judge
+	// it again with the commit.
+	Message, Title, Body, Reason string
+}
 
 func (t Texts) list() []hook.Text {
 	var texts []hook.Text
-	for _, text := range []hook.Text{{Field: "title", Content: t.Title}, {Field: "body", Content: t.Body},
-		{Field: "reason", Content: t.Reason}} {
+	for _, text := range []hook.Text{{Field: "message", Content: t.Message}, {Field: "title", Content: t.Title},
+		{Field: "body", Content: t.Body}, {Field: "reason", Content: t.Reason}} {
 		if text.Content != "" {
 			texts = append(texts, text)
 		}
@@ -103,6 +107,11 @@ func (t Texts) list() []hook.Text {
 // that is off runs nothing. A refusal names the fields that the scan got, never
 // what the command wrote. The scan leaves the time of a push.
 func ScanTexts(ctx context.Context, runner hook.Runner, all []config.Check, repository config.Repository, t Texts) error {
+	return scanTexts(ctx, runner, all, repository, t, pushLimit+2*readLimit)
+}
+
+func scanTexts(ctx context.Context, runner hook.Runner, all []config.Check, repository config.Repository, t Texts,
+	reserve time.Duration) error {
 	checks, _, err := hook.Configured(all, repository)
 	if err != nil {
 		return err
@@ -115,12 +124,11 @@ func ScanTexts(ctx context.Context, runner hook.Runner, all []config.Check, repo
 	if len(texts) == 0 {
 		return nil
 	}
-	reserve := pushLimit + 2*readLimit
 	if short(ctx, reserve) {
 		return noTime("an earlier step")
 	}
 	check := checks[at]
-	result, err := timed(ctx, check.Name, reserve, func(ctx context.Context) (hook.Result, error) {
+	result, err := timed(ctx, "check "+check.Name, reserve, func(ctx context.Context) (hook.Result, error) {
 		return runner.Texts(ctx, check, texts)
 	})
 	if err == nil && !result.Passed {
@@ -285,7 +293,7 @@ func Judge(ctx context.Context, d Delivery) error {
 // judge runs each check once on the commits, and leaves reserve of ctx.
 func (d Delivery) judge(ctx context.Context, commits []string, reserve time.Duration) error {
 	for _, check := range d.Checks {
-		result, err := timed(ctx, check.Name, reserve, func(ctx context.Context) (hook.Result, error) {
+		result, err := timed(ctx, "check "+check.Name, reserve, func(ctx context.Context) (hook.Result, error) {
 			return d.Hooks.Run(ctx, check, commits)
 		})
 		switch {

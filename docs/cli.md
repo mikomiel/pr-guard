@@ -267,6 +267,8 @@ secret_scan = "secrets"
   `<principal>@pr-guard.invalid`. The commit message is the title, with the body below it.
   No commit hook of the repository runs, and the commit is not signed.
 - The title has at most 255 bytes. There are no `inputs`.
+- With a [text command](#text-command), the command writes the message, the title and
+  the description, and writes the description again for each new head.
 - Every [check](#checks) runs before the commit becomes the `HEAD` of the workspace, and
   again before the push. `secret_scan` also judges the title and the body.
 - A request that did not end can be repeated with the same values, while nothing in the
@@ -295,8 +297,8 @@ Not yet:
 
 - Empty `paths` without a record of a publication are refused, also if the pull request
   is open.
-- A later `publish` does not fill in a description that the forge lost during an
-  interrupted create.
+- Without a [text command](#text-command), a later `publish` does not fill in a
+  description that the forge lost during an interrupted create.
 
 #### Refresh
 
@@ -310,6 +312,8 @@ what `preview` needs, a read token and a [choice about the secret scan](#checks)
 - A merge has the `principal` as author and committer. Every [check](#checks) judges the
   new commits before the workspace changes. A commit that an interrupted `publish` left
   in the workspace is pushed only after the same checks.
+- With a [text command](#text-command), a push also replaces the description of the open
+  pull request. The title stays.
 - `conflicted` lists `paths` and changes nothing. The built-in backend has no `resolve`
   yet, so prepare a new workspace and make your changes there.
 - `refused` with `local_changes`: the workspace has a remote branch and uncommitted
@@ -994,9 +998,10 @@ secret_scan = "secrets"
 | `checks.command` | Required. A list of arguments. The first one is the absolute path of the program. No shell runs it. pr-guard does not test the program when it reads the file. |
 | `checks.timeout_seconds` | The time limit, from 1 to 90. The default is 30. |
 
-One publication can run each check twice, and `secret_scan` three times. Counted so, the
-time limits of the checks of one repository must add up to at most 180 seconds. So a scan
-with the default of 30 seconds leaves 90 seconds, which is one other check of 45 seconds.
+One publication can run each check twice, and `secret_scan` three times, or four times
+with a [text command](#text-command). Counted so, the time limits of the checks of one
+repository must add up to at most 180 seconds. So a scan with the default of 30 seconds
+leaves 90 seconds, which is one other check of 45 seconds.
 
 The built-in backend gives each write 9 minutes and 30 seconds. That is less than the
 adapter's 10 minutes, so the backend answers itself. No push starts if the rest of this
@@ -1032,8 +1037,9 @@ more than the changes.
 
 `secret_scan` also runs on the title and the body before a commit has them. They are
 `files/title` and `files/body`, `commits` is empty and `texts` lists them:
-`"texts":[{"field":"title","file":"files/title"}]`. The reason of a [hold](#holds) is
-`files/reason` in the same way.
+`"texts":[{"field":"title","file":"files/title"}]`. It judges what a
+[text command](#text-command) writes in the same way, with the message in
+`files/message`, and the reason of a [hold](#holds) in `files/reason`.
 
 On `discard`, `secret_scan` also gets the files that are in no commit. They come as the
 changes of one entry in `commits` whose `id` is 40 zeros and whose commit file is
@@ -1072,8 +1078,7 @@ esac
 ### Text command
 
 A text command is your own command that writes the commit message, the title and the
-description, for example in a fixed form with the head commit. **No operation runs it
-yet.** pr-guard only reads the key and checks it.
+description, for example in a fixed form with the head commit.
 
 A repository can name one, with `text`. Define it in [`[[checks]]`](#checks) and do not
 put its name in `checks` of the same entry:
@@ -1106,9 +1111,9 @@ text = "writer"
 
 Without `text`, the title, body and inputs of the request are used as they are.
 
-In the [sum of 180 seconds](#checks), the limit of the text command counts twice: it will
-run before the commit and again for the new head. With a text command, the limit of
-`secret_scan` counts four times, because the scan will also judge the second answer. So
+In the [sum of 180 seconds](#checks), the limit of the text command counts twice: it runs
+before the commit and again for the new head. With a text command, the limit of
+`secret_scan` counts four times, because the scan also judges the second answer. So
 the defaults of 30 seconds for both add up to 180, and leave no time for another check.
 The example has 140.
 
@@ -1122,9 +1127,10 @@ empty directory. It is not a sandbox either. stdin is one JSON object, here wrap
 
 `head` is absent before the commit is made. In that run, `title`, `body` and `inputs` are
 those of the request: `body` can be empty and `inputs` absent. In the run with `head`
-they will be those of the publication that made the commit, also after a `refresh` or
-`resolve`. If pr-guard does not have them, it will not run the command, and the
-description stays as it is. The answer is one JSON object on stdout, with
+they are those of the publication that made the commit, also after a `refresh`. If
+pr-guard does not have them, it does not run the command, and the description stays as
+it is. The built-in backend has no `inputs` yet. `base` is the commit of the target
+branch that the workspace stands on. The answer is one JSON object on stdout, with
 exit status 0, as for a check. It has one of these forms:
 
 ```json
@@ -1132,12 +1138,30 @@ exit status 0, as for a check. It has one of these forms:
 {"version":1,"result":"refused","text":"why"}
 ```
 
-`title` and `body` have the [limits of a publication](contract.md#publication). `message`
-has those of `body`. No text can be empty. In the run with `head` only `body` is used:
-`message` and `title` can be absent. The run without `head` must refuse all that the run
-with `head` would refuse, because after the push nothing is undone. pr-guard never cuts a
-text: an answer with a text over a limit, a control character or an unknown field is not
-valid, and neither is more than 1 MiB of output.
+`title` and `body` have the [limits of a publication](contract.md#publication), and
+`title` has at most 255 bytes. `message` has the limits of `body`. No text can be empty.
+In the run with `head` only `body` is used: `message` and `title` can be absent. The run
+without `head` must refuse all that the run with `head` would refuse, because after the
+push nothing is undone. pr-guard never cuts a text: an answer with a text over a limit, a
+control character or an unknown field is not valid, and neither is more than 1 MiB of
+output.
+
+pr-guard uses the command like this:
+
+1. Before the commit, it runs it without `head`, and the secret scan judges the three
+   texts. A failure or a refusal here refuses the publication, with no effect.
+2. After a push, it runs it with `head` and scans the `body`. It reads the head and the
+   description of the pull request again, and writes `body` only for that head. A new
+   pull request gets the title of the first run and this `body`. An open one keeps its
+   title, and its description is replaced, also one that you edited on the forge. A new
+   one for a commit from before you added the command gets the title of the request.
+3. If a step after the push fails, the outcome is `uncertain`, and pr-guard keeps a note
+   in the workspace record. Repeat `publish`, with the same values or with empty `paths`,
+   or call `refresh` again after a `refresh`. That writes the description without a new
+   commit. A command that fails each time also keeps a new pull request from being
+   opened.
+
+A `refresh` that pushes nothing and has no note does not run the command.
 
 Do not let the command write a review result or an approval line. That is the job of a
 reviewer, and pr-guard writes none for one. The texts of the request come from the agent,

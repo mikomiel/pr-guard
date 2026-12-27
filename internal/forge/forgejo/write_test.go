@@ -170,6 +170,8 @@ var operations = []struct {
 	{`PATCH pulls/7 {"title":"T","body":"B"}`, func(ctx context.Context, w *Writer) error { return w.EditPull(ctx, "o/r", 7, "T", "B") }},
 	{`POST issues/7/labels {"labels":[5]}`, func(ctx context.Context, w *Writer) error { return w.AddLabel(ctx, "o/r", 7, "hold") }},
 	{`DELETE issues/7/labels/hold`, func(ctx context.Context, w *Writer) error { return w.RemoveLabel(ctx, "o/r", 7, "hold") }},
+	// An empty title is not sent, so the forge keeps the title.
+	{`PATCH pulls/7 {"body":"B"}`, func(ctx context.Context, w *Writer) error { return w.EditPull(ctx, "o/r", 7, "", "B") }},
 }
 
 // each runs every write once against its own fake server.
@@ -306,8 +308,8 @@ func TestWriteRefused(t *testing.T) {
 			t.Errorf("%+v: %v", pull, err)
 		}
 	}
-	if err := w.EditPull(ctx, "o/r", 7, "", "B"); err == nil {
-		t.Error("empty title accepted")
+	if err := w.EditPull(ctx, "o/r", 7, strings.Repeat("x", 256), "B"); err == nil {
+		t.Error("long title accepted")
 	}
 	if got := f.requests(); len(got) != 0 {
 		t.Errorf("requests %q", got)

@@ -50,9 +50,10 @@ type publishing struct {
 	// unknownWriter answers 401 to every request with the write token.
 	unknownWriter bool
 	// blankCreate creates without the description. edit answers for a change of
-	// a description, and receive for a push. take is the server of Git.
+	// a pull request if it is not nil, edits counts the others, and receive for a push. take is the server of Git.
 	blankCreate bool
 	edit        func(apply func(), w http.ResponseWriter)
+	edits       int
 	receive     func(take http.Handler, w http.ResponseWriter, r *http.Request)
 	// more answers the API paths that a publication does not need. It reports
 	// whether it did.
@@ -246,14 +247,26 @@ func (f *publishing) api(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 		answer = f.entry(len(f.pulls) - 1)
 	case r.Method == http.MethodPatch:
-		var in map[string]string
 		n, _ := strconv.Atoi(strings.TrimPrefix(path, "pulls/"))
-		if raw, _ := io.ReadAll(r.Body); json.Unmarshal(raw, &in) != nil || n < 1 || n > len(f.pulls) || f.edit == nil {
+		var in map[string]string
+		if json.NewDecoder(r.Body).Decode(&in) != nil || n < 1 || n > len(f.pulls) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		f.edit(func() { f.pulls[n-1].title, f.pulls[n-1].body = in["title"], in["body"] }, w)
-		return
+		apply := func() {
+			if title := in["title"]; title != "" { // Forgejo ignores an empty one.
+				f.pulls[n-1].title = title
+			}
+			f.pulls[n-1].body = in["body"]
+		}
+		if f.edit != nil {
+			f.edit(apply, w)
+			return
+		}
+		f.edits++
+		apply()
+		w.WriteHeader(http.StatusCreated)
+		answer = f.entry(n - 1)
 	case path == "pulls" && f.refuseList:
 		w.WriteHeader(http.StatusInternalServerError)
 		return
