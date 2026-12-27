@@ -379,7 +379,10 @@ func TestRetireEarlierBranch(t *testing.T) {
 
 	handle, dir = begin("discard")
 	got, err = Retire(t.Context(), f.git, f.setup, testLabel, handle, f.snapshot(dir), pulls(nil))
-	f.discarded(handle, got, err, contract.Kept{Kind: contract.KeptBranch, Name: "discard/early"})
+	if err != nil || len(got.Kept) != 2 || got.Kept[0] != (contract.Kept{Kind: contract.KeptBranch, Name: "discard/early"}) ||
+		got.Kept[1].Kind != contract.KeptArchive {
+		t.Errorf("got %+v, %v", got, err)
+	}
 
 	// The squash has landed, but the branch has a state that the target never had.
 	handle, _ = begin("squash")
