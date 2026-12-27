@@ -316,6 +316,49 @@ func TestRetireDiscard(t *testing.T) {
 	}
 }
 
+// A commit made by hand is given up with the snapshot of a preview, and the archive
+// has it.
+func TestRetireDiscardOtherHead(t *testing.T) {
+	for name, stop := range map[string]bool{"no publication": false, "on an unfinished one": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newPublishing(t)
+			if stop {
+				f.stop("committed", f.request())
+			}
+			f.put(filepath.Join(f.dir, "b.txt"), "mine\n")
+			f.git("-C", f.dir, "add", "b.txt")
+			f.git("-C", f.dir, "-c", "user.name=a", "-c", "user.email=a@example.invalid", "commit", "--quiet", "-m", "own")
+			commit := f.head()
+			f.put(filepath.Join(f.dir, "a.txt"), "more\n")
+			want(t, f.publish("one", f.request()), `"requirements_not_met"`)
+			if f.pushes != 0 {
+				t.Error("pushed")
+			}
+			f.stays(f.retire("one"))
+			old := f.confirmed()
+			f.git("-C", f.dir, "-c", "user.name=a", "-c", "user.email=a@example.invalid", "commit", "--quiet", "--amend", "-m", "next")
+			f.stays(f.discard(old), `"stale_revision"`)
+			f.git("-C", f.dir, "reset", "--quiet", "--soft", commit)
+			want(t, f.discard(f.confirmed()), `"outcome":"ok"`, `"kind":"archive"`)
+			if _, err := os.Lstat(f.dir); !os.IsNotExist(err) {
+				t.Error("not removed", err)
+			}
+			archives, err := filepath.Glob(filepath.Join(f.state, "archives", "*.tar"))
+			if err != nil || len(archives) != 1 {
+				t.Fatal(archives, err)
+			}
+			list, err := exec.Command("tar", "-tf", archives[0]).Output()
+			if err != nil || !strings.Contains(string(list), "objects/"+commit[:2]+"/"+commit[2:]) {
+				t.Errorf("the archive has no %s: %v\n%s", commit, err, list)
+			}
+			head, err := exec.Command("tar", "-xOf", archives[0], "head").Output()
+			if err != nil || strings.TrimSpace(string(head)) != commit {
+				t.Errorf("head %s, %v", head, err)
+			}
+		})
+	}
+}
+
 // The setting of the repository reaches the removal.
 func TestRetireRecreatable(t *testing.T) {
 	f := newPublishing(t)

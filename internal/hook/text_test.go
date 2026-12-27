@@ -144,7 +144,7 @@ func TestDocumentedTextCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, block, found := strings.Cut(string(page), "```python\n")
+	_, block, found := strings.Cut(string(page), "```python\n#!/usr/bin/python3\n")
 	block, _, closed := strings.Cut(block, "```")
 	if !found || !closed {
 		t.Fatal("no example")

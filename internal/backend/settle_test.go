@@ -141,8 +141,8 @@ func TestUnfinishedStays(t *testing.T) {
 				if strings.Contains(got, `"tip"`) {
 					t.Error(got)
 				}
-			} else { // Preview refuses a commit that it did not make.
-				want(t, got, `"outcome":"refused","reason":"requirements_not_met"`)
+			} else { // The snapshot for a discard, with a word about the commit.
+				want(t, got, `"outcome":"ok"`, "HEAD must be a commit that pr-guard made", `"evidence":"failed"`)
 			}
 			want(t, f.lanes(), `"unresolved":true`)
 			if f.pushes != 0 {

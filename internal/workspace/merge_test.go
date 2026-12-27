@@ -565,25 +565,27 @@ func TestMergeOtherHead(t *testing.T) {
 	p.Close()
 	m, _, err := f.merge(t.Context())
 	f.do(err)
-	report := func(want error) {
+	report := func(own bool) {
 		t.Helper()
 		view, err := Look(f.state, f.setup.WorkspaceDir, f.setup.Principal, f.handle)
 		f.do(err)
-		if _, err = view.Report(t.Context(), f.git, "absent", nil); !errors.Is(err, want) {
-			t.Errorf("error %v, want %v", err, want)
+		got, err := view.Report(t.Context(), f.git, "absent", nil)
+		f.do(err)
+		if own != (len(got.Requirements) == 0) {
+			t.Errorf("own %v, but %v", own, got.Requirements)
 		}
 	}
-	report(nil)
+	report(true)
 	f.commitIn(f.dir, layout{"later": "x\n"})
-	report(ErrOtherHead)
+	report(false)
 
 	later := f.output(f.dir, "rev-parse", "HEAD")
 	p = f.begin()
 	f.do(p.Store(&Pending{Request: published.Request, Parent: m.Commit, Commit: later}, false))
 	p.Close()
-	report(nil)
+	report(true)
 	f.commitIn(f.dir, layout{"mine": "x\n"})
-	report(ErrOtherHead)
+	report(false)
 }
 
 // Git holds the lock of the record while it writes, also if this process is
