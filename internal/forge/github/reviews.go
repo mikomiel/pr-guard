@@ -28,7 +28,7 @@ var reviewStates = map[string]string{
 // comments on lines, which GitHub does not count for a review. The requests are
 // read first: a user who answers between the reads is then in both, not in none.
 func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forge.Review, error) {
-	if forge.CheckRepository(forge.GitHub, repo) != nil || number <= 0 {
+	if CheckRepository(repo) != nil || number <= 0 {
 		return nil, errors.New("read reviews: bad repository name or number")
 	}
 	type review struct {
