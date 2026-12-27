@@ -64,6 +64,12 @@ type record struct {
 	Link        string   `json:"link"`
 	Inode       uint64   `json:"inode"`
 	Publication *Pending `json:"publication,omitzero"` // The last one.
+	// A move of HEAD without a confirmed end. The workspace is then unresolved.
+	Merge *Merging `json:"merge,omitzero"`
+	// Publication.Unpushed. The workspace is then unresolved.
+	Unpushed string `json:"unpushed,omitzero"`
+	// The commit that the last refresh left HEAD at, if it is not Base.
+	Refreshed string `json:"refreshed,omitzero"`
 	// The pull request and its head that the last publish with the outcome ok
 	// proved. Both are set or both are not.
 	PullRequest int64  `json:"pull_request,omitzero"`

@@ -110,11 +110,7 @@ func (v *View) Report(ctx context.Context, git *gitcmd.Runner, tip string, check
 	}
 	// The content of another commit would not be in changes, but a publication
 	// would send it. A kill can leave HEAD at the publication below the last one.
-	ours := state.Head == v.Base
-	for p := v.entry.Publication; p != nil; p = p.Previous {
-		ours = ours || state.Head == p.Commit
-	}
-	if !ours {
+	if !v.Own(state.Head, v.entry.Publication) {
 		return contract.Report{}, ErrOtherHead
 	}
 	requirements := []contract.Requirement{}
@@ -126,6 +122,19 @@ func (v *View) Report(ctx context.Context, git *gitcmd.Runner, tip string, check
 		Tip:       tip, Snapshot: state.Snapshot, Changes: state.Changes, Requirements: requirements,
 	}, nil
 }
+
+// Own reports whether pr-guard made head the commit of the workspace: the base,
+// the result of the last refresh, or a commit of the publication last.
+func (v *View) Own(head string, last *Pending) bool {
+	own := head == v.Base || head == v.entry.Refreshed
+	for p := last; p != nil; p = p.Previous {
+		own = own || head == p.Commit
+	}
+	return own
+}
+
+// Refreshed is the commit that the last refresh left HEAD at, if it is not Base.
+func (v *View) Refreshed() string { return v.entry.Refreshed }
 
 // Worktree returns the Git directory and the work tree of the workspace, if its
 // directory is still the worktree that was made.

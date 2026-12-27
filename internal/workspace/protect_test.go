@@ -278,7 +278,7 @@ func TestApply(t *testing.T) {
 				m.plain("0 "+strings.Repeat("0", 40)+"\t"+path+"\n", []string{"GIT_INDEX_FILE=" + filepath.Join(m.repo.GitDir, "index")}, "update-index", "--index-info")
 			}
 			before, index := read(t, m.repo.WorkTree), m.index()
-			err := Apply(t.Context(), m.git, Move{m.repo, from, m.tree(test.to), test.discard})
+			err := Apply(t.Context(), m.git, Move{m.repo, from, m.tree(test.to), test.discard, nil})
 			after := read(t, m.repo.WorkTree)
 			var got []string
 			if blocked := (*InTheWayError)(nil); errors.As(err, &blocked) {
@@ -325,7 +325,7 @@ func TestApplyAfterConflict(t *testing.T) {
 			m.unmerge(from, "a")
 			m.write(layout{"a": "edited"})
 			// The trees agree on a, but the conflict is in the index.
-			err := Apply(t.Context(), m.git, Move{m.repo, from, m.tree(layout{"a": "one\n", "b": "two\n"}), discard})
+			err := Apply(t.Context(), m.git, Move{m.repo, from, m.tree(layout{"a": "one\n", "b": "two\n"}), discard, nil})
 			got := read(t, m.repo.WorkTree)
 			var blocked *InTheWayError
 			switch {
@@ -354,7 +354,7 @@ func TestApplyConflictBesideStaged(t *testing.T) {
 		if test.conflict == "d" {
 			discard = append(discard, test.staged)
 		}
-		err := Apply(t.Context(), m.git, Move{m.repo, from, from, discard})
+		err := Apply(t.Context(), m.git, Move{m.repo, from, from, discard, nil})
 		if blocked := (*InTheWayError)(nil); !errors.As(err, &blocked) || !slices.Equal(blocked.Files, []Obstacle{{test.want, true}}) {
 			t.Errorf("%v: %v", test, err)
 		}

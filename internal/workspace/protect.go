@@ -26,6 +26,7 @@ type Move struct {
 	// Tracked files whose local edits the move drops, for an abort. It never
 	// covers a file that is not in the index, or another repository.
 	Discard []string
+	Keep    *os.File // Git holds it open while it writes.
 }
 
 // Obstacle is something on disk that a Move would overwrite, remove or follow.
@@ -61,7 +62,7 @@ const maxListing = 64 << 20
 // can also have a part of the move, and then a person has to repair it.
 func Apply(ctx context.Context, git *gitcmd.Runner, m Move) error {
 	run := func(args ...string) (string, error) {
-		out, err := git.Run(ctx, gitcmd.Command{Repo: m.Repo, Args: args, MaxOutput: maxListing})
+		out, err := git.Run(ctx, gitcmd.Command{Repo: m.Repo, Args: args, MaxOutput: maxListing, Keep: m.Keep})
 		return string(out), err
 	}
 	removed, err := check(ctx, run, m)
@@ -70,7 +71,7 @@ func Apply(ctx context.Context, git *gitcmd.Runner, m Move) error {
 	}
 	// Git refuses to write a file whose removal is staged, also with --reset.
 	if removed != "" {
-		if _, err := git.Run(ctx, gitcmd.Command{Repo: m.Repo, Stdin: []byte(removed),
+		if _, err := git.Run(ctx, gitcmd.Command{Repo: m.Repo, Stdin: []byte(removed), Keep: m.Keep,
 			Args: []string{"update-index", "-z", "--index-info"}}); err != nil {
 			return err
 		}
@@ -104,21 +105,6 @@ type guard struct {
 // staged removal the move drops.
 func check(ctx context.Context, run func(...string) (string, error), m Move) (string, error) {
 	g := &guard{discard: m.Discard, dirs: map[string][]string{}, found: map[string]bool{}}
-	// records maps each path to the mode and the ID of its line.
-	records := func(id int, args ...string) (map[string]entry, map[string]bool, error) {
-		out, err := run(args...)
-		files, conflicts := map[string]entry{}, map[string]bool{}
-		for record := range strings.SplitSeq(out, "\x00") {
-			info, name, ok := strings.Cut(record, "\t")
-			if fields := strings.Fields(info); ok && len(fields) == 3 {
-				files[name] = entry{fields[0], fields[id]}
-				if args[0] == "ls-files" && fields[2] != "0" {
-					conflicts[name] = true
-				}
-			}
-		}
-		return files, conflicts, err
-	}
 	var err error
 	for _, tree := range []struct {
 		id    string
@@ -129,11 +115,11 @@ func check(ctx context.Context, run func(...string) (string, error), m Move) (st
 			return "", errors.New("a move needs full object IDs")
 		}
 		// mode type id
-		if *tree.files, _, err = records(2, "ls-tree", "-r", "-z", "--full-tree", tree.id); err != nil {
+		if *tree.files, _, err = listing(run, 2, "ls-tree", "-r", "-z", "--full-tree", tree.id); err != nil {
 			return "", err
 		}
 	}
-	index, conflicts, err := records(1, "ls-files", "--stage", "-z") // mode id stage
+	index, conflicts, err := listing(run, 1, "ls-files", "--stage", "-z") // mode id stage
 	if err != nil {
 		return "", err
 	}
@@ -201,6 +187,23 @@ func check(ctx context.Context, run func(...string) (string, error), m Move) (st
 		blocked.Files = append(blocked.Files, Obstacle{name, g.found[name]})
 	}
 	return "", blocked
+}
+
+// listing maps each path of "ls-tree" or "ls-files --stage" to its mode and to
+// the ID in the given field. The second result has the paths in conflict.
+func listing(run func(...string) (string, error), id int, args ...string) (map[string]entry, map[string]bool, error) {
+	out, err := run(args...)
+	files, conflicts := map[string]entry{}, map[string]bool{}
+	for record := range strings.SplitSeq(out, "\x00") {
+		info, name, ok := strings.Cut(record, "\t")
+		if fields := strings.Fields(info); ok && len(fields) == 3 {
+			files[name] = entry{fields[0], fields[id]}
+			if args[0] == "ls-files" && fields[2] != "0" {
+				conflicts[name] = true
+			}
+		}
+	}
+	return files, conflicts, err
 }
 
 func (g *guard) add(name string) {
