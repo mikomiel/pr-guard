@@ -549,7 +549,8 @@ With a [backend program](#backend-programs), the MCP server also offers the tool
 `prepare`, `claim`, `preview`, `publish`, `hold`, `release_hold`, `refresh`, `resolve` and
 `retire`. With [`--config`](cli.md#built-in-backend), it offers only those that the
 built-in backend implements, so far `prepare`, `claim`, `preview`, `publish`, `refresh`,
-`hold`, `release_hold` and [`retire`](cli.md#retire). They have no command line form. The
+`hold`, `release_hold` and [`retire`](cli.md#retire). It offers `publish` and `refresh` only
+if a repository has a choice about the secret scan. They have no command line form. The
 [ownership design](design/ownership-recovery.md) explains why the rules below exist. A
 backend must check these conditions in this order, before those of the operation itself:
 

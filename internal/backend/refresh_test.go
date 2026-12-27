@@ -527,6 +527,14 @@ func TestRefreshNeedsWriteToken(t *testing.T) {
 	}
 }
 
+// The backend refuses it also if a client got the tool from an earlier file.
+func TestRefreshNeedsScanChoice(t *testing.T) {
+	f := publishedOnce(t)
+	f.advance("n.txt", "new\n")
+	f.configuration = strings.Replace(f.configuration, "secret_scan = \"scan\"\n", "", 1)
+	f.unmoved(func() { f.refresh(`"reason":"backend_unavailable"`, "has no secret_scan") })
+}
+
 func TestRefreshReplies(t *testing.T) {
 	for err, want := range map[error]contract.Response{
 		workspace.ErrMergeUnresolved: {Outcome: contract.Refused, Reason: contract.Unresolved},
