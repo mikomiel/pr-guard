@@ -70,6 +70,15 @@ func publishedOnce(t *testing.T) *publishing {
 	return f
 }
 
+// The name that Git gives to a file with a directory in its place is nowhere.
+func TestRefreshConflictedDirectory(t *testing.T) {
+	f := publishedOnce(t)
+	f.advance("a.txt/y", "below\n")
+	f.unmoved(func() {
+		f.refresh(`"outcome":"ok"`, `"state":"conflicted"`, `"paths":["a.txt"]`)
+	})
+}
+
 func TestRefreshFastForward(t *testing.T) {
 	f := newPublishing(t)
 	f.refresh(`"outcome":"ok"`, `"state":"current"`, `"base":"`+f.base+`"`, `"head":"`+f.base+`"`)

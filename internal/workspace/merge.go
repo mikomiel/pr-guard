@@ -246,6 +246,9 @@ func (p *Publication) Merging() *Merging { return p.turn.entry.Merge }
 // files and the index and is then held. It pushes nothing. After an
 // *InTheWayError, errHeadMoved or gitcmd.ErrIndexLocked nothing has changed.
 func (p *Publication) Merge(ctx context.Context, git *gitcmd.Runner, m Merging) error {
+	if p.turn.entry.Merge != nil { // Its files would lose their record.
+		return ErrPending
+	}
 	if m.Waiting() {
 		if _, err := git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", p.mergeRef(), m.Tree}}); err != nil {
 			return hideMerge(ctx, err)

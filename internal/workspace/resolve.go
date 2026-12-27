@@ -73,10 +73,13 @@ func (p *Publication) Abort(ctx context.Context, git *gitcmd.Runner) error {
 			return hideMerge(ctx, err)
 		}
 	}
-	// Without the ref, gc removes the tree some day, which nothing needs any more.
-	git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", "-d", p.mergeRef()}})
 	p.turn.entry.Merge = nil
-	return p.turn.accept()
+	if err := p.turn.accept(); err != nil {
+		return err
+	}
+	// The record needs the tree no more. A ref that stays does no harm.
+	git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", "-d", p.mergeRef()}})
+	return nil
 }
 
 // held reads a held merge that is as pr-guard left it outside of its files.

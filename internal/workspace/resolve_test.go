@@ -120,6 +120,12 @@ func TestHoldAndAbort(t *testing.T) {
 	if _, err := BeginPublication(f.state, f.setup.WorkspaceDir, f.setup.Principal, testLabel, f.handle); !errors.Is(err, ErrPending) {
 		t.Error("publication:", err)
 	}
+	p, err := BeginRefresh(f.state, f.setup.WorkspaceDir, f.setup.Principal, testLabel, f.handle)
+	f.do(err)
+	if err := p.Merge(t.Context(), f.git, m); !errors.Is(err, ErrPending) {
+		t.Error("another merge:", err)
+	}
+	p.Close()
 	// A gc in the workspace does not remove what an abort needs.
 	f.plain(f.dir, "gc", "--quiet", "--prune=now")
 	// A repeat changes nothing, also after the client has edited.
