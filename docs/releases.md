@@ -23,7 +23,7 @@ CI runs `go test -race` on `./...` with Go 1.27.5 in two places:
   [CI](https://github.com/mikomiel/pr-guard/actions/workflows/ci.yml?query=branch%3Amain),
   on `ubuntu-24.04`, for every pull request, and for a push to `main` that is not
   an automatic merge;
-- job `macos` of
+- the jobs `macos`, which share the packages, of
   [Extended checks](https://github.com/mikomiel/pr-guard/actions/workflows/extended-checks.yml?query=branch%3Amain),
   on `macos-15-intel`, when Go files, modules, fuzz inputs or that workflow change.
 

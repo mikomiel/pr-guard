@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -38,6 +39,8 @@ type fakePull struct {
 // fake Forgejo in one.
 type publishing struct {
 	*fixture
+	// mu is for a request that comes on a new connection after a lost reply.
+	mu                sync.Mutex
 	configuration     string
 	handle, dir, base string
 	pulls             []fakePull
@@ -218,6 +221,8 @@ func (f *publishing) entry(i int) map[string]any {
 }
 
 func (f *publishing) api(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	token := "token " + marker
 	if r.Method != http.MethodGet {
 		token = "token " + writeMarker
