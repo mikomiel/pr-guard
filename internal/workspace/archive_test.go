@@ -469,6 +469,9 @@ func TestExpire(t *testing.T) {
 	fresh, err := f.save(1<<20, nil)
 	f.do(err)
 	dir := filepath.Join(f.stateDir, "archives")
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Error("the directory of the archives:", info.Mode(), err)
+	}
 	outside := filepath.Join(filepath.Dir(f.repo.Dir), "outside")
 	link := "archive-" + strings.Repeat("a", 26) + ".tar"
 	other := []string{"notes", old + ".tar.bak", "archive-short.tar", "archive-short.tmp"}

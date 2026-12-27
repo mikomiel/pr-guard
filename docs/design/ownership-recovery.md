@@ -66,8 +66,10 @@ How it works:
    the current revisions under one lock per workspace, held for the whole write.
    The lock ends when the backend process and every process it started have ended.
 4. `claim` makes the calling connection the holder. It is refused while another
-   holder's lease is live or a write is running. It changes no Git or forge
-   state and does not continue unfinished work.
+   holder's lease is live or a write is running. It does not push, commit or
+   change the forge. Like `preview`, it can first settle an
+   [unfinished publication](#interrupted-writes): record, index and a fetch into
+   the private clone.
 5. An expired lease does not stop the holder. It only allows another connection
    to claim. After that, the old holder's writes are refused.
 6. When a connection has ended cleanly and its writes have finished, the adapter
@@ -251,7 +253,7 @@ and #20 need operations that they do not cover.
 | Revocation or rename | The next call is refused. Files and records are kept. |
 | #15, #16 | After a lost reply, `claim` reports no unresolved write and `publish` is accepted. The same request again finds the effect and does not add a second one. While a `publish` is unresolved, these writes are refused. |
 | #17 | A reconnect continues from a cursor and never reports an older attempt as current. A cursor of an older head gives `unknown_cursor`. |
-| #18 | After a reply dropped after the commit, the push or the pull request, a repeat or empty `paths` lead to one effect. A repeat after an edit is refused and commits nothing. An absent tip and an unreachable remote differ. A claim or reconnect alone writes nothing. |
+| #18 | After a reply dropped after the commit, the push or the pull request, a repeat or empty `paths` lead to one effect. A repeat after an edit is refused and commits nothing. An absent tip and an unreachable remote differ. A claim or reconnect never pushes, commits or changes the forge. |
 | Way out | A commit that exists only in the workspace can be published or discarded. It can also be refreshed, unless the backend asks for `publish` first. Then `publish` works although the target branch has moved. If the backend cannot prove which commit is the recorded one, or the workspace's commit does not contain it, a readable remote still allows a preview and `retire` with `discard`. A failed commit closes its own record, but not that of an unfinished publication below it. |
 | #20 | A different principal and a connection that is not the holder cannot retire. An ignored file that can be neither kept nor created again prevents it, even if a plain `git status` is clean. A commit that was never pushed prevents it without `discard`. An interrupted cleanup loses no content that was not discarded. |
 

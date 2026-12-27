@@ -607,9 +607,10 @@ backend cuts a remaining time above the length of the lease to that length, so a
 change cannot extend a lease.
 
 [Claim](../internal/contract/claim.go) version 1 takes only `{"handle":"work-1"}`
-and makes the calling connection the holder. It changes no files, commits or
+and makes the calling connection the holder. It changes no work tree file, commit or
 forge state and does not continue unfinished work. It only settles an
-[unfinished publication](#an-unfinished-publication) before it answers. It returns
+[unfinished publication](#an-unfinished-publication) before it answers, which can update
+the record and the index and fetch into the private clone. It returns
 `repository`, `base` and `handle` with:
 
 | Field | Meaning |
@@ -1199,6 +1200,9 @@ these in this order:
 | Without `discard`: there are uncommitted changes, or commits that exist only in the workspace. | `local_changes` |
 | There is an ignored file that the backend can neither keep nor create again, also with `discard`. `problems` names the file, relative to the workspace. Move or delete it, then retire again. | `local_changes` |
 | A program still uses the files. | `busy` |
+
+This `busy` is what a check saw at one moment, not a lock. A backend may not see the
+programs of other users or containers.
 
 - **Without `discard`,** no work is lost. Without an entry in `kept`, the backend
   deletes only what is in the target branch, and ignored files that can be created

@@ -491,14 +491,17 @@ Nothing is removed if:
   as a linked worktree has it, or has a link, `commondir` or `objects/info/alternates`
   inside. Move or remove it;
 - the [`secret_scan`](#checks) refuses a file or a commit: `requirements_not_met`, and
-  the problem names one of them. Without a choice about the scan, `discard` gives
+  the problem names a file, or a commit by its ID. If none is refused alone, it says
+  `the files together` or `the commits together`. Without a choice about the scan, `discard` gives
   `backend_unavailable`. The scan sees a compressed file as it is, for example the Git
   objects of a nested repository, so it finds nothing inside. It takes at most 10000
   files and 64 MiB: with the scan on, you cannot discard more than that;
 - the archive would be larger than `archive_limit_mb`, or cannot be written completely.
 
-An archive is removed after `archive_days`: the next `retire`, of any workspace, does
-it. The archive of an interrupted `retire` stays until a repeat finishes that request,
+An archive expires after `archive_days`, but only a later `retire`, of any workspace,
+removes it. `archive_limit_mb` limits one archive, nothing limits all of them together.
+A kill during the write can leave an unfinished `.tmp` file, which expires the same way.
+The archive of an interrupted `retire` stays until a repeat finishes that request,
 and its days start again then. While a record cannot be read, no archive is removed.
 
 ##### Read an archive
@@ -508,8 +511,8 @@ treat its content as you treat the agent that made it: do not run Git or anythin
 inside a restored nested repository before you have read its `.git/config` and hooks.
 `tar -xOf "$ARCHIVE" manifest.json` shows the workspace, the base commit and the
 `commits`, which you can read with `git log` after these commands. Run them in an empty
-directory. `REMOTE` is a clone URL or path of the repository and `ARCHIVE` the absolute
-path of the file:
+directory. `REMOTE` is a clone URL or path of the repository, whose clone must still have
+the base commit, and `ARCHIVE` the absolute path of the file:
 
 ```sh
 set -e

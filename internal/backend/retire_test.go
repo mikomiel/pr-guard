@@ -111,7 +111,11 @@ func TestRetirePulls(t *testing.T) {
 
 	f.pulls[0].closed = true
 	f.pulls[0].head = f.remote()
+	head := f.remote()
 	f.removed(f.retire("one"), `{"kind":"branch","name":"`+f.handle+`"}`)
+	if got := f.remote(); got != head {
+		t.Error("the remote branch:", got, head)
+	}
 }
 
 // retire settles an unfinished publication as publish does.
@@ -346,5 +350,29 @@ func TestRetireDiscardNested(t *testing.T) {
 		if err != nil || !strings.Contains(string(names), name+"\n") {
 			t.Error("not in the archive:", name, err)
 		}
+	}
+}
+
+func TestRetireArchiveDays(t *testing.T) {
+	f := newPublishing(t)
+	archives := filepath.Join(f.state, "archives")
+	if err := os.MkdirAll(archives, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(archives, "archive-"+strings.Repeat("a", 26)+".tar")
+	f.put(old, "")
+	past := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(old, past, past); err != nil {
+		t.Fatal(err)
+	}
+	// A refused retire removes old archives too.
+	f.stays(f.retire("one"), `"local_changes"`)
+	if _, err := os.Stat(old); err != nil {
+		t.Fatal("removed within the default days:", err)
+	}
+	f.configuration = strings.Replace(f.configuration, "version = 1\n", "version = 1\narchive_days = 1\n", 1)
+	f.stays(f.retire("one"), `"local_changes"`)
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Error("not removed after archive_days:", err)
 	}
 }

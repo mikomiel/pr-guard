@@ -30,8 +30,9 @@ archive. It decides by name and does not read them. An agent can put its only co
 something there.
 
 Before the built-in backend retires a workspace, it looks for programs that use the
-files, before it moves the directory and again before it deletes it. It answers `busy`
-if one does or if it cannot tell. That check is not a lock. A program can start after
+files, before it moves the directory and again right after the move, before it writes an
+archive or deletes anything. A repeat that only deletes looks once more. It answers
+`busy` if one does or if it cannot tell. That check is not a lock. A program can start after
 it, or hold nothing in the workspace at that moment. Processes of other users and of
 other containers can be invisible.
 

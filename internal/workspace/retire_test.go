@@ -655,6 +655,31 @@ func TestRetireDeletesOnlyItsDirectory(t *testing.T) {
 	}
 }
 
+// A file that cannot be deleted is never a success, and a repeat finishes.
+func TestRetireUndeletable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root deletes every file")
+	}
+	f := newRetire(t)
+	defer func() { step = func(string) {} }()
+	handle, _ := f.lane()
+	moved := filepath.Join(f.setup.WorkspaceDir, "."+handle+".removing")
+	t.Cleanup(func() { os.Chmod(moved, 0o700) })
+	step = func(now string) {
+		if now == "proven" {
+			f.do(os.Chmod(moved, 0o500))
+		}
+	}
+	_, err := f.retire(handle, nil)
+	step = func(string) {}
+	if _, left := os.Lstat(filepath.Join(moved, "note")); err != ErrUncertain || left != nil {
+		t.Fatal(err, left)
+	}
+	f.do(os.Chmod(moved, 0o700))
+	got, err := f.retire(handle, nil)
+	f.gone(handle, got, err)
+}
+
 // A record of a removal that lacks a part of it is damaged.
 func TestDamagedRemoval(t *testing.T) {
 	f := newRetire(t)
@@ -717,6 +742,21 @@ func TestRetireInUse(t *testing.T) {
 		got, err = f.retire(handle, nil)
 		f.gone(handle, got, err)
 	}
+}
+
+func TestRetireDiscardInUse(t *testing.T) {
+	f := newRetire(t)
+	handle, dir, snapshot := f.dirty()
+	before := f.record(handle)
+	_, end := useStart(t, "wait", dir, "")
+	got, err := Retire(t.Context(), f.git, f.setup, testLabel, handle, snapshot, pulls(nil))
+	f.whole(handle, before, err, "a program uses the files")
+	if _, gone := os.Lstat(filepath.Join(dir, "new")); !errors.Is(err, ErrInUse) || got.Handle != "" || gone != nil {
+		t.Error(got, err, gone)
+	}
+	end()
+	got, err = Retire(t.Context(), f.git, f.setup, testLabel, handle, snapshot, pulls(nil))
+	f.discarded(handle, got, err)
 }
 
 // The last look comes after the check for programs, so it sees what a program
@@ -952,8 +992,19 @@ func TestRetireNote(t *testing.T) {
 	f := newRetire(t)
 	handle, dir := f.lane()
 	f.plain(dir, "branch", "task/kept", f.commit(dir, "kept"))
+	defer func() { step = func(string) {} }()
+	var first []contract.Kept
+	step = func(now string) {
+		if now == "recorded" {
+			first = f.record(handle).Removal.Kept
+		}
+	}
 	got, err := f.retire(handle, nil)
+	step = func(string) {}
 	f.gone(handle, got, err, "task/kept")
+	if !slices.Equal(first, got.Kept) {
+		t.Error("the first record of the removal:", first)
+	}
 	notes, err := store.Open(f.state, "retired")
 	f.do(err)
 	defer notes.Close()
@@ -1032,6 +1083,12 @@ func TestRetireDiscard(t *testing.T) {
 	_, err = Retire(t.Context(), f.git, f.setup, testLabel, handle, f.snapshot(dir), pulls(nil))
 	f.whole(handle, before, err, "ignored files")
 	f.do(os.Remove(filepath.Join(dir, "a.log")))
+
+	merge := filepath.Join(f.output(dir, "rev-parse", "--absolute-git-dir"), "MERGE_HEAD")
+	f.do(os.WriteFile(merge, []byte(f.output(dir, "rev-parse", "HEAD")+"\n"), 0o600))
+	_, err = Retire(t.Context(), f.git, f.setup, testLabel, handle, f.snapshot(dir), pulls(nil))
+	f.whole(handle, before, err, "a merge, rebase or pick")
+	f.do(os.Remove(merge))
 
 	refused := errors.New("the scan refuses")
 	for want, change := range map[string]func(*Setup, *Guard){
