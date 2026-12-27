@@ -165,6 +165,27 @@ func TestPull(t *testing.T) {
 	}
 }
 
+func TestPullStopsOnRateLimitAndForbidden(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		want error
+	}{
+		{http.StatusTooManyRequests, forge.ErrRateLimited},
+		{http.StatusForbidden, forge.ErrNotPermitted},
+	} {
+		var paths []string
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			paths = append(paths, r.URL.Path)
+			w.WriteHeader(tc.code)
+		})
+		_, err := c.Pull(t.Context(), "o/r", 7)
+		check(t, err, tc.want)
+		if !slices.Equal(paths, []string{"/sub/api/v1/repos/o/r/git/refs/pull/7/head"}) {
+			t.Errorf("HTTP %d: paths %v", tc.code, paths)
+		}
+	}
+}
+
 func TestErrorClasses(t *testing.T) {
 	var code int
 	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
@@ -216,7 +237,9 @@ func TestPaging(t *testing.T) {
 	}{
 		"then settles":  {[]page{first, moved, first, last}, 3, 4, nil},
 		"keeps moving":  {[]page{first, moved, first, moved, first, moved}, 0, 6, forge.ErrUnavailable},
-		"count changes": {[]page{first, {"4", rows(3)}, first, last}, 3, 4, nil},
+		"count shrinks": {[]page{{"4", rows(1, 2)}, {"3", rows(3)}, first, last}, 3, 4, nil},
+		"count grows":   {[]page{first, {"4", rows(3)}, {"4", rows(4)}}, 4, 3, nil},
+		"grows to over": {[]page{first, {strconv.Itoa(maxRows + 1), rows(3)}}, 0, 2, forge.ErrInvalid},
 		"descending":    {[]page{{"2", rows(2, 1)}}, 0, 3, forge.ErrUnavailable},
 		"too many rows": {[]page{{"1", rows(1, 2)}}, 0, 3, forge.ErrUnavailable},
 		"no count":      {[]page{{"", "[]"}}, 0, 1, forge.ErrInvalid},
@@ -512,6 +535,12 @@ func TestPulls(t *testing.T) {
 	// The count moves once.
 	pages, counts = []string{listed(1), listed(2)}, []string{"3", "2"}
 	read(nil, 1, 2)
+	// Pulls stays strict when the count grows between pages.
+	pages, counts = []string{listed(1), listed(2)}, []string{"2", "3", "2", "2"}
+	read(nil, 1, 2)
+	if queries != 4 {
+		t.Errorf("growing pulls count: %d queries, want 4", queries)
+	}
 
 	// No count, or one that is too large.
 	for _, count := range []string{"", "10001"} {

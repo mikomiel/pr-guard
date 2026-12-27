@@ -18,9 +18,10 @@ import (
 // result of their name, if the run of each proves that only the closing of a
 // pull request wrote it. The pending entries of such a run go with them: a job
 // that needs another one is blocked before Forgejo skips it. It reads no run if
-// no finished result is below, and keeps every entry without the proof. entries
-// are in ascending order of ID.
-func (c *Client) dropClosing(ctx context.Context, repo []string, commit string, entries []forge.Status) []forge.Status {
+// no finished result is below, and keeps every entry without the proof. It
+// stops and returns ErrRateLimited or ErrNotPermitted if a read meets either.
+// entries are in ascending order of ID.
+func (c *Client) dropClosing(ctx context.Context, repo []string, commit string, entries []forge.Status) ([]forge.Status, error) {
 	byName := map[string][]int{} // indexes, the oldest first
 	for i, entry := range entries {
 		byName[entry.Name] = append(byName[entry.Name], i)
@@ -62,6 +63,9 @@ func (c *Client) dropClosing(ctx context.Context, repo []string, commit string, 
 		}
 		for i := top; i > below; i-- {
 			ok, err := closing(entries[list[i]].Link)
+			if stopRead(err) {
+				return nil, err
+			}
 			if !ok {
 				entries[list[i]].Unread = err
 				break
@@ -70,7 +74,7 @@ func (c *Client) dropClosing(ctx context.Context, repo []string, commit string, 
 		}
 	}
 	i := -1
-	return slices.DeleteFunc(entries, func(forge.Status) bool { i++; return drop[i] })
+	return slices.DeleteFunc(entries, func(forge.Status) bool { i++; return drop[i] }), nil
 }
 
 // onlyClosing reports whether the run with that number is of a closing, and no

@@ -3,6 +3,7 @@
 package backend
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/forge"
 )
 
 // fakeJob is one job of the one run of a fake, and the entry that it wrote.
@@ -192,4 +194,71 @@ func TestRunsNotRead(t *testing.T) {
 			t.Errorf("%d: %v", code, took)
 		}
 	}
+}
+
+type stubJobReader struct {
+	stubPullReader
+	jobCalls []string
+	logCalls []int64
+	jobErr   map[string]error
+	logErr   map[int64]error
+}
+
+func (s *stubJobReader) Jobs(context.Context, string, int64, string) func(forge.Status) (forge.Job, bool, error) {
+	return func(entry forge.Status) (forge.Job, bool, error) {
+		s.jobCalls = append(s.jobCalls, entry.Name)
+		if err := s.jobErr[entry.Name]; err != nil {
+			return forge.Job{}, false, err
+		}
+		return forge.Job{ID: entry.ID, Run: 40 + entry.ID, Attempt: 1, Conclusion: entry.Conclusion, Ran: true}, true, nil
+	}
+}
+
+func (s *stubJobReader) Log(_ context.Context, _ string, job forge.Job, _ int) (string, error) {
+	s.logCalls = append(s.logCalls, job.ID)
+	if err := s.logErr[job.ID]; err != nil {
+		return "", err
+	}
+	return "ok", nil
+}
+
+func TestAddRunsStopsOnRateLimit(t *testing.T) {
+	repo := config.Repository{Alias: "sample", Repository: "owner/name"}
+	rev := contract.Revision{Repository: "sample", PullRequest: 7, Head: head}
+	entries := []forge.Status{
+		{ID: 1, Name: "a", Conclusion: contract.ConclusionFailure},
+		{ID: 2, Name: "b", Conclusion: contract.ConclusionFailure},
+	}
+	for _, stop := range []struct {
+		name string
+		err  error
+	}{
+		{"rate_limited", forge.ErrRateLimited},
+		{"not_permitted", forge.ErrNotPermitted},
+	} {
+		t.Run("jobs/"+stop.name, func(t *testing.T) {
+			reader := &stubJobReader{jobErr: map[string]error{"a": stop.err}}
+			list := []contract.Check{{Name: "a", Conclusion: contract.ConclusionFailure}, {Name: "b", Conclusion: contract.ConclusionFailure}}
+			addRuns(t.Context(), reader, repo, rev, entries, list, "")
+			if !slices.Equal(reader.jobCalls, []string{"a"}) || len(reader.logCalls) != 0 {
+				t.Errorf("jobs=%v logs=%v", reader.jobCalls, reader.logCalls)
+			}
+		})
+		t.Run("logs/"+stop.name, func(t *testing.T) {
+			reader := &stubJobReader{logErr: map[int64]error{1: stop.err}}
+			list := []contract.Check{{Name: "a", Conclusion: contract.ConclusionFailure}, {Name: "b", Conclusion: contract.ConclusionFailure}}
+			addRuns(t.Context(), reader, repo, rev, entries, list, "")
+			if !slices.Equal(reader.jobCalls, []string{"a", "b"}) || !slices.Equal(reader.logCalls, []int64{1}) {
+				t.Errorf("jobs=%v logs=%v", reader.jobCalls, reader.logCalls)
+			}
+		})
+	}
+	t.Run("unavailable continues", func(t *testing.T) {
+		reader := &stubJobReader{jobErr: map[string]error{"a": forge.ErrUnavailable}}
+		list := []contract.Check{{Name: "a", Conclusion: contract.ConclusionFailure}, {Name: "b", Conclusion: contract.ConclusionFailure}}
+		addRuns(t.Context(), reader, repo, rev, entries, list, "")
+		if !slices.Equal(reader.jobCalls, []string{"a", "b"}) || !slices.Equal(reader.logCalls, []int64{2}) {
+			t.Errorf("jobs=%v logs=%v", reader.jobCalls, reader.logCalls)
+		}
+	})
 }
