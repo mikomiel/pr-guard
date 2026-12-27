@@ -351,7 +351,8 @@ branch, and the text command.
   conflict markers, a file in conflict that is unchanged and not in `keep`, a name in
   `keep` that is not in conflict, or a name `path~commit` that Git has made. Delete that
   file, after you have saved what you need of it. To keep it, move it to `path` in place
-  of the directory. A submodule in conflict can only be kept or removed.
+  of the directory. A submodule in conflict can only be kept or removed. A file in
+  conflict above 100 MiB can only be removed.
 - If the target branch has moved, `complete` is `stale_revision`: abort, then refresh
   again. If the remote branch has commits that the merge does not have, do the same.
 - A refusal changes nothing. After an uncertain result of `complete`, call `refresh`.
