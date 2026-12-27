@@ -86,6 +86,12 @@ func Serve(cfg *config.Config, in io.Reader, out io.Writer, watch func() (contex
 	if handle == nil && (cfg == nil || cfg.Forge == nil || forge.CanWrite(cfg.Forge.Kind)) {
 		handle = workspaces[req.Operation]
 	}
+	// Every operation that is not a read has one budget. preview has a shorter one.
+	if reads[req.Operation] == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, config.WriteLimit)
+		defer cancel()
+	}
 	if cfg != nil && req.Version == contract.Version && handle != nil {
 		if res, err = handle(ctx, cfg, req); err != nil {
 			return err

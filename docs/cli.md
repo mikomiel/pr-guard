@@ -705,14 +705,18 @@ secret_scan = "secrets"
 | --- | --- |
 | `checks.name` | Required. A check name that no other entry has, 1 to 100 printable characters, without space at the start or end, and not `off`. |
 | `checks.command` | Required. A list of arguments. The first one is the absolute path of the program. No shell runs it. pr-guard does not test the program when it reads the file. |
-| `checks.timeout_seconds` | The time limit, from 1 to 120. The default is 30. |
+| `checks.timeout_seconds` | The time limit, from 1 to 90. The default is 30. |
 
-The time limits of the checks of one repository must add up to at most 120 seconds.
-Then they fit into the 10 minutes of a write together with the push. The limit of
-`secret_scan` counts twice in this sum. So a scan with the default of 30 seconds leaves
-60 seconds for the other checks. A publication can run each check twice and the scan
-three times. Checks that use their whole time can then leave too little for the push:
-the publication ends as `uncertain`, and empty `paths` finish it.
+One publication can run each check twice, and `secret_scan` three times. Counted so, the
+time limits of the checks of one repository must add up to at most 180 seconds. So a scan
+with the default of 30 seconds leaves 90 seconds, which is one other check of 45 seconds.
+
+The built-in backend gives each write 9 minutes and 30 seconds. That is less than the
+adapter's 10 minutes, so the backend answers itself. No push starts if the rest of this
+time cannot cover the push and reading the result. The refusal names the step that used
+the time, also after the commit. Then the commit stays in the workspace, and empty `paths`
+publish it. An `uncertain` reply has no text for this. After `SIGTERM` the backend reads
+nothing more, so a publication that was in a push stays unfinished.
 
 No name can be both in `checks` and in `required_checks` of one repository.
 

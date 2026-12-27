@@ -1,6 +1,7 @@
 package publish
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -149,6 +150,8 @@ type Delivery struct {
 	Expected, Target string
 	Checks           []hook.Check
 	NoChecks         bool // The operator has none. It must say so.
+	// Step is what ran just before Push. A refusal for the time names it.
+	Step string
 }
 
 // Push runs the checks on every commit that is new and pushes the commit, once
@@ -168,9 +171,17 @@ func Push(ctx context.Context, d Delivery) (string, error) {
 		!absent && !fullID(d.Expected) || (len(d.Checks) == 0) != d.NoChecks {
 		return "", errDelivery
 	}
+	step := cmp.Or(d.Step, "an earlier step")
+	// Nothing is read for a push that can no longer start.
+	if d.Commit != d.Expected && short(ctx, pushLimit+readLimit) {
+		return "", noTime(step)
+	}
 	// A token that may not write gets this answer before anything is sent. The
 	// read still decides what to say about the branch: it can have the commit of
 	// an earlier push. A token that the forge does not know fails the read too.
+	// What ran before Push used the time only if it left too little already.
+	reserve := pushLimit + 2*readLimit // A read before the push and one after it.
+	spent := short(ctx, reserve)
 	denied := d.Commit != d.Expected && d.Remote.PushDenied(ctx, readLimit)
 	switch err := d.unmoved(ctx); {
 	case denied && errors.Is(err, errRead):
@@ -184,15 +195,15 @@ func Push(ctx context.Context, d Delivery) (string, error) {
 	if d.Commit == d.Expected {
 		return d.Commit, nil
 	}
+	if !spent {
+		step = "the read of the remote branch"
+	}
 	commits, err := d.newCommits(ctx)
 	if err != nil {
 		return "", err
 	}
-	step := "an earlier step"
 	// Without a new commit, every one is on the server already.
 	if len(commits) > 0 {
-		// A read before the push and one after it.
-		reserve := pushLimit + 2*readLimit
 		if short(ctx, reserve) {
 			return "", noTime(step)
 		}
@@ -344,9 +355,11 @@ func (d Delivery) newCommits(ctx context.Context) ([]string, error) {
 	return strings.Fields(out), nil
 }
 
-// confirm reads the remote branch after a push, also if ctx has ended.
+// confirm reads the remote branch after a push. After a stop of ctx it reads
+// nothing: a stopped process has to end at once. A push starts only if ctx
+// leaves the time of this read.
 func (d Delivery) confirm(ctx context.Context) (string, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readLimit)
+	ctx, cancel := context.WithTimeout(ctx, readLimit)
 	defer cancel()
 	tip, _, err := d.read(ctx)
 	switch {
