@@ -43,6 +43,8 @@ jobs:
       - uses: mikomiel/merge-guard/actions/go-check@e51e02e963d6ecd0d8c488b114123c46a2d9c2db  # v0.20.0
         with:
           targets: windows/amd64
+          # internal/workspace runs many Git processes and needs up to two minutes here.
+          test-timeout: 5m
       # The tag exists only on this runner. Go reads the program version from it.
       - run: git tag v0.0.1
       - name: Build the release archives
