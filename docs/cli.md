@@ -280,6 +280,8 @@ Not yet:
 - `claim` and `preview` do not settle an unfinished publication before they report, so
   `lanes` can show it as `unresolved` although the branch has the commit. The next
   `publish`, for example with empty `paths`, settles it.
+- Empty `paths` without a record of a publication are refused, also if the pull request
+  is open.
 - A later `publish` does not fill in a description that the forge lost during an
   interrupted create.
 

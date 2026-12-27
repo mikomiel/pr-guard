@@ -136,3 +136,11 @@ func (s *Sandbox) report(ctx context.Context, by Caller, req contract.PreviewReq
 		Tip:       tip, Snapshot: snapshot, Changes: list, Requirements: required,
 	}}
 }
+
+func revision(ctx context.Context, dir, ref string) string {
+	out, err := Git(ctx, dir, "rev-parse", "--verify", ref).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}

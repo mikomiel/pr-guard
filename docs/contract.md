@@ -840,11 +840,11 @@ to check. A push without a confirmed end and without this proof stays `uncertain
 Without a record, empty `paths` can only confirm a pull request that already exists.
 Otherwise the answer is `requirements_not_met`.
 
-Run `go test -race ./internal/... -run 'TestPublish|TestOwnership'`. The
-[test backend](../internal/sandbox/publish.go) owns a temporary worktree and a local
-bare remote. It accepts one fully staged change from a detached HEAD, and simulates the
-checks and the pull request. It drops replies after the commit, the push and the pull
-request to show that each publication has one effect.
+Run `go test -race ./internal/backend ./internal/publish`. The
+[built-in backend](../internal/backend/publish.go) publishes to a local bare remote and
+a fake forge. The tests drop replies after the commit, the push, the pull request and
+the description, and end a call during the push. They show that each publication has at
+most one effect of each kind.
 
 ### Forge writes
 
