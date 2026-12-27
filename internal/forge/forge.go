@@ -42,6 +42,41 @@ type Writer interface {
 	// AddLabel and RemoveLabel leave the other labels as they are.
 	AddLabel(ctx context.Context, repo string, number int64, name string) error
 	RemoveLabel(ctx context.Context, repo string, number int64, name string) error
+	// Comment adds a comment. Every call adds another one.
+	Comment(ctx context.Context, repo string, number int64, body string) error
+}
+
+// HistoryReader reads what a pull request has had of one label. A Reader of a
+// forge whose writer pr-guard uses for holds is also one. GitHub is not.
+type HistoryReader interface {
+	// History returns the whole answer or an error. name is a label of the
+	// repository.
+	History(ctx context.Context, repo string, number int64, name string) (History, error)
+}
+
+// History is whether a label is on a pull request, when it was put on and taken
+// off, and the comments. Both lists have the oldest first. The label and the
+// lists are read one after the other, so they can disagree.
+type History struct {
+	Present bool
+	// Unusable: AddLabel or RemoveLabel refuses the label, so it cannot be put
+	// on and taken off again.
+	Unusable bool
+	Events   []LabelEvent
+	Comments []Comment
+}
+
+// LabelEvent is one time the label was put on or taken off. IDs are never used
+// again and grow with time. User is the account that did it.
+type LabelEvent struct {
+	ID, User int64
+	Added    bool
+}
+
+// Comment is one comment of a pull request.
+type Comment struct {
+	ID, User int64
+	Body     string
 }
 
 // MaxTitle is in bytes. Forgejo cuts a longer title.
