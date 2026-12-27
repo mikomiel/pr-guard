@@ -133,8 +133,8 @@ to run `backend` yourself. It is listed here because you can see it among the
 processes, and you can try it with one request on stdin.
 
 With `--config`, `mcp` offers only the [workspace tools](contract.md#workspace-operations)
-that the built-in backend implements: `prepare`, `claim`, `preview`, `publish`, `hold`
-and `release_hold`. They appear also without [`forge.hold_label`](#forge), and `hold`
+that the built-in backend implements: `prepare`, `claim`, `preview`, `publish`, `hold`,
+`release_hold` and `retire`. They appear also without [`forge.hold_label`](#forge), and `hold`
 and `release_hold` are then refused. `doctor`
 reports `backend` as `program`. Its `ok` shows that the backend
 process answers, not that a forge works.
@@ -353,8 +353,7 @@ Not yet:
 [`retire`](contract.md#retire) removes a workspace: its directory, its entry in the
 private clone and its record. It needs `[forge]` with the read token, `state_dir`,
 `workspace_dir` and `principal`, no write token, and Git to be done with the workspace.
-`discard` is not supported yet and is always `invalid_request`. No remote branch is
-deleted.
+`discard` is not supported yet: no snapshot is accepted. No remote branch is deleted.
 
 It removes nothing, and says why, while:
 
@@ -382,10 +381,13 @@ interrupted, `lanes` shows the workspace as `unresolved`, and the same request f
 it or, before the last check, decides again and can leave the workspace whole. Until then,
 keep `workspace_dir` as it was: with another directory, the answer is `uncertain`.
 
-An interrupted `refresh` gives `unresolved`. Only `refresh` ends it.
+A `refresh` that was interrupted during its merge gives `unresolved`. Only `refresh` ends
+it.
 
 An unfinished publication gives `unresolved`, unless its commit is on the remote branch
-or has landed in the target branch. Finish it with `publish` first. If Git no longer
+or has landed in the target branch. Finish it with `publish` first. That holds also if you
+have moved `HEAD` away from the commit: `publish` with empty `paths` then closes the
+publication without it. If Git no longer
 has the recorded commit, and neither branch brings it back, `publish` and `retire`
 answer `unresolved`, `claim` and `preview` still work, and the way out is to
 [remove the workspace by hand](#remove-a-workspace-by-hand).

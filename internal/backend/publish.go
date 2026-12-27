@@ -181,7 +181,7 @@ func (p *publisher) run(ctx context.Context) contract.Response {
 	// A closed record is only compared, never changed.
 	var outcome publish.Outcome
 	if record != nil {
-		outcome, record, unfinished, err = settleRecord(ctx, p.turn, p.worktree, p.delivery, tip)
+		outcome, record, unfinished, err = settleRecord(ctx, p.turn, p.worktree, p.delivery, tip, false)
 		switch {
 		case errors.Is(err, gitcmd.ErrIndexLocked):
 			return refusedPreview(err)
@@ -243,9 +243,10 @@ var errStore = errors.New("cannot store the record of the publication")
 
 // settleRecord compares the last publication with Git. Of an unfinished one it stores
 // what is left, and returns that and whether it stays unfinished. A closed one
-// is returned as it is.
+// is returned as it is. With keep, so is one whose commit HEAD does not have: the
+// record can be the last thing that names it.
 func settleRecord(ctx context.Context, turn *workspace.Publication, repo gitcmd.Repo, d publish.Delivery,
-	tip string) (publish.Outcome, *workspace.Pending, bool, error) {
+	tip string, keep bool) (publish.Outcome, *workspace.Pending, bool, error) {
 	record, unfinished := turn.Record()
 	outcome, next, err := publish.Settle(ctx, repo, d, record, tip)
 	if err != nil || !unfinished {
@@ -253,6 +254,9 @@ func settleRecord(ctx context.Context, turn *workspace.Publication, repo gitcmd.
 	}
 	// The record below an unfinished one is closed, see workspace.Pending.
 	same := next != nil && next.Commit == record.Commit
+	if keep && !same && record.Commit != "" {
+		return outcome, record, true, nil
+	}
 	unfinished = same && (outcome == publish.Unpushed || outcome == publish.Unproven || outcome == publish.Unreadable)
 	if turn.Store(next, unfinished) != nil {
 		err = errStore

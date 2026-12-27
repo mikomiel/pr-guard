@@ -78,7 +78,7 @@ func retireRequest(ctx context.Context, cfg *config.Config, session string, r co
 			}
 			d := publish.Delivery{Hooks: hook.Runner{Git: git, Repo: turn.View.Clone.Dir, Keep: turn.Lock()},
 				Remote: setup.Remote, Branch: branch}
-			_, _, _, err = settleRecord(ctx, turn, repo, d, tip)
+			_, _, _, err = settleRecord(ctx, turn, repo, d, tip, true)
 			if err == nil || errors.Is(err, gitcmd.ErrIndexLocked) || errors.Is(err, errStore) {
 				return err
 			}

@@ -195,16 +195,28 @@ func TestRetirePullGone(t *testing.T) {
 	f.removed(f.retire("one"), `{"kind":"branch","name":"`+f.handle+`"}`)
 }
 
-// A commit that HEAD never got was not made, so retire closes its record.
-func TestRetireNeverCommitted(t *testing.T) {
-	f := newPublishing(t)
-	f.published(f.publish("one", f.request()))
-	first := f.remote()
-	f.pulls = nil
-	f.put(filepath.Join(f.dir, "a.txt"), "more\n")
-	f.stop("committed", f.request())
-	f.out("-C", f.dir, "reset", "-q", "--hard", first) // As if HEAD never moved.
-	f.stays(f.retire("one"), `"local_changes"`, "in its reflog")
-	f.git("-C", f.dir, "reflog", "expire", "--expire=now", "--all")
-	f.removed(f.retire("one"), `{"kind":"branch","name":"`+f.handle+`"}`)
+// A commit that HEAD does not have can be named only by the record. So retire does
+// not close the record, but publish does.
+func TestRetireDroppedCommit(t *testing.T) {
+	for name, published := range map[string]bool{"first": false, "after another": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newPublishing(t)
+			before, kept := f.base, ""
+			if published {
+				f.published(f.publish("one", f.request()))
+				before, kept = f.remote(), `{"kind":"branch","name":"`+f.handle+`"}`
+				f.pulls = nil
+				f.put(filepath.Join(f.dir, "a.txt"), "more\n")
+			}
+			r := f.request()
+			f.stop("committed", r)
+			f.git("-C", f.dir, "reset", "-q", "--hard", before)
+			f.git("-C", f.dir, "reflog", "expire", "--expire=now", "--all")
+			f.stays(f.retire("one"), `"unresolved"`, "publish with empty paths")
+			f.stays(f.retire("one"), `"unresolved"`)
+			f.publish("one", finishing(r)) // It closes the record, and can open the pull request again.
+			f.pulls = nil
+			f.removed(f.retire("one"), kept)
+		})
+	}
 }
