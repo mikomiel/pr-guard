@@ -46,6 +46,27 @@ func TestOpen(t *testing.T) {
 	}
 }
 
+// Both forges have two parts, so a name of a nested group is refused.
+func TestCheckRepository(t *testing.T) {
+	for _, kind := range []string{forge.Forgejo, forge.GitHub} {
+		for name, valid := range map[string]bool{
+			"owner/name": true, "o/.name_-2": true,
+			"": false, "owner": false, "/name": false, "owner/": false, "owner/..": false, "./name": false,
+			"owner/na me": false, "group/subgroup/project": false,
+		} {
+			if err := CheckRepository(kind, name); (err == nil) != valid {
+				t.Errorf("%s %q: %v", kind, name, err)
+			}
+		}
+	}
+	if CheckRepository(forge.Forgejo, "o.o/name") != nil || CheckRepository(forge.GitHub, "o.o/name") == nil {
+		t.Error("only a GitHub owner has no dot")
+	}
+	if CheckRepository("other", "owner/name") == nil {
+		t.Error("an unknown kind")
+	}
+}
+
 // A driver is a package below internal/forge, other than this one and the tests
 // of the drivers. Only this package and the driver itself import it. The test reads the files of every
 // system, also test files.

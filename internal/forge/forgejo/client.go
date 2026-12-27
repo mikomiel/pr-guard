@@ -393,8 +393,17 @@ next:
 	return nil, fmt.Errorf("read %s: the list kept changing: %w", what, forge.ErrUnavailable)
 }
 
+// CheckRepository returns nil if name has the form owner/name. Its error
+// completes a sentence, and does not repeat name.
+func CheckRepository(name string) error {
+	if owner, repo, _ := strings.Cut(name, "/"); !forge.IsNamePart(owner) || !forge.IsNamePart(repo) {
+		return errors.New("not owner/name")
+	}
+	return nil
+}
+
 func split(repo string) ([]string, error) {
-	if err := forge.CheckRepository(forge.Forgejo, repo); err != nil {
+	if err := CheckRepository(repo); err != nil {
 		return nil, err
 	}
 	return strings.Split(repo, "/"), nil

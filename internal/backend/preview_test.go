@@ -262,9 +262,9 @@ func TestPreviewRefused(t *testing.T) {
 			t.Error("renewed by a refused preview")
 		}
 	}
-	write(t, filepath.Join(dir, "sub", ".git", "HEAD"), "x")
-	refusal(`"reason":"requirements_not_met"`, "nested repositories are not supported")
-	if err := os.RemoveAll(filepath.Join(dir, "sub")); err != nil {
+	write(t, filepath.Join(dir, "p"), "version https://git-lfs.github.com/spec/v1\n")
+	refusal(`"reason":"requirements_not_met"`, "Git LFS content is not supported")
+	if err := os.Remove(filepath.Join(dir, "p")); err != nil {
 		t.Fatal(err)
 	}
 	index := filepath.Join(f.state, "clones", "sample.git", "worktrees", handle, "index.lock")
@@ -430,10 +430,10 @@ func TestPreviewConfiguredChecks(t *testing.T) {
 // The contract drops a problem whose line is too long.
 func TestPreviewLongProblem(t *testing.T) {
 	_, cfg, _, argument, dir := lane(t)
-	write(t, filepath.Join(dir, strings.Repeat("\x01", 200), ".git", "HEAD"), "x")
+	write(t, filepath.Join(dir, strings.Repeat("\x01", 200)), "version https://git-lfs.github.com/spec/v1\n")
 	got := checked(t, call(t, cfg, "one", "preview", argument), argument)
 	if got.Reason != contract.RequirementsNotMet || got.Problems == nil ||
-		!strings.HasPrefix((*got.Problems)[0].Message, "nested repositories are not supported") {
+		!strings.HasPrefix((*got.Problems)[0].Message, "Git LFS content is not supported") {
 		t.Error(got.Reason, got.Problems)
 	}
 }
