@@ -626,16 +626,22 @@ remote branch is deleted, even if `delete_landed_branch` is set for `retire`.
 
 It removes a workspace only when it has at least one commit of its own that has
 landed in `target_branch` (as an ancestor or with the same result), and when any
-commits on the remote branch of the workspace ahead of `HEAD` have landed too. It
-deletes ignored files listed in [`recreatable`](#files-that-can-be-created-again)
-and writes `retired/<handle>.json` below `state_dir`, just like `retire`.
+commits on the remote branch of the workspace ahead of `HEAD` have landed too.
+An unlanded commit that a ref of the private clone still holds (for example, an
+earlier commit saved on a branch in the clone, or `refs/stash`) does not keep
+the workspace once `HEAD` and the remote branch have landed; nothing is lost and
+`kept` names that ref, just like `retire`. It deletes ignored files listed in
+[`recreatable`](#files-that-can-be-created-again) and writes
+`retired/<handle>.json` below `state_dir`, just like `retire`.
 
 It keeps a workspace when:
 
 - it has no commit of its own, or its work has not landed in `target_branch`;
-- it has uncommitted changes (including ones that `git status` hides), local-only
-  commits, non-recreatable ignored files, a submodule repository, or an unfinished
-  merge, rebase or pick;
+- it has uncommitted changes (including ones that `git status` hides), a commit
+  that exists only in this workspace (not in `target_branch`, on its remote branch,
+  or in a ref of the private clone, including commits named only by its reflog,
+  `ORIG_HEAD`, `BISECT_HEAD` or record), non-recreatable ignored files, a
+  submodule repository, or an unfinished merge, rebase or pick;
 - a connection holds a live lease, or a write or program holds its lock;
 - an earlier `prepare`, `publish`, `refresh` or `retire` is unresolved, or a
   merge with conflicts is held;

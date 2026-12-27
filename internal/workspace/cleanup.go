@@ -119,6 +119,14 @@ func cleanOne(ctx context.Context, git *gitcmd.Runner, records *store.Dir, work 
 		return keep(entry.Repository, "belongs to another principal", false)
 	}
 
+	now := time.Now()
+	if entry.cut(now) && lock.Write(recordVersion, entry) != nil {
+		return keep(entry.Repository, "cannot update the workspace record", true)
+	}
+	if entry.Holder != "" && entry.LeaseEnd.After(now) {
+		return keep(entry.Repository, "a connection holds a live lease", false)
+	}
+
 	wctx, cancel := context.WithTimeout(ctx, createLimit)
 	defer cancel()
 
@@ -161,10 +169,6 @@ func cleanOne(ctx context.Context, git *gitcmd.Runner, records *store.Dir, work 
 		}
 	}
 
-	now := time.Now()
-	if entry.cut(now) && lock.Write(recordVersion, entry) != nil {
-		return keep(entry.Repository, "cannot update the workspace record", true)
-	}
 	switch {
 	case entry.holds():
 		return keep(entry.Repository, "a merge with conflicts is held", false)
@@ -178,8 +182,6 @@ func cleanOne(ctx context.Context, git *gitcmd.Runner, records *store.Dir, work 
 		return keep(entry.Repository, "an earlier prepare is unresolved", false)
 	case entry.Unresolved:
 		return keep(entry.Repository, "an earlier publish is unresolved", false)
-	case entry.Holder != "" && entry.LeaseEnd.After(now):
-		return keep(entry.Repository, "a connection holds a live lease", false)
 	}
 
 	setup, ok := hooks.Setup(entry.Repository)

@@ -42,7 +42,7 @@ func load(records *store.Dir, handle string) (record, error) {
 	if !contract.IsAlias(entry.Principal) || !contract.IsAlias(entry.Repository) || !contract.IsCommit(entry.Base) || entry.Created.IsZero() {
 		return record{}, errDamaged
 	}
-	if entry.Removal != nil && (!entry.Unresolved || entry.Inode == 0) {
+	if r := entry.Removal; r != nil && (!entry.Unresolved || entry.Inode == 0 || r.Cleanup && r.Unfinished) {
 		return record{}, errDamaged
 	}
 	for p := entry.Publication; p != nil; p = p.Previous {

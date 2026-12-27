@@ -601,16 +601,16 @@ func (j *retiring) look(ctx context.Context, tip, name, admin string) (found, er
 		}
 		return none, blocked("the workspace has uncommitted changes", paths)
 	}
-	if j.requireOwn {
-		if err := j.requireLanded(ctx, tip, remote, state.Head); err != nil {
-			return none, err
-		}
-	}
 	// A reset and an expired reflog leave only the record to name these.
 	seen := found{state: state, remote: remote, lost: j.entry.commits()}
 	// Each once, as kept names them.
 	slices.Sort(seen.lost)
 	seen.lost = slices.DeleteFunc(slices.Compact(seen.lost), func(commit string) bool { return commit == "" })
+	if j.requireOwn {
+		if err := j.requireLanded(ctx, tip, remote, state.Head, seen.lost); err != nil {
+			return none, err
+		}
+	}
 	seen.kept, seen.commits, err = j.commits(ctx, repo, tip, remote, state.Head, seen.lost)
 	if err != nil {
 		return none, hide(err)
@@ -624,7 +624,7 @@ func (j *retiring) look(ctx context.Context, tip, name, admin string) (found, er
 // requireLanded verifies that head contains at least one commit of its own
 // that has landed in tip, and that any remote branch commits ahead of head have
 // landed as well.
-func (j *retiring) requireLanded(ctx context.Context, tip, remote, head string) error {
+func (j *retiring) requireLanded(ctx context.Context, tip, remote, head string, recorded []string) error {
 	landing, err := ProveLanded(ctx, j.git, j.clone, Commits{Head: head, Start: j.entry.Base, Target: tip})
 	if err != nil {
 		return Hide(ctx, errRetire, err)
@@ -634,6 +634,18 @@ func (j *retiring) requireLanded(ctx context.Context, tip, remote, head string) 
 	}
 	if !landing.Landed() {
 		return ErrNotLanded
+	}
+	if landing == Ancestor && len(recorded) == 0 {
+		// HEAD can also be a newer commit of the target branch that somebody
+		// checked out. It looks the same as own work that landed by a fast-forward.
+		out, err := j.git.Run(ctx, gitcmd.Command{Repo: gitcmd.Repo{Dir: j.clone},
+			Args: []string{"rev-list", "--first-parent", tip, "^" + j.entry.Base}})
+		if err != nil {
+			return Hide(ctx, errRetire, err)
+		}
+		if slices.Contains(strings.Fields(string(out)), head) {
+			return ErrNoOwnCommits
+		}
 	}
 	if remote != contract.TipAbsent && remote != head {
 		on, err := IsAncestor(ctx, j.git, j.clone, remote, head)

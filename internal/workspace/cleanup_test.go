@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -122,14 +123,21 @@ func TestCleanRemovesLanded(t *testing.T) {
 	f.do(os.WriteFile(filepath.Join(ignoredDir, "keep.log"), []byte("x"), 0o600))
 	f.releaseLease(ignored)
 
+	// Fast-forward of published work (record names PullRequest and Head).
+	ff, ffDir := f.lane()
+	ffCommit := f.commit(ffDir, "fast-forward")
+	f.plain(ffDir, "push", "--quiet", serverRepo, "HEAD:refs/heads/main")
+	f.edit(ff, func(r *record) { r.PullRequest, r.Head = 1, ffCommit })
+	f.expireLease(ff)
+
 	res, err := f.clean(f.cleanHooks(nil, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Removed) != 2 {
+	if len(res.Removed) != 3 {
 		t.Fatalf("removed %+v, kept %+v", res.Removed, res.Kept)
 	}
-	for _, h := range []string{merged, squashed} {
+	for _, h := range []string{merged, squashed, ff} {
 		idx := slices.IndexFunc(res.Removed, func(r contract.Retired) bool { return r.Handle == h })
 		if idx < 0 {
 			t.Errorf("%s not removed: %+v", h, res.Removed)
@@ -164,16 +172,15 @@ func TestCleanKeepsNoOwnCommitsAndUnlanded(t *testing.T) {
 	fresh, _ := f.lane()
 	f.releaseLease(fresh)
 
-	fastFwd, fastFwdDir := f.lane()
+	newerTarget, newerTargetDir := f.lane()
 	f.do(os.WriteFile(filepath.Join(f.seed, "upstream.txt"), []byte("u\n"), 0o600))
 	f.plain(f.seed, "add", "upstream.txt")
 	f.plain(f.seed, "commit", "--quiet", "-m", "upstream")
 	f.push()
-	newBase := f.output(f.seed, "rev-parse", "HEAD")
 	serverRepo := filepath.Join(filepath.Dir(f.repo.Dir), "repo.git")
-	f.plain(fastFwdDir, "fetch", "--quiet", serverRepo, "main")
-	f.plain(fastFwdDir, "checkout", "--quiet", "--detach", newBase)
-	f.edit(fastFwd, func(r *record) { r.Base, r.Holder, r.LeaseEnd = newBase, "", time.Time{} })
+	f.plain(newerTargetDir, "fetch", "--quiet", serverRepo, "main")
+	f.plain(newerTargetDir, "reset", "--quiet", "--hard", "FETCH_HEAD")
+	f.expireLease(newerTarget)
 
 	unlanded, unlandedDir := f.lane()
 	f.commit(unlandedDir, "not landed yet")
@@ -195,7 +202,7 @@ func TestCleanKeepsNoOwnCommitsAndUnlanded(t *testing.T) {
 	}
 	for handle, want := range map[string]string{
 		fresh:       ErrNoOwnCommits.Error(),
-		fastFwd:     ErrNoOwnCommits.Error(),
+		newerTarget: ErrNoOwnCommits.Error(),
 		unlanded:    ErrNotLanded.Error(),
 		remoteAhead: ErrNotLanded.Error(),
 	} {
@@ -546,7 +553,7 @@ func TestCleanAfterKill(t *testing.T) {
 		t.Errorf("edited after kill: %+v", k)
 	}
 
-	// Killed before Delete is set, then claimed: repeat restores and keeps it.
+	// Killed before Delete is set, then claimed: repeat keeps it with its record unchanged.
 	claimed, claimedDir := f.lane()
 	f.landMerge(claimedDir, "cl.txt", "cl\n")
 	f.releaseLease(claimed)
@@ -554,6 +561,7 @@ func TestCleanAfterKill(t *testing.T) {
 	if got, err := Claim(f.state, "agent", "new-holder", claimed); err != nil || !got.Unresolved {
 		t.Fatalf("claim after kill: %+v %v", got, err)
 	}
+	claimedBefore := f.record(claimed)
 	res, err = f.clean(f.cleanHooks(nil, nil))
 	if err != nil {
 		t.Fatal(err)
@@ -562,8 +570,11 @@ func TestCleanAfterKill(t *testing.T) {
 		t.Fatalf("claimed after kill removed: %+v", res.Removed)
 	}
 	k = findKept(t, res, claimed)
-	if k.Failed || !strings.Contains(k.Reason, "live lease") {
+	if k.Failed || k.Reason != "a connection holds a live lease" {
 		t.Errorf("claimed after kill: %+v", k)
+	}
+	if !reflect.DeepEqual(f.record(claimed), claimedBefore) {
+		t.Errorf("claimed record changed: got %+v, want %+v", f.record(claimed), claimedBefore)
 	}
 
 	// Killed after Delete is set while a process uses the moved directory.
@@ -593,4 +604,34 @@ func TestCleanAfterKill(t *testing.T) {
 		t.Fatalf("repeat after busy ended: removed=%+v kept=%+v", res.Removed, res.Kept)
 	}
 	f.gone(busy, res.Removed[0], nil)
+
+	// Killed after Delete is set, then claimed with a new file written into the moved directory.
+	claimedProven, claimedProvenDir := f.lane()
+	f.landMerge(claimedProvenDir, "clp.txt", "clp\n")
+	f.releaseLease(claimedProven)
+	f.killClean("proven")
+	if got, err := Claim(f.state, "agent", "new-holder", claimedProven); err != nil || !got.Unresolved {
+		t.Fatalf("claim after proven kill: %+v %v", got, err)
+	}
+	provenMoved := filepath.Join(f.setup.WorkspaceDir, "."+claimedProven+".removing")
+	newFile := filepath.Join(provenMoved, "new.txt")
+	f.do(os.WriteFile(newFile, []byte("keep\n"), 0o600))
+	provenBefore := f.record(claimedProven)
+	res, err = f.clean(f.cleanHooks(nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Removed) != 0 {
+		t.Fatalf("claimed after proven kill removed: %+v", res.Removed)
+	}
+	k = findKept(t, res, claimedProven)
+	if k.Failed || k.Reason != "a connection holds a live lease" {
+		t.Errorf("claimed after proven kill: %+v", k)
+	}
+	if raw, err := os.ReadFile(newFile); err != nil || string(raw) != "keep\n" {
+		t.Errorf("new file lost after proven kill claim: raw=%q err=%v", raw, err)
+	}
+	if !reflect.DeepEqual(f.record(claimedProven), provenBefore) {
+		t.Errorf("claimed proven record changed: got %+v, want %+v", f.record(claimedProven), provenBefore)
+	}
 }
