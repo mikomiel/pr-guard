@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -21,15 +22,24 @@ import (
 // TestQuickStart runs the commands of docs/quick-start.md against the built
 // program and a fake Forgejo. Only the address and the token are replaced, and
 // "go install" is left out. It then checks the built-in backend of the same
-// configuration with TestConformance.
+// configuration with TestConformance, which gets the keys of workspaces and a
+// repository that the fake also serves.
 func TestQuickStart(t *testing.T) {
 	page, err := os.ReadFile("../../docs/quick-start.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	const token = "synthetic-quick-start-token"
-	server := httptest.NewServer(fakeForgejo(token,
-		`{"id":1,"context":"CI / test (pull_request)","status":"success","description":"","target_url":"","creator":null}`))
+	api := fakeForgejo(token,
+		`{"id":1,"context":"CI / test (pull_request)","status":"success","description":"","target_url":"","creator":null}`)
+	_, repositories, tip := bareRepository(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			api(w, r)
+			return
+		}
+		repositories.ServeHTTP(w, r)
+	}))
 	defer server.Close()
 	bin, home := t.TempDir(), t.TempDir()
 	program := filepath.Join(bin, "pr-guard")
@@ -157,6 +167,29 @@ func TestQuickStart(t *testing.T) {
 	if _, err := os.ReadFile("../../internal/adapter/conformance_test.go"); err != nil {
 		t.Fatal(err)
 	}
+	// Workspaces need more keys than the page has. The test never publishes, so
+	// the write token and the scan are not used.
+	own, more := t.TempDir(), string(raw)
+	writeToken := filepath.Join(own, "write-token")
+	if err := os.WriteFile(writeToken, []byte(token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for after, keys := range map[string]string{
+		"version = 1\n": "principal = \"agent\"\nstate_dir = \"" + filepath.Join(own, "state") +
+			"\"\nworkspace_dir = \"" + filepath.Join(own, "work") + "\"\n",
+		"kind = \"forgejo\"\n":          "write_token = { file = \"" + writeToken + "\" }\n",
+		"repository = \"owner/name\"\n": "secret_scan = \"off\"\n",
+	} {
+		if !strings.Contains(more, after) {
+			t.Fatalf("the file has no line %q", after)
+		}
+		more = strings.Replace(more, after, after+keys, 1)
+	}
+	config = filepath.Join(own, "config.toml")
+	if err := os.WriteFile(config, []byte(more), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	// A wrapper makes the built-in backend a program for --backend.
 	wrapper := filepath.Join(bin, "built-in")
 	script := "#!/bin/sh\nexec '" + program + "' backend --config '" + config + "'\n"
@@ -164,16 +197,25 @@ func TestQuickStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := exec.CommandContext(ctx, "go", "test", "-count=1", "-v", "-run", "^TestConformance$", "../../internal/adapter",
-		"-args", "-backend="+wrapper, "-repository=sample", "-pull-request=7").CombinedOutput()
+		"-args", "-backend="+wrapper, "-repository=sample", "-pull-request=7", "-base="+tip).CombinedOutput()
 	if err != nil {
 		t.Fatalf("TestConformance: %v\n%s", err, out)
 	}
 	for name, want := range map[string]string{
 		"lanes": "PASS", "status": "PASS", "publish_requirements": "PASS", "workflow_status": "PASS",
 		"ci_status": "PASS", "wait_event": "PASS", "wait_event_until_settled": "PASS", "unknown_repository": "PASS", "unknown_pull_request": "PASS",
+		// prepare, preview, claim, release and publish.
+		"unknown_handle": "PASS", "claim_with_an_unknown_handle": "PASS", "publish_with_an_unknown_handle": "PASS",
+		"workspace": "PASS", "release": "PASS",
 	} {
 		if !strings.Contains(string(out), "--- "+want+": TestConformance/"+name+" ") {
 			t.Errorf("TestConformance/%s did not %s:\n%s", name, want, out)
+		}
+	}
+	// The test of a workspace passes even if it skips an operation.
+	for _, op := range []string{"prepare", "preview", "claim", "release", "publish"} {
+		if strings.Contains(string(out), "does not support "+op+"\n") {
+			t.Errorf("TestConformance skipped %s:\n%s", op, out)
 		}
 	}
 }
