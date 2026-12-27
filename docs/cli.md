@@ -372,8 +372,8 @@ It removes nothing, and says why, while:
   clone has it. This includes commits that only a reflog of the workspace, its
   `ORIG_HEAD`, its `BISECT_HEAD` or its record names. What only `FETCH_HEAD` names does
   not count;
-- there is an ignored file, also with `discard`. No setting marks files that can be
-  created again, so move or delete each one, build output too;
+- there is an ignored file, also with `discard`, that
+  [`recreatable`](#files-that-can-be-created-again) does not cover. Move or delete it;
 - there is a submodule repository;
 - a program has its working directory or an open file in the workspace, or pr-guard
   cannot tell: `busy`, see [the limits of this check](../SECURITY.md).
@@ -398,6 +398,31 @@ holds also if you have moved `HEAD` away from the commit: `publish` with empty `
 closes the publication without it. If Git no longer has the recorded commit, and neither
 branch brings it back, `publish` answers `unresolved`, `claim` and `preview` still work,
 and `retire` removes the workspace only with `discard`.
+
+##### Files that can be created again
+
+`recreatable` of a [repository](#configuration-file) lists ignored files and directories
+that `retire` deletes with the workspace, for example:
+
+```toml
+recreatable = ["node_modules", ".venv", "build/out"]
+```
+
+An entry without `/` is a name at any depth. An entry with `/` is a path from the root of
+the workspace. Each entry also covers everything below it. There are no wildcards, and the
+case counts. No archive has these files, also with `discard`.
+
+The setting is only for files that Git ignores. Tracked, changed and untracked files stay
+work, also in a listed directory. These stop the removal although they are listed:
+
+- a file that is listed by its own name, if that is the
+  [name of a credential file](#discard-the-work), such as `.env`. Below a listed
+  directory the name does not matter, because packages bring such files;
+- a nested Git repository, which can have work of its own. pr-guard knows it by its
+  `.git`, so it does not find a bare repository;
+- a directory that pr-guard cannot read, or that its owner may not write.
+
+A link is deleted, and what it points to stays and is not looked at.
 
 ##### Discard the work
 
@@ -794,6 +819,7 @@ alias = "sample"
 | `checks` | A list of [`[[checks]]`](#checks) tables, one for each command. It can be absent. |
 | `repositories.checks` | Only with `[forge]`. Names from `[[checks]]`, each once, in the order in which they run. It can be absent. |
 | `repositories.secret_scan` | Only with `[forge]`. The [choice about the secret scan](#checks): one of the names in this entry's `checks`, or `"off"`. It can be absent. |
+| `repositories.recreatable` | Only with `[forge]`. 1 to 50 different names or relative paths of [ignored files that can be created again](#files-that-can-be-created-again), so `retire` may delete them. Each has at most 255 bytes, no `*`, `?`, `[`, `\` or control character, no `/` at the start or end, and no `.`, `..` or `.git` part. It can be absent. |
 | `repositories.target_branch` | Only with `[forge]`. The branch that changes are for, as a Git branch name without `refs/heads/`. The default is `main`. |
 | `repositories.max_workspaces` | Only with `[forge]`. How many workspaces the repository may have, from 1 to 1000. The default is 20. |
 

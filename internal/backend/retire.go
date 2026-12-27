@@ -160,7 +160,7 @@ func retireRequest(ctx context.Context, cfg *config.Config, session string, r co
 		tell("cannot remove old archives")
 	}
 	setup := workspace.Setup{StateDir: cfg.StateDir, WorkspaceDir: cfg.WorkspaceDir, Principal: cfg.Principal,
-		ArchiveLimit: cfg.ArchiveLimit,
+		ArchiveLimit: cfg.ArchiveLimit, Recreatable: repository.Recreatable,
 		Remote: workspace.Remote{Alias: repository.Alias, URL: workspace.CloneURL(cfg.Forge.URL, repository.Repository),
 			Branch: repository.TargetBranch, Token: token}}
 	branch := workspace.Branch(r.Handle)

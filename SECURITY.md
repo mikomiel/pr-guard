@@ -24,6 +24,10 @@ private to the account of pr-guard, for `archive_days`. It refuses files with th
 names of credential files and what the `secret_scan` refuses. Neither is a proof that
 an archive holds no secret. What a person restores from it was written by the agent.
 
+`retire` deletes the ignored files that the setting `recreatable` lists, without an
+archive. It decides by name and does not read them. An agent can put its only copy of
+something there.
+
 Before the built-in backend retires a workspace, it looks for programs that use the
 files, before it moves the directory and again before it deletes it. It answers `busy`
 if one does or if it cannot tell. That check is not a lock. A program can start after

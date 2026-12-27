@@ -502,21 +502,17 @@ func (j *retiring) look(ctx context.Context, tip, name, admin string) (found, er
 	if err != nil {
 		return none, hide(err)
 	}
-	out, err := j.git.Run(ctx, gitcmd.Command{Repo: repo,
-		Args: []string{"ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"}})
-	if err != nil {
+	if err := j.ignored(ctx, repo, name); err != nil {
 		return none, hide(err)
-	}
-	if len(out) > 0 {
-		return none, blocked("the workspace has ignored files, move or delete them",
-			strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"))
 	}
 	return seen, nil
 }
 
+const maxBlocked = 3 // Paths that a problem names.
+
 func blocked(what string, paths []string) LocalError {
 	text := what
-	for _, path := range paths[:min(len(paths), 3)] {
+	for _, path := range paths[:min(len(paths), maxBlocked)] {
 		text += fmt.Sprintf(" %.100q", path)
 	}
 	return LocalError(text)

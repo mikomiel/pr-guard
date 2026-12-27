@@ -85,8 +85,8 @@ type saver struct {
 // after its error there is no archive.
 //
 // The archive has what State names, and State names no ignored file. So the caller
-// refuses a workspace with ignored files, as Retire does, and looks at the
-// workspace again after the save, before it removes anything.
+// refuses a workspace with ignored files that it cannot create again, as Retire
+// does, and looks at the workspace again after the save, before it removes anything.
 func saveArchive(ctx context.Context, git *gitcmd.Runner, stateDir string, limit int64, w work, scan Scan) (string, error) {
 	hide := func(err error) error { return shown(ctx, errArchive, err) }
 	dir, err := openArchives(stateDir)
