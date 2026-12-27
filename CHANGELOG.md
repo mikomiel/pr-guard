@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.0](https://github.com/mikomiel/pr-guard/compare/v0.10.0...v0.11.0) (2026-12-27)
+
+
+### Features
+
+* clean up landed workspaces with one command ([#275](https://github.com/mikomiel/pr-guard/issues/275)) ([58cb2a8](https://github.com/mikomiel/pr-guard/commit/58cb2a8b0e2b0f3c3d0712077057de584d017f75))
+* return a file to conflict when an input of its resolution changed ([#278](https://github.com/mikomiel/pr-guard/issues/278)) ([352bf11](https://github.com/mikomiel/pr-guard/commit/352bf11be01e51fefb66b5635c858c82da3f3484))
+
 ## [0.10.0](https://github.com/mikomiel/pr-guard/compare/v0.9.0...v0.10.0) (2026-12-27)
 
 
