@@ -665,7 +665,7 @@ func TestPrepareRefused(t *testing.T) {
 		t.Error(got)
 	}
 	f.prepare(cfg, "one")
-	want(t, call(t, cfg, "one", "prepare", `{"repository":"sample"}`), `"requirements_not_met"`, `"field":"repository"`)
+	want(t, call(t, cfg, "one", "prepare", `{"repository":"sample"}`), `"requirements_not_met"`, `"field":"repository"`, "Retire a workspace")
 	f.git("-C", "seed", "commit", "--quiet", "--amend", "--allow-empty", "-m", "other")
 	f.git("-C", "seed", "push", "--quiet", "--force", "../owner/name.git", "main")
 	want(t, call(t, f.config("agent", ""), "one", "prepare", `{"repository":"sample"}`), `"requirements_not_met"`, "rewritten")

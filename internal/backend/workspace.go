@@ -51,7 +51,7 @@ func answer(data contract.Payload, err error) contract.Response {
 		return refused(contract.StaleRevision, "base")
 	case errors.Is(err, workspace.ErrLimit):
 		return refused(contract.RequirementsNotMet, "", contract.ProblemEntry{Field: "repository",
-			Message: "The repository has as many workspaces as max_workspaces allows. Ask the operator."})
+			Message: "The repository has as many workspaces as max_workspaces allows. Retire a workspace that is no longer needed, or ask the operator."})
 	case errors.Is(err, workspace.ErrUnknown):
 		return refused(contract.UnknownWorkspace, "")
 	case errors.Is(err, workspace.ErrHeld):

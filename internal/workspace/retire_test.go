@@ -851,12 +851,30 @@ func TestRetireInterruptedMerge(t *testing.T) {
 	base := f.record(handle).Base
 	f.edit(handle, func(r *record) { r.Merge = &Merging{Head: base, Commit: base, Base: base} })
 	before := f.record(handle)
-	if _, err := f.retire(handle, nil); err != ErrPending || !reflect.DeepEqual(f.record(handle), before) {
+	if _, err := f.retire(handle, nil); err != ErrMerging || !errors.Is(err, ErrPending) || !reflect.DeepEqual(f.record(handle), before) {
 		t.Error(err)
 	}
 	f.edit(handle, func(r *record) { r.Merge = nil })
 	got, err := f.retire(handle, nil)
 	f.gone(handle, got, err)
+}
+
+// A commit that only a refresh recorded is work, also without a ref or a reflog.
+func TestRetireRefreshed(t *testing.T) {
+	f := newRetire(t)
+	for name, set := range map[string]func(*record, string){
+		"unpushed":  func(r *record, commit string) { r.Unpushed = commit },
+		"refreshed": func(r *record, commit string) { r.Refreshed = commit },
+	} {
+		handle, dir := f.lane()
+		commit := f.commit(dir, name)
+		f.edit(handle, func(r *record) { set(r, commit) })
+		f.plain(dir, "reset", "--quiet", "--hard", "HEAD^")
+		f.plain(dir, "reflog", "expire", "--expire=now", "--all")
+		before := f.record(handle)
+		_, err := f.retire(handle, nil)
+		f.whole(handle, before, err, "the commit "+commit+" exists only in")
+	}
 }
 
 // What is kept stays written for the operator after the record is gone.

@@ -15,6 +15,21 @@ a write, also not after a disconnect. A repeat is always a decision of the clien
 pr-guard is not a sandbox. A program that runs as the same account as pr-guard can
 read and change what that account can, including a backend program and its token.
 The built-in backend is experimental. It reads pull requests and checks with a
-read token and creates local workspaces. It publishes from them with a second,
-write token, with which it also holds pull requests. Read its
+read token, and creates and removes local workspaces. It publishes from them with a
+second, write token, with which it also holds pull requests. Read its
 [trust limits](docs/design/built-in-backend-trust.md).
+
+Before the built-in backend retires a workspace, it looks for programs that use the
+files, before it moves the directory and again before it deletes it. It answers `busy`
+if one does or if it cannot tell. That check is not a lock. A program can start after
+it, or hold nothing in the workspace at that moment. Processes of other users and of
+other containers can be invisible.
+
+- Linux reads `/proc`. A process that is closed to the account, such as `(sd-pam)`,
+  `ssh-agent` or another one that is not dumpable, is not seen, also if it is of the
+  same user. Another process of the same user that cannot be read makes every
+  workspace `busy`. A thread with its own working directory or open files, and a
+  program that hands over to a new process during the check, can be missed.
+- macOS runs `/usr/sbin/lsof`, which leaves out what it cannot read without saying so,
+  and does not find a deleted file.
+- Windows has no check, so no workspace is free.

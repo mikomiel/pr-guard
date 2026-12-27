@@ -488,6 +488,11 @@ func TestPulls(t *testing.T) {
 	}
 	counts = []string{"7"}
 	got := read(nil, 1, 7)
+	// Without a base, the pull request into another branch counts too.
+	all, err := c.Pulls(t.Context(), "o/r", "topic", "")
+	if err != nil || len(all) != 3 || all[1].Number != 6 || all[1].Base != "dev" {
+		t.Errorf("every base: %+v, %v", all, err)
+	}
 	if want := (forge.Pull{Number: 7, Head: sha, Base: "main", State: "merged", Title: "T"}); len(got) == 2 && got[1] != want || refs != 0 {
 		t.Errorf("%+v, %d ref reads", got, refs)
 	}

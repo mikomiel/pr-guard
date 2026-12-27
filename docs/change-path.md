@@ -29,7 +29,7 @@ go back to an earlier step.
   included [example backend](../examples/gh-backend/README.md) reads GitHub.
 - Without a backend, pr-guard answers with example data.
 - The built-in Forgejo backend is experimental. It reads pull requests and checks
-  with a read token, and creates, lists, claims and previews local workspaces. From them
+  with a read token, and creates, lists, claims, previews and retires local workspaces. From them
   it can [publish](cli.md#publish): it commits, pushes and opens a pull request. It can
   also [hold](cli.md#holds) that pull request. Read
   [what it protects and what it does not](design/built-in-backend-trust.md).

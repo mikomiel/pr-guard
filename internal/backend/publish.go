@@ -181,26 +181,17 @@ func (p *publisher) run(ctx context.Context) contract.Response {
 	// A closed record is only compared, never changed.
 	var outcome publish.Outcome
 	if record != nil {
-		var next *workspace.Pending
-		outcome, next, err = publish.Settle(ctx, p.worktree, p.delivery, record, tip)
+		outcome, record, unfinished, err = settleRecord(ctx, p.turn, p.worktree, p.delivery, tip)
 		switch {
 		case errors.Is(err, gitcmd.ErrIndexLocked):
 			return refusedPreview(err)
+		case errors.Is(err, errStore):
+			return refuse(err.Error())
 		case err != nil:
 			tell("cannot settle the publication")
 			return contract.Response{Outcome: contract.Refused, Reason: contract.Unresolved}
-		}
-		if unfinished {
-			// The record below an unfinished one is closed, see workspace.Pending.
-			same := next != nil && next.Commit == record.Commit
-			record = next
-			unfinished = same && (outcome == publish.Unpushed || outcome == publish.Unproven || outcome == publish.Unreadable)
-			if p.turn.Store(record, unfinished) != nil {
-				return refuse("cannot store the record of the publication")
-			}
-			if unfinished && outcome != publish.Unpushed {
-				return contract.Response{Outcome: contract.Refused, Reason: contract.Unresolved}
-			}
+		case unfinished && outcome != publish.Unpushed:
+			return contract.Response{Outcome: contract.Refused, Reason: contract.Unresolved}
 		}
 	}
 
@@ -246,6 +237,27 @@ func (p *publisher) run(ctx context.Context) contract.Response {
 		return unmet("The commit of the workspace is not the recorded one.")
 	}
 	return p.finish(ctx, record, tip, pushed, unfinished, undo)
+}
+
+var errStore = errors.New("cannot store the record of the publication")
+
+// settleRecord compares the last publication with Git. Of an unfinished one it stores
+// what is left, and returns that and whether it stays unfinished. A closed one
+// is returned as it is.
+func settleRecord(ctx context.Context, turn *workspace.Publication, repo gitcmd.Repo, d publish.Delivery,
+	tip string) (publish.Outcome, *workspace.Pending, bool, error) {
+	record, unfinished := turn.Record()
+	outcome, next, err := publish.Settle(ctx, repo, d, record, tip)
+	if err != nil || !unfinished {
+		return outcome, record, unfinished, err
+	}
+	// The record below an unfinished one is closed, see workspace.Pending.
+	same := next != nil && next.Commit == record.Commit
+	unfinished = same && (outcome == publish.Unpushed || outcome == publish.Unproven || outcome == publish.Unreadable)
+	if turn.Store(next, unfinished) != nil {
+		err = errStore
+	}
+	return outcome, next, unfinished, err
 }
 
 // withUndo adds the way out of an unfinished commit that a check or the forge can

@@ -92,8 +92,9 @@ type NewPull struct{ Head, Base, Title, Body string }
 type Reader interface {
 	Pull(ctx context.Context, repo string, number int64) (Pull, error)
 	// Pulls returns every pull request, in every state, that merges the branch
-	// head of the repository into its branch base. The head of one that is not
-	// open is the commit that it had when it ended.
+	// head of the repository into its branch base, or into any branch if base is
+	// empty. The head of one that is not open is the commit that it had when it
+	// ended.
 	Pulls(ctx context.Context, repo, head, base string) ([]Pull, error)
 	// Statuses returns the entries that count for the commit, in any order. A
 	// driver can leave out an entry that a later one replaces, and can give one

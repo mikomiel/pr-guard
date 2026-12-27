@@ -204,16 +204,17 @@ func TestQuickStart(t *testing.T) {
 	for name, want := range map[string]string{
 		"lanes": "PASS", "status": "PASS", "publish_requirements": "PASS", "workflow_status": "PASS",
 		"ci_status": "PASS", "wait_event": "PASS", "wait_event_until_settled": "PASS", "unknown_repository": "PASS", "unknown_pull_request": "PASS",
-		// prepare, preview, claim, release and publish.
+		// prepare, preview, claim, release, publish and retire.
 		"unknown_handle": "PASS", "claim_with_an_unknown_handle": "PASS", "publish_with_an_unknown_handle": "PASS",
-		"workspace": "PASS", "release": "PASS",
+		"retire_with_an_unknown_handle": "PASS",
+		"workspace":                     "PASS", "release": "PASS",
 	} {
 		if !strings.Contains(string(out), "--- "+want+": TestConformance/"+name+" ") {
 			t.Errorf("TestConformance/%s did not %s:\n%s", name, want, out)
 		}
 	}
 	// The test of a workspace passes even if it skips an operation.
-	for _, op := range []string{"prepare", "preview", "claim", "release", "publish"} {
+	for _, op := range []string{"prepare", "preview", "claim", "release", "publish", "retire"} {
 		if strings.Contains(string(out), "does not support "+op+"\n") {
 			t.Errorf("TestConformance skipped %s:\n%s", op, out)
 		}

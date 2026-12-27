@@ -543,8 +543,8 @@ exit status. Both can contain private data.
 With a [backend program](#backend-programs), the MCP server also offers the tools
 `prepare`, `claim`, `preview`, `publish`, `hold`, `release_hold`, `refresh`, `resolve`
 and `retire`. With [`--config`](cli.md#built-in-backend), it offers only those that
-the built-in backend implements, so far `prepare`, `claim`, `preview`, `publish`, `hold`
-and `release_hold`. They have no command line form. The
+the built-in backend implements, so far `prepare`, `claim`, `preview`, `publish`, `hold`,
+`release_hold` and [`retire` without `discard`](cli.md#retire). They have no command line form. The
 [ownership design](design/ownership-recovery.md) explains why the rules below
 exist. A backend must check these conditions in this order, before those of the
 operation itself:
@@ -1200,6 +1200,9 @@ these in this order:
   defined above, also with `discard`. It may delete one whose tip is, and `kept` does not
   name that one. The backend deletes it last and only at the tip that it has checked. An earlier deletion would change the snapshot,
   and a repeat with `discard` would be refused.
+- Without `discard`, it is also accepted while a publication is unresolved, if the
+  recorded commit is on the remote branch or has landed in the target branch: it is
+  then not only in the workspace.
 - A backend that cannot discard yet says so [as above](#one-reason-for-one-problem). It
   checks this before the conditions of this table.
 - With `discard`, it is also accepted while a [publication](#an-unfinished-publication)

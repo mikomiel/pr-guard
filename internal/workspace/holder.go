@@ -71,6 +71,17 @@ func owned(records *store.Dir, principal, handle string) (record, error) {
 	return entry, nil
 }
 
+// Repository returns the alias of the repository of a workspace of the principal.
+func Repository(stateDir, principal, handle string) (string, error) {
+	records, err := store.Open(stateDir, recordKind)
+	if err != nil {
+		return "", unavailable(err)
+	}
+	defer records.Close()
+	entry, err := owned(records, principal, handle)
+	return entry.Repository, err
+}
+
 // unavailableRecord names the record, so that the operator can find it.
 func unavailableRecord(handle string, cause error) error {
 	return unavailable(fmt.Errorf("record %s: %w", handle, cause))

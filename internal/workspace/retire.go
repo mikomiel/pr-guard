@@ -24,6 +24,10 @@ var (
 	// ErrInUse also stands for a check that could not tell.
 	ErrInUse = errors.New("a program uses the files of the workspace")
 
+	// ErrMerging is the ErrPending of a refresh that was interrupted. Only a
+	// refresh ends it.
+	ErrMerging = fmt.Errorf("%w: a refresh was interrupted", ErrPending)
+
 	errRetire = errors.New("cannot check the workspace")
 )
 
@@ -85,8 +89,10 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 	defer t.lock.Close()
 	removing := t.entry.Removal
 	switch {
-	// No request ends an unfinished preparation. A refresh ends its merge.
-	case t.entry.Unresolved && t.entry.Publication == nil && removing == nil, t.entry.Merge != nil:
+	case t.entry.Merge != nil:
+		return none, ErrMerging
+	// No request ends an unfinished preparation.
+	case t.entry.Unresolved && t.entry.Publication == nil && removing == nil:
 		return none, ErrPending
 	case discard != "":
 		return none, ErrNoDiscard
@@ -410,7 +416,9 @@ func (j *retiring) look(ctx context.Context, tip, name, admin string) ([]contrac
 	if len(paths) > 0 {
 		return nil, blocked("the workspace has uncommitted changes", paths)
 	}
-	kept, err := j.commits(ctx, repo, tip, state.Head)
+	// A reset and an expired reflog leave only the record to name these.
+	recorded := []string{j.entry.Unpushed, j.entry.Refreshed}
+	kept, err := j.commits(ctx, repo, tip, state.Head, recorded)
 	if err != nil {
 		var local LocalError
 		if errors.As(err, &local) {
@@ -439,9 +447,10 @@ func blocked(what string, paths []string) LocalError {
 }
 
 // commits looks at HEAD and at each commit that only this worktree can name, in
-// its reflog or in a ref of its own. Each must be in the target branch, on the
-// remote branch of the workspace or in a ref of the clone.
-func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, head string) ([]contract.Kept, error) {
+// its reflog or in a ref of its own, and at each of recorded that Git still has.
+// Each must be in the target branch, on the remote branch of the workspace or in
+// a ref of the clone.
+func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, head string, recorded []string) ([]contract.Kept, error) {
 	run := func(repo gitcmd.Repo, args ...string) ([]string, error) {
 		out, err := j.git.Run(ctx, gitcmd.Command{Repo: repo, Args: args})
 		// A ref name can hold a Unicode space.
@@ -460,6 +469,18 @@ func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, head stri
 	remote, err := j.fetchBranch(ctx)
 	if err != nil {
 		return nil, err
+	}
+	for _, commit := range recorded {
+		if commit == "" {
+			continue
+		}
+		switch _, err := run(clone, "cat-file", "-e", commit+"^{commit}"); err.(type) {
+		case nil:
+			own = append(own, commit)
+		case *gitcmd.ExitError: // Git has lost it.
+		default:
+			return nil, err
+		}
 	}
 	kept := []contract.Kept{}
 	keep := func(name string) {

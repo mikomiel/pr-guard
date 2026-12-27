@@ -4,6 +4,7 @@ package backend
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"io"
@@ -29,6 +30,7 @@ const writeMarker = "synthetic-write-token"
 type fakePull struct {
 	title, body, branch, head string
 	closed, merged, fork      bool
+	base                      string // "" is main
 }
 
 // publishing is a workspace with one new file, on a server that is Git and a
@@ -177,7 +179,7 @@ func (f *publishing) entry(i int) map[string]any {
 	}
 	return map[string]any{"number": i + 1, "state": state, "merged": p.merged, "draft": false, "title": p.title, "body": p.body,
 		"head": map[string]any{"label": p.branch, "ref": ref, "sha": head, "repo": from},
-		"base": map[string]any{"ref": "main", "repo": repo}}
+		"base": map[string]any{"ref": cmp.Or(p.base, "main"), "repo": repo}}
 }
 
 func (f *publishing) api(w http.ResponseWriter, r *http.Request) {

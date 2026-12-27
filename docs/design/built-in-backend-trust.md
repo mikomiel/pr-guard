@@ -1,7 +1,7 @@
 # What the built-in backend protects
 
 Status: experimental. The backend reads pull requests and checks with a read token,
-and creates, lists, claims and previews workspaces of a Forgejo repository. A preview
+and creates, lists, claims, previews and retires workspaces of a Forgejo repository. A preview
 reads one branch with that token. It publishes from a workspace with the write token and
 places and releases [holds](../cli.md#holds) with it. The
 rest is planned in [#106](https://github.com/mikomiel/pr-guard/issues/106). This page

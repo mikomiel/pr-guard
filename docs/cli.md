@@ -70,7 +70,7 @@ see its stderr:
 Forgejo server or [github.com](#github), as its
 [configuration file](#configuration-file) says, and it creates, lists, claims
 and previews [workspaces](#workspaces) for Forgejo repositories, [publishes](#publish)
-from them and [holds](#holds) their pull requests. It needs Forgejo 17 or later. GitHub Enterprise Server is not supported. The
+from them, [holds](#holds) their pull requests and [retires](#retire) them. It needs Forgejo 17 or later. GitHub Enterprise Server is not supported. The
 plan is in [#106](https://github.com/mikomiel/pr-guard/issues/106). To set it up, follow
 the [quick start](quick-start.md).
 
@@ -92,7 +92,7 @@ printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
 | `wait_event` | [`ci_completed`](#waiting) on Forgejo, [`settled`](#waiting) or `timeout`. |
 
 Every other operation, except [`prepare`, `claim`, `preview`](#workspaces),
-[`publish`](#publish), [`hold` and `release_hold`](#holds), is `refused` with `backend_unavailable` and has no effect.
+[`publish`](#publish), [`hold` and `release_hold`](#holds) and [`retire`](#retire), is `refused` with `backend_unavailable` and has no effect.
 
 ```sh
 printf '%s\n' '{"pull_request":7}' | ./pr-guard read --config /etc/pr-guard/config.toml workflow_status
@@ -144,12 +144,12 @@ process answers, not that a forge works.
 This part is **experimental**. `prepare` makes a Git worktree below `workspace_dir`,
 detached at the tip of `target_branch`, from a private clone below `state_dir`. The
 agent can edit its files. `lanes` lists the workspaces of the `principal`, `claim`
-makes a connection the holder of one, `preview` [reports its changes](#preview-the-changes)
-and `publish` [commits and pushes them](#publish). No operation removes a workspace yet.
+makes a connection the holder of one, `preview` [reports its changes](#preview-the-changes),
+`publish` [commits and pushes them](#publish) and `retire` [removes it](#retire).
 
 - `prepare` needs [`[forge]`](#forge) with `kind = "forgejo"`, `state_dir`,
-  `workspace_dir` and `principal`. With GitHub, `prepare`, `claim`, `preview` and
-  `publish` are always refused. It fetches with the read token. With `mcp`, `git` must be in
+  `workspace_dir` and `principal`. With GitHub, `prepare`, `claim`, `preview`,
+  `publish` and `retire` are always refused. It fetches with the read token. With `mcp`, `git` must be in
   `/usr/local/bin`, `/usr/bin` or `/bin`.
 - `claim` and `lanes` need `state_dir` and `principal`. Without `state_dir`, `lanes`
   lists no workspace. With `state_dir` and no `principal`, `lanes` and therefore
@@ -165,12 +165,14 @@ and `publish` [commits and pushes them](#publish). No operation removes a worksp
   names the record.
 
 After a `prepare` with an uncertain result, look at `lanes`. An unfinished preparation
-is listed with `unresolved` `true` and no `path`. No request continues it, so
+is listed with `unresolved` `true` and no `path`. No request continues it, and
+`retire` answers `unresolved`, so
 [remove it by hand](#remove-a-workspace-by-hand). A `prepare` that still runs is listed
 with `unresolved` `false` and no `path`.
 
 Each workspace counts against `max_workspaces`, also an `unresolved` one, which a
-failed `prepare` can leave. At the limit, remove a workspace or raise the value.
+failed `prepare` can leave. At the limit, [retire](#retire) a workspace or raise the
+value. `retire` does not end an unfinished preparation.
 
 With `kind = "forgejo"`, when `prepare` or `claim` answers `backend_unavailable` or an
 uncertain result, the backend writes a line that starts with `pr-guard: backend:` to its
@@ -210,7 +212,8 @@ uses the workspace. No other connection can claim it then.
 - A change that cannot be reported, for example a submodule or Git LFS content, refuses
   the whole preview with `requirements_not_met` and a problem. So do a report over the
   1 MiB limit of a reply and a directory that is no longer the worktree. An existing
-  `index.lock` gives `busy`, and an unfinished `prepare` gives `unresolved`.
+  `index.lock` gives `busy`, and an unfinished `prepare` or an interrupted `retire` gives
+  `unresolved`.
 
 #### Publish
 
@@ -345,6 +348,48 @@ Not yet:
 - What keeps a held pull request from being merged is your setup: the merge queue or
   the people who merge must respect the label.
 
+#### Retire
+
+[`retire`](contract.md#retire) removes a workspace: its directory, its entry in the
+private clone and its record. It needs `[forge]` with the read token, `state_dir`,
+`workspace_dir` and `principal`, no write token, and Git to be done with the workspace.
+`discard` is not supported yet and is always `invalid_request`. No remote branch is
+deleted.
+
+It removes nothing, and says why, while:
+
+- a pull request from the branch of the workspace is open, into any branch, or the pull
+  requests cannot be read;
+- there are uncommitted changes, also ones that `git status` hides, or a merge, rebase
+  or pick is not finished;
+- a commit exists only in this workspace: it has not landed in the target branch, and
+  neither the remote branch of the workspace nor a ref of the private clone has it. This
+  includes commits that only the reflog of the workspace or its record names;
+- there is an ignored file. No setting marks files that can be created again, so move
+  or delete each one, build output too;
+- there is a submodule repository;
+- a program has its working directory or an open file in the workspace, or pr-guard
+  cannot tell: `busy`, see [the limits of this check](../SECURITY.md).
+
+`kept` names the remote branch and the refs of the private clone that have commits which
+are not in the target branch. All workspaces of a repository share one stash, so `kept`
+names `refs/stash` as long as it exists, also if the work there is from another
+workspace. Before it removes anything, pr-guard also writes this list, also an empty one,
+to `retired/<handle>.json` below `state_dir`, where it stays.
+
+A commit that is made while `retire` runs stops it, or stays reachable. If `retire` is
+interrupted, `lanes` shows the workspace as `unresolved`, and the same request finishes
+it or, before the last check, decides again and can leave the workspace whole. Until then,
+keep `workspace_dir` as it was: with another directory, the answer is `uncertain`.
+
+An interrupted `refresh` gives `unresolved`. Only `refresh` ends it.
+
+An unfinished publication gives `unresolved`, unless its commit is on the remote branch
+or has landed in the target branch. Finish it with `publish` first. If Git no longer
+has the recorded commit, and neither branch brings it back, `publish` and `retire`
+answer `unresolved`, `claim` and `preview` still work, and the way out is to
+[remove the workspace by hand](#remove-a-workspace-by-hand).
+
 #### Run a program in a workspace
 
 An agent can start another program, for example a second coding agent, that still edits a
@@ -410,7 +455,9 @@ sure that nothing uses the workspace. The commands run no Git, because Git there
 run a program that the agent put in the configuration.
 
 Each workspace has a record `workspaces/<handle>.json` below `state_dir`, with its
-`repository`. `lanes` shows the handles of your `principal`. List all records, also
+`repository`. `lanes` shows the handles of your `principal`. An interrupted `retire`
+can leave the directory as `.<handle>.removing` in `workspace_dir`, and the entry of the
+clone as `<handle>.removing`: remove these too. List all records, also
 those of another principal or those that cannot be read:
 
 ```sh

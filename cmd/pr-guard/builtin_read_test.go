@@ -56,7 +56,8 @@ func fakeForgejo(token string, statuses ...string) http.HandlerFunc {
 			w.WriteHeader(http.StatusUnauthorized)
 		case r.URL.Path == repository+"pulls/7":
 			io.WriteString(w, pullReply)
-		case r.URL.Path == repository+"pulls/7/reviews":
+		case r.URL.Path == repository+"pulls" && strings.HasPrefix(r.URL.Query().Get("head"), "work-"), // Workspaces have none.
+			r.URL.Path == repository+"pulls/7/reviews":
 			list(nil)
 		case r.URL.Path == repository+"statuses/"+head:
 			list(statuses)

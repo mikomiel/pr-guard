@@ -156,7 +156,7 @@ func (e pullEntry) pull() (forge.Pull, bool) {
 func (c *Client) Pulls(ctx context.Context, repo, head, base string) ([]forge.Pull, error) {
 	const what = "pull requests"
 	parts, err := split(repo)
-	if err != nil || head == "" || base == "" {
+	if err != nil || head == "" {
 		return nil, errors.New("read pull requests: bad repository name or branch")
 	}
 	path := c.base.JoinPath("api/v1/repos", parts[0], parts[1], "pulls")
@@ -194,7 +194,7 @@ func (c *Client) Pulls(ctx context.Context, repo, head, base string) ([]forge.Pu
 			continue
 		}
 		// Ref is "refs/pull/<n>/head" once the branch is deleted.
-		if e.Head.Label != head && e.Head.Ref != head || e.Base.Ref != base || !e.Head.in(repo) || !e.Base.in(repo) {
+		if e.Head.Label != head && e.Head.Ref != head || base != "" && e.Base.Ref != base || !e.Head.in(repo) || !e.Base.in(repo) {
 			continue
 		}
 		pull, ok := e.pull()
