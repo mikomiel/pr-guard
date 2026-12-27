@@ -1,0 +1,176 @@
+package workspace
+
+import (
+	"bufio"
+	"errors"
+	"io/fs"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+// Tests replace these.
+var procRoot = "/proc"
+
+var processes = func() ([]int, error) {
+	entries, err := os.ReadDir(procRoot)
+	var pids []int
+	for _, entry := range entries {
+		if pid, err := strconv.Atoi(entry.Name()); err == nil {
+			pids = append(pids, pid)
+		}
+	}
+	return pids, err
+}
+
+// programs reads /proc. Processes that it does not list are not seen.
+func (l *look) programs() (int, error) {
+	pids, err := processes()
+	// A list without this process is not from a mounted /proc.
+	if err != nil || !slices.Contains(pids, os.Getpid()) {
+		return 0, errUseUnknown
+	}
+	count, unknown := 0, false
+	for _, pid := range pids {
+		if err := l.spend(); err != nil {
+			return count, err
+		}
+		if pid == os.Getpid() {
+			continue
+		}
+		used, err := l.process(procRoot + "/" + strconv.Itoa(pid))
+		switch {
+		case used:
+			count++
+		case err != nil:
+			unknown = true
+		}
+	}
+	if unknown {
+		return count, errUseUnknown
+	}
+	return count, nil
+}
+
+// process looks at the process of dir. After the end of its main thread dir
+// shows nothing, while other threads can go on, so each of them is read too.
+func (l *look) process(dir string) (bool, error) {
+	dirs := []string{dir}
+	var failed error
+	if _, err := os.Readlink(dir + "/cwd"); err != nil {
+		tasks, err := os.ReadDir(dir + "/task")
+		if err != nil && !gone(err) {
+			failed = err
+		}
+		for _, task := range tasks {
+			dirs = append(dirs, dir+"/task/"+task.Name())
+		}
+	}
+	for _, d := range dirs {
+		used, err := l.uses(d)
+		if used {
+			return true, nil
+		}
+		if err != nil && !harmless(d, err) {
+			failed = err
+		}
+	}
+	return false, failed
+}
+
+// uses reports whether the process or thread of dir has one of the files. An entry that
+// cannot be read does not stop the look at the others.
+func (l *look) uses(dir string) (bool, error) {
+	var failed error
+	keep := func(err error) {
+		if failed == nil && err != nil && !gone(err) {
+			failed = err
+		}
+	}
+	links := []string{dir + "/cwd", dir + "/root", dir + "/exe"}
+	open, err := os.ReadDir(dir + "/fd")
+	keep(err)
+	for _, entry := range open {
+		links = append(links, dir+"/fd/"+entry.Name())
+	}
+	for _, link := range links {
+		if err := l.spend(); err != nil {
+			return false, err
+		}
+		target, err := os.Readlink(link)
+		if err != nil {
+			keep(err)
+			continue
+		}
+		// Stat goes to the file itself, also in another mount namespace.
+		info, err := os.Stat(link)
+		keep(err)
+		if err == nil {
+			if id, ok := idOf(info); ok && l.files[id] {
+				return true, nil
+			}
+		}
+		if l.below(target) {
+			return true, nil
+		}
+	}
+	// A mapped file needs no open descriptor.
+	maps, err := os.Open(dir + "/maps")
+	if err != nil {
+		keep(err)
+		return false, failed
+	}
+	defer maps.Close()
+	lines := bufio.NewScanner(maps)
+	for lines.Scan() {
+		if err := l.spend(); err != nil {
+			return false, err
+		}
+		if l.mapped(lines.Text()) {
+			return true, nil
+		}
+	}
+	keep(lines.Err())
+	return false, failed
+}
+
+// mapped reads a line of maps: range, mode, offset, major:minor, inode, path.
+func (l *look) mapped(line string) bool {
+	var fields [5]string
+	for i := range fields {
+		fields[i], line, _ = strings.Cut(strings.TrimLeft(line, " "), " ")
+	}
+	name := strings.TrimLeft(line, " ")
+	major, minor, _ := strings.Cut(fields[3], ":")
+	high, err1 := strconv.ParseUint(major, 16, 32)
+	low, err2 := strconv.ParseUint(minor, 16, 32)
+	ino, err3 := strconv.ParseUint(fields[4], 10, 64)
+	if err1 != nil || err2 != nil || err3 != nil || ino == 0 {
+		return false
+	}
+	dev := uint32(low&0xff | (high&0xfff)<<8 | (low&^0xff)<<12)
+	// Some file systems show another device here than stat does. The path
+	// finds the file then.
+	return l.files[fileID{dev, ino}] || l.below(name)
+}
+
+func gone(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+}
+
+// harmless reports whether a process that could not be read has ended since, or
+// is closed to this user. /proc then gives its fd to another user: it runs as one,
+// or it is not dumpable, such as ssh-agent. That is a limit of the check.
+func harmless(dir string, failed error) bool {
+	if !errors.Is(failed, fs.ErrPermission) {
+		return false
+	}
+	info, err := os.Stat(dir + "/fd")
+	if err != nil {
+		return gone(err)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(stat.Uid) != os.Geteuid()
+}
