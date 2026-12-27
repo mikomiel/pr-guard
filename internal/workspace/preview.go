@@ -60,6 +60,11 @@ func (r Remote) Tip(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, b
 	return tip, shadowed, nil
 }
 
+// Clone is the private clone of the repository with this alias.
+func Clone(stateDir, repository string) gitcmd.Repo {
+	return gitcmd.Repo{Dir: filepath.Join(stateDir, "clones", repository+".git")}
+}
+
 // View is a workspace that a principal may preview.
 type View struct {
 	Handle, Repository, Base string
@@ -96,7 +101,7 @@ func Look(stateDir, workspaceDir, principal, handle string) (*View, error) {
 		}
 		return nil, store.ErrBusy // current saw that it still runs.
 	}
-	clone := filepath.Join(stateDir, "clones", entry.Repository+".git")
+	clone := Clone(stateDir, entry.Repository).Dir
 	return &View{Handle: handle, Repository: entry.Repository, Base: entry.Base,
 		Clone: gitcmd.Repo{Dir: clone}, stateDir: stateDir, principal: principal, workspaceDir: workspaceDir, entry: entry,
 		worktree: gitcmd.Repo{Dir: clone, GitDir: filepath.Join(clone, "worktrees", handle), WorkTree: filepath.Join(workspaceDir, handle)}}, nil

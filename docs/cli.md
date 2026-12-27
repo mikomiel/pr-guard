@@ -836,7 +836,7 @@ permission to merge.
 
 | `next_step` | When |
 | --- | --- |
-| `refresh` | A workspace of the `principal` for the pull request [holds a merge](#refresh): `refresh` returns it, and [`resolve`](#resolve) ends it. Or, on GitHub, the pull request has a conflict (`mergeable` is `false`). |
+| `refresh` | A workspace of the `principal` for the pull request [holds a merge](#refresh): `refresh` returns it, and [`resolve`](#resolve) ends it. Or the pull request has a conflict: on GitHub `mergeable` is `false`, on Forgejo pr-guard [found it itself](#conflicts-on-forgejo). |
 | `fix_checks` | A required check failed. |
 | `address_review` | A review asks for changes, is not dismissed, and its author did not approve or ask for changes later, also not in a review that is dismissed now. A comment does not replace it. A review of the current head is answered only by a review of that head. After a push it still counts, unless a review of its author was requested again. |
 | `release_hold` | Nothing above, and the `principal` has a [hold](#holds) on the pull request. |
@@ -874,17 +874,32 @@ permission to merge.
   only `refresh`, `fix_checks` and `address_review` still appear.
 - On GitHub, `release_hold` does not occur. `workflow_status` reads no holds and no
   labels there, so a pull request with a label that holds it can get `ask_maintainer`.
-- On Forgejo, `refresh` occurs only for a held merge: Forgejo does not say which pull
-  request has a conflict.
 
 `next_step` is absent for a closed or merged pull request, and if pr-guard cannot read all
 reviews and checks. On GitHub, it is also absent while GitHub computes whether there is a
 conflict. On Forgejo, it is absent while Forgejo does not say that the pull request can be
-merged without a conflict, unless a workspace holds the merge. That is so for a conflict,
-while Forgejo still looks for one and for **every draft**. It is also absent while the ref
+merged without a conflict, unless a workspace holds the merge or pr-guard
+[found the conflict](#conflicts-on-forgejo). That is so while Forgejo still looks for a
+conflict and for **every draft**. With the same two exceptions, it is also absent while the ref
 `refs/pull/<number>/head` is not at the head of the pull request, for example right after
 a push. This check does not catch every case: for a moment after a push, the step on
 Forgejo can still use the conflict state and the time of the earlier head.
+
+#### Conflicts on Forgejo
+
+Forgejo does not say why a pull request cannot be merged. So pr-guard plans the merge of
+the target branch itself, as [`refresh`](#refresh) does, and gives `refresh` only if that
+merge has a conflict. It does this for an open pull request into `target_branch` that is
+not a draft and for which the `principal` has a workspace. **For every other pull
+request, a conflict gives no `next_step`**, and `wait_event` with `until` does not end on
+it.
+
+- The plan needs Git and the clone in `state_dir`. It takes no lock and changes no
+  workspace. It adds only Git objects to the clone.
+- It takes 30 seconds at most, less in a short wait. If it fails, the `next_step` stays
+  absent. The reason is not in the reply.
+- `wait_event` reads the target branch each time. It fetches and plans again only for
+  another head or target commit, and after a failure not for 5 minutes.
 
 ### Required checks
 
