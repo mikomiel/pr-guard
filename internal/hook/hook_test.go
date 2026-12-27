@@ -161,6 +161,42 @@ func TestTexts(t *testing.T) {
 	}
 }
 
+// Files that are in no commit are the changes of one that is none.
+func TestFiles(t *testing.T) {
+	f := newFixture(t)
+	c := script(`cat >"$OUT/stdin"; cp -R . "$OUT/copy"; ` + passed)
+	files := []File{{"d/a", "100644", []byte("one\x00")}, {"l", "120000", []byte("target")}, {"b", "100755", []byte("one\x00")}}
+	if res, err := f.Files(t.Context(), c, files); err != nil || !res.Passed {
+		t.Fatal(res, err)
+	}
+	var req request
+	if err := json.Unmarshal([]byte(f.read("stdin")), &req); err != nil {
+		t.Fatal(err)
+	}
+	if len(req.Commits) != 1 || req.Commits[0].ID != strings.Repeat("0", 40) || len(req.Commits[0].Changes) != 3 ||
+		f.read("copy/"+req.Commits[0].File) != "" {
+		t.Fatalf("%+v", req)
+	}
+	for i, got := range req.Commits[0].Changes {
+		if got.Path != files[i].Path || got.Mode != files[i].Mode || f.read("copy/"+got.File) != string(files[i].Content) ||
+			got.File != "files/"+got.ID {
+			t.Errorf("%+v", got)
+		}
+	}
+	defer func(changes, bytes int) { maxChanges, maxBytes = changes, bytes }(maxChanges, maxBytes)
+	maxChanges, maxBytes = 2, 14
+	for name, files := range map[string][]File{
+		"none":     nil,
+		"too many": files,
+		"too much": {{"a", "100644", []byte("0123456789abcde")}},
+		"a name":   {{"\xff", "100644", nil}},
+	} {
+		if res, err := f.Files(t.Context(), script(passed), files); err == nil || res.Passed {
+			t.Errorf("%s: %+v, %v", name, res, err)
+		}
+	}
+}
+
 // TestBackend is pr-guard in TestCheckHoldsTheLock. It does nothing by itself.
 func TestBackend(t *testing.T) {
 	dir := os.Getenv("HOOK_BACKEND")

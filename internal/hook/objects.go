@@ -3,6 +3,7 @@ package hook
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"errors"
 	"fmt"
 	"io"
@@ -88,6 +89,46 @@ func writeTexts(dir string, texts []Text, req *request) error {
 		}
 		req.Texts = append(req.Texts, text{t.Field, file})
 	}
+	return nil
+}
+
+// File is a file that is in no commit, such as one of an archive.
+type File struct {
+	Path, Mode string
+	Content    []byte // Of a link, its target.
+}
+
+// noCommit is the ID of the one entry that holds such files.
+const noCommit = "0000000000000000000000000000000000000000"
+
+// writeFiles writes files to dir as the changes of one commit that is none, so
+// that a command finds them where it finds the files of commits.
+func writeFiles(dir string, files []File, req *request) error {
+	if len(files) == 0 || len(files) > maxChanges {
+		return errors.New("there are no files or too many")
+	}
+	if err := errors.Join(layout(dir), os.WriteFile(filepath.Join(dir, "commits", noCommit), nil, 0400)); err != nil {
+		return err
+	}
+	next := commit{noCommit, "commits/" + noCommit, []change{}}
+	total, seen := 0, map[string]bool{}
+	for _, f := range files {
+		if !utf8.ValidString(f.Path) {
+			return errors.New("a path is not valid UTF-8")
+		}
+		if total += len(f.Content); total > maxBytes {
+			return errors.New("the files are too large")
+		}
+		id := fmt.Sprintf("%x", sha1.Sum(append(fmt.Appendf(nil, "blob %d\x00", len(f.Content)), f.Content...)))
+		if !seen[id] {
+			seen[id] = true
+			if err := os.WriteFile(filepath.Join(dir, "files", id), f.Content, 0400); err != nil {
+				return err
+			}
+		}
+		next.Changes = append(next.Changes, change{f.Path, f.Mode, id, "files/" + id})
+	}
+	req.Commits = append(req.Commits, next)
 	return nil
 }
 

@@ -98,6 +98,11 @@ func (r *Runner) Texts(ctx context.Context, c Check, texts []Text) (Result, erro
 	return r.run(ctx, c, func(dir string, req *request) error { return writeTexts(dir, texts, req) })
 }
 
+// Files is Run for files that are in no commit, at least one.
+func (r *Runner) Files(ctx context.Context, c Check, files []File) (Result, error) {
+	return r.run(ctx, c, func(dir string, req *request) error { return writeFiles(dir, files, req) })
+}
+
 func (r *Runner) run(ctx context.Context, c Check, fill func(string, *request) error) (Result, error) {
 	res, err := r.start(ctx, c, fill)
 	if err != nil {
