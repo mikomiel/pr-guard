@@ -123,9 +123,7 @@ func cleanOne(ctx context.Context, git *gitcmd.Runner, records *store.Dir, work 
 	if entry.cut(now) && lock.Write(recordVersion, entry) != nil {
 		return keep(entry.Repository, "cannot update the workspace record", true)
 	}
-	if entry.Holder != "" && entry.LeaseEnd.After(now) {
-		return keep(entry.Repository, "a connection holds a live lease", false)
-	}
+	live := entry.Holder != "" && entry.LeaseEnd.After(now)
 
 	wctx, cancel := context.WithTimeout(ctx, createLimit)
 	defer cancel()
@@ -141,9 +139,11 @@ func cleanOne(ctx context.Context, git *gitcmd.Runner, records *store.Dir, work 
 			clone:      filepath.Join(stateDir, "clones", entry.Repository+".git"),
 			requireOwn: true,
 		}
-		if entry.Removal.Root != inode(dirInfo) {
+		if entry.Removal.Delete && entry.Removal.Root != inode(dirInfo) {
 			return keep(entry.Repository, errCleanupIncomplete, true)
 		}
+		// Deletion is already committed and the workspace is moved away, so a
+		// lease claimed in between does not stop cleanup from finishing it.
 		if entry.Removal.Delete && j.location(handle) == "" {
 			if err := j.free(wctx, j.away()); err != nil {
 				if ctx.Err() != nil {
@@ -160,6 +160,12 @@ func cleanOne(ctx context.Context, git *gitcmd.Runner, records *store.Dir, work 
 			}
 			return &retired, nil, false, nil
 		}
+		if live {
+			return keep(entry.Repository, "a connection holds a live lease", false)
+		}
+		if entry.Removal.Root != inode(dirInfo) {
+			return keep(entry.Repository, errCleanupIncomplete, true)
+		}
 		if !j.restore() {
 			return keep(entry.Repository, errMoved.Error(), true)
 		}
@@ -167,6 +173,9 @@ func cleanOne(ctx context.Context, git *gitcmd.Runner, records *store.Dir, work 
 		if lock.Write(recordVersion, entry) != nil {
 			return keep(entry.Repository, errCleanupIncomplete, true)
 		}
+	}
+	if live {
+		return keep(entry.Repository, "a connection holds a live lease", false)
 	}
 
 	switch {

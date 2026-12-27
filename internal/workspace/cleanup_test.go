@@ -605,7 +605,8 @@ func TestCleanAfterKill(t *testing.T) {
 	}
 	f.gone(busy, res.Removed[0], nil)
 
-	// Killed after Delete is set, then claimed with a new file written into the moved directory.
+	// Killed after Delete is set, then claimed: deletion is already committed
+	// and the directory is moved away, so cleanup finishes removing it.
 	claimedProven, claimedProvenDir := f.lane()
 	f.landMerge(claimedProvenDir, "clp.txt", "clp\n")
 	f.releaseLease(claimedProven)
@@ -613,25 +614,38 @@ func TestCleanAfterKill(t *testing.T) {
 	if got, err := Claim(f.state, "agent", "new-holder", claimedProven); err != nil || !got.Unresolved {
 		t.Fatalf("claim after proven kill: %+v %v", got, err)
 	}
-	provenMoved := filepath.Join(f.setup.WorkspaceDir, "."+claimedProven+".removing")
-	newFile := filepath.Join(provenMoved, "new.txt")
-	f.do(os.WriteFile(newFile, []byte("keep\n"), 0o600))
-	provenBefore := f.record(claimedProven)
+	res, err = f.clean(f.cleanHooks(nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Removed) != 1 || res.Removed[0].Handle != claimedProven {
+		t.Fatalf("claimed after proven kill not removed: removed=%+v kept=%+v", res.Removed, res.Kept)
+	}
+	f.gone(claimedProven, res.Removed[0], nil)
+
+	// Killed after Delete is set with the directory still in place (lost rename),
+	// then claimed: cleanup keeps it because of the live lease.
+	lostRename, lostRenameDir := f.lane()
+	f.landMerge(lostRenameDir, "lr.txt", "lr\n")
+	f.releaseLease(lostRename)
+	f.killClean("proven")
+	f.do(os.Rename(filepath.Join(f.setup.WorkspaceDir, "."+lostRename+".removing"), lostRenameDir))
+	if got, err := Claim(f.state, "agent", "new-holder", lostRename); err != nil || !got.Unresolved {
+		t.Fatalf("claim after lost rename kill: %+v %v", got, err)
+	}
+	lostBefore := f.record(lostRename)
 	res, err = f.clean(f.cleanHooks(nil, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(res.Removed) != 0 {
-		t.Fatalf("claimed after proven kill removed: %+v", res.Removed)
+		t.Fatalf("lost rename claimed after proven kill removed: %+v", res.Removed)
 	}
-	k = findKept(t, res, claimedProven)
+	k = findKept(t, res, lostRename)
 	if k.Failed || k.Reason != "a connection holds a live lease" {
-		t.Errorf("claimed after proven kill: %+v", k)
+		t.Errorf("lost rename claimed after proven kill: %+v", k)
 	}
-	if raw, err := os.ReadFile(newFile); err != nil || string(raw) != "keep\n" {
-		t.Errorf("new file lost after proven kill claim: raw=%q err=%v", raw, err)
-	}
-	if !reflect.DeepEqual(f.record(claimedProven), provenBefore) {
-		t.Errorf("claimed proven record changed: got %+v, want %+v", f.record(claimedProven), provenBefore)
+	if !reflect.DeepEqual(f.record(lostRename), lostBefore) {
+		t.Errorf("lost rename record changed: got %+v, want %+v", f.record(lostRename), lostBefore)
 	}
 }

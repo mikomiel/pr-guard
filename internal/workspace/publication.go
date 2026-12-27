@@ -41,12 +41,11 @@ func begun(stateDir, workspaceDir, principal, label, handle string, refresh bool
 	if p.turn, err = beginWrite(records, principal, label, handle); err != nil {
 		return nil, err
 	}
-	if entry := p.turn.entry; entry.Inode == 0 || entry.Unresolved && entry.Publication == nil || entry.Merge != nil && !refresh {
+	entry := p.turn.entry
+	if entry.Inode == 0 || entry.Removal != nil || entry.Unresolved && entry.Publication == nil || entry.Merge != nil && !refresh {
 		return nil, entry.pending()
 	}
-	if p.View, err = Look(stateDir, workspaceDir, principal, handle); err != nil {
-		return nil, err
-	}
+	p.View = newView(stateDir, workspaceDir, principal, handle, entry)
 	return p, nil
 }
 

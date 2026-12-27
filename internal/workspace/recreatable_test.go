@@ -174,7 +174,7 @@ func TestRetireRecreatableMixed(t *testing.T) {
 func TestRetireRecreatableLate(t *testing.T) {
 	f := newRecreatable(t, "node_modules")
 	defer func() { step = func(string) {} }()
-	for _, at := range []string{"recorded", "detached", "noted"} {
+	for _, at := range []string{"recorded", "detached", "saved"} {
 		handle, dir, snapshot := f.dirty()
 		f.put(dir, "node_modules/a")
 		before := f.record(handle)

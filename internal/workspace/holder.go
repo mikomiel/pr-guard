@@ -250,12 +250,18 @@ func Occupy(stateDir, workspaceDir, principal, handle string) (*store.Lock, stri
 	}
 	path := ""
 	entry, err := owned(records, principal, handle)
-	if err == nil && entry.Merge != nil && entry.Merge.Conflicts != nil {
-		err = ErrHeldMerge
-	}
 	if err == nil {
-		if path = location(workspaceDir, handle, entry); path == "" {
-			err = ErrNoDirectory
+		switch {
+		case entry.Merge != nil && entry.Merge.Conflicts != nil:
+			err = ErrHeldMerge
+		case entry.Merge != nil:
+			err = ErrMerging
+		case entry.Removal != nil:
+			err = ErrUnprepared
+		default:
+			if path = location(workspaceDir, handle, entry); path == "" {
+				err = ErrNoDirectory
+			}
 		}
 	}
 	if err != nil {

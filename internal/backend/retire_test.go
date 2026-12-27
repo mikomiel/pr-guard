@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/store"
 )
 
@@ -417,5 +418,46 @@ func TestRetireArchiveDays(t *testing.T) {
 	f.stays(f.retire("one"), `"local_changes"`)
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Error("not removed after archive_days:", err)
+	}
+}
+
+// An interrupted retire on a published workspace refuses all five write
+// operations with unresolved (never busy).
+func TestInterruptedRetirePublishedWritesUnresolved(t *testing.T) {
+	f := newHolding(t)
+	req := contract.PublishRequest{Handle: f.handle, Base: f.base, ExpectedTip: f.head, Snapshot: strings.Repeat("a", 64)}
+	path := filepath.Join(f.publishing.state, "workspaces", f.handle+".json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"unresolved":false`) {
+		t.Fatalf("unexpected record: %s", raw)
+	}
+	updated := strings.Replace(string(raw), `"unresolved":false`, `"unresolved":true,"removal":{"kept":[],"root":1}`, 1)
+	if err := os.WriteFile(path, []byte(updated), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	calls := map[string]func() string{
+		"publish": func() string { return f.publish("one", req) },
+		"refresh": func() string { return f.refresh() },
+		"resolve": func() string {
+			return call(t, f.loaded(), "one", "resolve", `{"handle":"`+f.handle+`","step":"abort"}`)
+		},
+		"hold": func() string {
+			return call(t, f.loaded(), "one", "hold", `{"handle":"`+f.handle+`","head":"`+f.head+`"}`)
+		},
+		"release_hold": func() string {
+			return call(t, f.loaded(), "one", "release_hold", `{"handle":"`+f.handle+`","head":"`+f.head+`","hold":1}`)
+		},
+	}
+	for name, fn := range calls {
+		got := fn()
+		if !strings.Contains(got, `"outcome":"refused"`) || !strings.Contains(got, `"reason":"unresolved"`) {
+			t.Errorf("%s: got %s, want refused unresolved", name, got)
+		}
+		if strings.Contains(got, `"busy"`) {
+			t.Errorf("%s: unexpectedly busy: %s", name, got)
+		}
 	}
 }
