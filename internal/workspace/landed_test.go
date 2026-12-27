@@ -179,6 +179,14 @@ func TestLandedByHistory(t *testing.T) {
 	r.check(Ancestor, two, start, merged)
 	r.check(Ancestor, two, start, r.commit(base, merged)) // Reverted, still in the history.
 
+	// The target has all that is left of the work, but not what it took back.
+	odd := r.commit(files{"a": "1", "t": "1", "line\nbreak": "1"}, start)
+	r.check(NotLanded, r.commit(files{"a": "2", "t": "1"}, odd), start, r.commit(files{"a": "2", "t": "1"}, start))
+	extra := r.commit(files{"a": "2", "t": "2", "x": "1"}, one, moved) // Only the merge adds x.
+	r.check(NotLanded, r.commit(files{"a": "2", "t": "2"}, extra), start, r.commit(files{"a": "2", "t": "2"}, moved))
+	// An earlier version of a path that landed is no work of its own.
+	r.check(SameResult, r.commit(files{"a": "3", "t": "1"}, one), start, r.commit(files{"a": "3", "t": "1"}, start))
+
 	rebased := r.commit(files{"a": "2", "t": "2"}, moved)
 	rebased = r.commit(files{"a": "2", "b": "1", "t": "2"}, rebased)
 	r.check(SameResult, two, start, rebased)

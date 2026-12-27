@@ -21,7 +21,7 @@ const (
 	// branch, so there is no work that could have landed.
 	NoOwnCommits
 	Ancestor   // The commit is in the history of the target tip.
-	SameResult // The target tip has the same result for every changed path.
+	SameResult // The target tip has the same result for every path that the work changed.
 )
 
 // Landed is true only for work that is proven to be in the target branch.
@@ -110,6 +110,19 @@ func ProveLanded(ctx context.Context, run *gitcmd.Runner, dir string, c Commits)
 	differs, err := diff(c.Head, c.Target)
 	if err != nil {
 		return Unknown, err
+	}
+	// Also a commit before the last one can hold work: a path that it changed and a
+	// later one put back. The target can lack it, and nothing else says so. For a
+	// merge, these are only the paths that differ from every parent.
+	out, err = git("", "log", "-z", "--format=", "-c", "--name-only", "--no-renames",
+		"--ignore-submodules=none", c.Head, "^"+c.Target)
+	if err != nil {
+		return Unknown, err
+	}
+	for path := range strings.SplitSeq(out, "\x00") {
+		if _, ok := changed[path]; path != "" && !ok {
+			return NotLanded, nil
+		}
 	}
 	// The directories that the work added files to.
 	filled := map[string]bool{}

@@ -322,6 +322,20 @@ func TestRetireCommits(t *testing.T) {
 	got, err = f.retire(handle, nil)
 	f.gone(handle, got, err)
 
+	// A squash too, but an earlier commit has a file that the target never got.
+	handle, dir = f.lane()
+	f.do(os.WriteFile(filepath.Join(dir, "draft"), []byte("only here"), 0o600))
+	f.plain(dir, "add", "draft")
+	f.commit(dir, "with a draft")
+	f.plain(dir, "rm", "--quiet", "draft")
+	f.commit(dir, "squashed again")
+	f.do(os.WriteFile(filepath.Join(f.seed, "note"), []byte("squashed again"), 0o600))
+	f.plain(f.seed, "add", "note")
+	f.push()
+	before := f.record(handle)
+	_, err = f.retire(handle, nil)
+	f.whole(handle, before, err, "exists only in this workspace")
+
 	handle, dir = f.lane()
 	f.commit(dir, "merged as it is")
 	f.plain(dir, "push", "--quiet", remote, "HEAD:main")

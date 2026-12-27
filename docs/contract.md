@@ -1139,7 +1139,9 @@ landed) if after a fresh fetch one of these is true:
   differs between the commit and its merge base with the target tip. This covers a
   squash. A change that was reverted, landed only in part or followed by another edit of
   the same path is not proven. Without a changed path there is no proof either: the
-  earlier commits can hold work that the last one took back.
+  earlier commits can hold work that the last one took back. The built-in backend looks
+  for this at each path: if a commit of the work changed one and a later commit put it
+  back, there is no proof. An earlier version of a path that landed needs none.
 
 The state of a pull request, a tag, another ref or similar content proves nothing. A
 failed fetch, a missing object or an unclear history means that the work has not landed.
