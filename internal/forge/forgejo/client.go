@@ -48,7 +48,10 @@ type Client struct {
 	http  *http.Client
 }
 
-var _ forge.Reader = (*Client)(nil)
+var (
+	_ forge.Reader     = (*Client)(nil)
+	_ forge.BaseReader = (*Client)(nil)
+)
 
 // New checks the address and the token. It sends no request.
 func New(base, secret string) (*Client, error) {
@@ -209,6 +212,49 @@ func (c *Client) Pulls(ctx context.Context, repo, head, base string) ([]forge.Pu
 			}
 		}
 		found = append(found, pull)
+	}
+	return found, nil
+}
+
+// PullsInto reads the open pull requests into base with one request: a read in
+// pages can lose a row without a change of the count. More than one page of them
+// is an error. A server can ignore the base filter, so each entry is compared
+// again.
+func (c *Client) PullsInto(ctx context.Context, repo, base string) ([]forge.Pull, error) {
+	const what = "pull requests into a branch"
+	parts, err := split(repo)
+	if err != nil || base == "" {
+		return nil, errors.New("read " + what + ": bad repository name or branch")
+	}
+	path := c.base.JoinPath("api/v1/repos", parts[0], parts[1], "pulls")
+	path.RawQuery = url.Values{"state": {"open"}, "base": {base},
+		"page": {"1"}, "limit": {strconv.Itoa(pageSize)}}.Encode()
+	var reply *[]*pullEntry
+	header, err := c.get(ctx, what, path, &reply)
+	if err != nil {
+		return nil, err
+	}
+	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
+	// The server can give smaller pages than asked: only the count shows that
+	// this is the whole list.
+	if reply == nil || header.Get("X-Total-Count") != strconv.Itoa(len(*reply)) {
+		return nil, invalid
+	}
+	var found []forge.Pull
+	for _, e := range *reply {
+		if e == nil || e.Base.Ref == "" {
+			return nil, invalid
+		}
+		if e.Base.Ref != base {
+			continue
+		}
+		pull, ok := e.pull()
+		if !ok {
+			return nil, invalid
+		}
+		if pull.State == contract.StateOpen {
+			found = append(found, pull)
+		}
 	}
 	return found, nil
 }
