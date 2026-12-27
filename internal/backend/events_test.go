@@ -5,9 +5,12 @@ package backend
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,7 +23,9 @@ import (
 // fakeRun is a run of one commit. Its jobs have one letter as their name.
 type fakeRun struct {
 	commit, ref string
-	jobs        []*fakeAttempt
+	// action is that of the event of the run.
+	action string
+	jobs   []*fakeAttempt
 }
 
 type fakeAttempt struct {
@@ -74,9 +79,14 @@ func (f *waitForge) rows(entries []fakeEntry) []map[string]any {
 // number and 40.
 func (f *waitForge) serveRuns(w http.ResponseWriter, r *http.Request, path string) {
 	number, _ := strconv.Atoi(r.URL.Query().Get("run_number"))
+	if r.URL.Query().Has("head_sha") { // No run is later than the closing one.
+		io.WriteString(w, `{"total_count":0,"workflow_runs":[]}`)
+		return
+	}
 	if run := f.runs[number]; path == "actions/runs" && run != nil {
-		fmt.Fprintf(w, `{"workflow_runs":[{"id":%d,"index_in_repo":%d,"commit_sha":%q,"prettyref":%q}]}`,
-			40+number, number, run.commit, run.ref)
+		fmt.Fprintf(w, `{"workflow_runs":[{"id":%d,"index_in_repo":%d,"workflow_id":"ci.yml","commit_sha":%q,"prettyref":%q,`+
+			`"trigger_event":"pull_request","event_payload":"{\"action\":\"%s\"}"}]}`,
+			40+number, number, run.commit, run.ref, run.action)
 		return
 	}
 	var id int
@@ -184,6 +194,51 @@ func TestWaitForCompletions(t *testing.T) {
 	}
 	if cursorMark("Owner/Name", 7, nextHead) != cursorMark("owner/name", 7, nextHead) {
 		t.Error("the case of a repository name changes the cursor")
+	}
+}
+
+// Until the closing run is read, its skipped result is no event and does not
+// end a wait until settled: the result below can take its place.
+func TestWaitClosingNotRead(t *testing.T) {
+	shortPolls(t, time.Millisecond)
+	const name = "CI / a (pull_request)"
+	closed := func(t *testing.T, code int) (*waitForge, *config.Config) {
+		f, _ := newWaitForge(t, nil)
+		f.addRun(1, "a")
+		f.start(1, 0)
+		f.end(1, 0, "success")
+		f.addRun(2, "a")
+		f.runs[2].action = "closed"
+		f.end(2, 0, "skipped")
+		var failed atomic.Bool // Only the first read of a run fails.
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Has("run_number") && !failed.Swap(true) {
+				w.WriteHeader(code)
+				return
+			}
+			f.serve(w, r)
+		}))
+		t.Cleanup(server.Close)
+		cfg, _ := load(t, strings.Replace(forgeFile(server.URL, "%TOKEN%"), `"test", "build"`, `"`+name+`"`, 1))
+		return f, cfg
+	}
+	f, cfg := closed(t, http.StatusBadGateway)
+	wantEvent(t, cfg, 0, 41, 1)
+	if f.n != 2 {
+		t.Errorf("%d reads of the pull request", f.n)
+	}
+	f, cfg = closed(t, http.StatusBadGateway)
+	if got := waited(t, cfg, settle); got != eventReply(head, "settled", 0) || f.n != 2 {
+		t.Errorf("%s after %d reads", got, f.n)
+	}
+	_, cfg = closed(t, http.StatusTooManyRequests)
+	if got := waited(t, cfg, settle); got != refused {
+		t.Error(got)
+	}
+	// The step of a single read still counts the skipped result.
+	_, cfg = closed(t, http.StatusBadGateway)
+	if got := ask(t, cfg, "workflow_status", `{"pull_request":7}`); !strings.Contains(got, `"next_step":"ask_maintainer"`) {
+		t.Error(got)
 	}
 }
 

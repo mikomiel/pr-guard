@@ -140,7 +140,7 @@ func isSettled(ctx context.Context, cfg *config.Config, reader forge.Reader, rep
 		return true, nil
 	}
 	state, err := pullState(ctx, cfg, reader, repository, pull, rev, token)
-	return state.NextStep != "" && state.NextStep != contract.NextWait, err
+	return err == nil && state.NextStep != "" && state.NextStep != contract.NextWait, err
 }
 
 // A cursor is the ID of the status entry that ended a job, below a mark of the
@@ -170,8 +170,16 @@ func completed(ctx context.Context, reader forge.JobReader, repository config.Re
 	if err != nil {
 		return nil, err
 	}
+	newest := checks.Newest(entries)
+	// An older result can take the place of this one on the next read, and a
+	// later event would move the cursor past it.
+	for _, entry := range newest {
+		if entry.Unread != nil {
+			return nil, entry.Unread
+		}
+	}
 	var ended []forge.Status
-	for _, entry := range checks.Newest(entries) {
+	for _, entry := range newest {
 		if entry.ID > after&maxEntry && entry.Conclusion != contract.ConclusionPending {
 			ended = append(ended, entry)
 		}

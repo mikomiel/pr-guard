@@ -99,7 +99,10 @@ connection.
 - **`publish_requirements`:** different required checks can have the same `name`.
 - **`ci_status`:** `checks` has only the current result of each check. Superseded
   attempts and statuses are left out. Entries with the same `name` are different
-  checks. `run` and `attempt` are both absent if the check has no run.
+  checks. `run` and `attempt` are both absent if the check has no run. A skipped
+  result of a run that only the closing of a pull request started does not replace a
+  finished one, if the forge proves this. This holds for every operation that uses the
+  results.
 
 A backend must also follow these rules:
 

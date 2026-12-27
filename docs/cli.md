@@ -454,12 +454,14 @@ backend process, and the cursor is all that the next one needs.
   shorter than 20 seconds it follows sooner. A `timeout` always comes from a read that
   began at `timeout_ms` or later.
 - A read that fails is tried again. It never becomes `ci_completed` or `settled`. If the
-  run of a result cannot be read, no later result is reported before it.
+  run of a result cannot be read, no later result is reported before it. If the run of
+  a [closing](#required-checks) cannot be read, no result is reported until it is, and
+  `until` does not end on a required check of it.
 - The wait is refused with `backend_unavailable` if the last read of the pull request
-  failed, or without `until` if the last read of the results did. With `until`, a last
-  read of only the reviews or results that failed gives `timeout`. It is refused at once
-  after a rate limit, or if the forge does not permit a read of the pull request, its
-  reviews or its results.
+  failed, or without `until` if the last read of the results or their runs did. With
+  `until`, a last read of only the reviews, results or runs that failed gives `timeout`.
+  It is refused at once after a rate limit, or if the forge does not permit a read of
+  the pull request, its reviews, its results or their runs.
 
 ### Review findings
 
@@ -553,6 +555,15 @@ commit statuses. For GitHub, also read [its rules](#results-on-github).
   This is a text match that another Forgejo version can break. It is tested with
   17.0.5.
 - The commit states `error` and `warning` count as `failure`.
+- Closing a pull request can start runs that only skip jobs. Such a skipped result does
+  not replace an earlier `success`, `failure` or `canceled` of the same name. pr-guard
+  reads the run and needs the action `closed` in it. This is the closing of any pull
+  request with this head. The `pending` results of that run go with it, for example of
+  a job that needs another one. Forgejo writes no new result for a job that is skipped
+  again. So pr-guard also reads the later runs of the same workflow for this head. If
+  one of them is not of a closing, for example after a reopen, the skipped result
+  counts. Every other skipped result counts as the newest one, also if the runs cannot
+  be read.
 - A commit status names neither the pull request nor its base. A result of the same
   commit can come from another pull request.
 - Anyone who may write statuses can set a required name, also to `success`.
