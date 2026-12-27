@@ -21,10 +21,11 @@ import (
 // Tests stop a publication here, as a kill would.
 var publishStep = func(string) {}
 
+// Tests shorten the time that is left after the commit.
+var afterCommit = func(ctx context.Context) context.Context { return ctx }
+
 func publication(ctx context.Context, cfg *config.Config, req request) (contract.Response, error) {
 	handle := func(ctx context.Context, r contract.PublishRequest) contract.Response {
-		ctx, cancel := context.WithTimeout(ctx, config.WriteLimit)
-		defer cancel()
 		res := publishRequest(ctx, cfg, req.Session, r)
 		res.Version = r.Version // Publish compares it with the request.
 		return res
@@ -395,14 +396,21 @@ func (p *publisher) publishNew(ctx context.Context) contract.Response {
 	publishStep("committed")
 
 	d := p.delivery
-	d.Commit = commit
-	tip, err := publish.Push(ctx, d)
+	d.Commit, d.Step = commit, "the commit"
+	tip, err := publish.Push(afterCommit(ctx), d)
 	publishStep("pushed")
 	if err != nil {
 		tell(err.Error())
 	}
 	if errors.Is(err, publish.ErrRefused) || errors.Is(err, publish.ErrDenied) {
 		return withUndo(notSent(err), p.turn.View.Undo(record.Parent))
+	}
+	// Nothing was sent, so this is no uncertain end. The commit stays.
+	if errors.Is(err, publish.ErrNoTime) {
+		res := notSent(err)
+		*res.Problems = append(*res.Problems, contract.ProblemEntry{
+			Message: "The commit is in the workspace. Publish it with empty paths."})
+		return res
 	}
 	// An unconfirmed push leaves the record unresolved.
 	if tip != commit || p.turn.Store(record, false) != nil {

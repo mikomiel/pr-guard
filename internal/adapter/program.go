@@ -30,7 +30,7 @@ const (
 	maxMessage  = 1 << 20 // Request and reply, each.
 	maxStderr   = 64 << 10
 	readLimit   = 5 * time.Minute
-	writeLimit  = config.WriteLimit
+	writeLimit  = config.AdapterWriteLimit
 	waitMargin  = time.Minute     // Beyond the timeout of a wait_event.
 	stopGrace   = 2 * time.Second // Between SIGTERM and SIGKILL.
 	replyGrace  = time.Second     // For a client that reads its last replies slowly.

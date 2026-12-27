@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -283,6 +284,16 @@ func TestWriteRunsToItsEnd(t *testing.T) {
 			if r := p.prepare(t.Context(), Identity{}, prepare); r.Outcome != contract.Refused || r.Reason != contract.BackendUnavailable {
 				t.Errorf("prepare after the stop: %+v", r)
 			}
+		}
+	}
+}
+
+// The built-in backend must answer before the adapter stops it, also if its own
+// budget ends during a read of the remote branch.
+func TestBackendAnswersInsideTheWriteLimit(t *testing.T) {
+	for _, op := range []contract.Operation{contract.OpPrepare, contract.OpClaim, contract.OpPublish} {
+		if limit := timeLimit(op, 0); limit-config.WriteLimit < config.ReadLimit {
+			t.Errorf("%s: the budget %v is not below the limit %v", op, config.WriteLimit, limit)
 		}
 	}
 }

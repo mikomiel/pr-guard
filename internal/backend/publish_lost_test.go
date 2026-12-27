@@ -59,7 +59,8 @@ func TestPublishLostDescription(t *testing.T) {
 	}
 }
 
-// A stop of the backend process ends the call while the push runs.
+// A stop of the backend process ends the call while the push runs. Nothing is
+// read after it: the adapter kills the process 2 seconds after SIGTERM.
 func TestPublishStoppedDuringPush(t *testing.T) {
 	for _, took := range []bool{false, true} {
 		t.Run(strconv.FormatBool(took), func(t *testing.T) {
@@ -67,12 +68,14 @@ func TestPublishStoppedDuringPush(t *testing.T) {
 			r := f.request()
 			ctx, end := context.WithCancel(context.Background())
 			defer end()
+			var stopped time.Time
 			f.receive = func(take http.Handler, w http.ResponseWriter, request *http.Request) {
 				raw, _ := io.ReadAll(request.Body)
 				if took {
 					request.Body = io.NopCloser(bytes.NewReader(raw))
 					take.ServeHTTP(httptest.NewRecorder(), request)
 				}
+				stopped = time.Now()
 				end()
 				select { // Git is stopped.
 				case <-request.Context().Done():
@@ -91,13 +94,16 @@ func TestPublishStoppedDuringPush(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if late := time.Since(stopped); late >= 2*time.Second {
+				t.Errorf("ended %v after the stop", late)
+			}
 			head := f.out("-C", f.dir, "rev-parse", "HEAD")
 			want(t, out.String(), `"outcome":"uncertain"`, `"commit":"`+head+`"`)
 			// Nothing repeats the push or opens the pull request by itself.
 			if f.pushes != 1 || len(f.pulls) != 0 || (f.remote() == head) != took {
 				t.Error(f.pushes, f.pulls, f.remote())
 			}
-			want(t, f.lanes(), `"unresolved":`+strconv.FormatBool(!took))
+			want(t, f.lanes(), `"unresolved":true`)
 			f.receive = nil
 			if !took {
 				f.pushes = 0

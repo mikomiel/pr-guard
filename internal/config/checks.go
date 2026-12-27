@@ -17,16 +17,22 @@ const SecretScanOff = "off"
 // MaxCheckName is in characters. A refusal holds the name.
 const MaxCheckName = 100
 
-// The time of one write. The adapter stops it after WriteLimit.
+// The times of one write.
 const (
-	WriteLimit = 10 * time.Minute
+	// The adapter stops a write after AdapterWriteLimit.
+	AdapterWriteLimit = 10 * time.Minute
+	// WriteLimit is the budget of the built-in backend for one write. It ends
+	// first, so that the backend itself answers.
+	WriteLimit = AdapterWriteLimit - 30*time.Second
 	PushLimit  = 5 * time.Minute
 	ReadLimit  = 30 * time.Second // Of one read of the remote branch.
 	// For tokens, fetch, commit, pull request and the stop of each check.
-	writeMargin = 90 * time.Second
-	// The checks of one repository get the rest, 2m: 10m - 5m push - 3 reads - 90s.
-	// The reads are before the checks, after them and after the push.
-	checksLimit = WriteLimit - PushLimit - 3*ReadLimit - writeMargin
+	writeMargin = 30 * time.Second
+	// The checks of one publication get the rest, 3m. They must leave the time
+	// of the push and of one read before and after it.
+	checksLimit = WriteLimit - PushLimit - 2*ReadLimit - writeMargin
+	// A publication runs each check before the commit and before the push.
+	checkRuns = 2
 )
 
 const defaultCheckTime = 30 * time.Second
@@ -94,7 +100,7 @@ func parseChecks(value any) ([]Check, error) {
 		}
 		check := Check{Name: name, Command: args, Limit: defaultCheckTime}
 		if value, found := entry["timeout_seconds"]; found {
-			most := int64(checksLimit / time.Second)
+			most := int64(checksLimit / checkRuns / time.Second)
 			seconds, ok := value.(int64)
 			if !ok || seconds < 1 || seconds > most {
 				return nil, fmt.Errorf("key timeout_seconds%s must be a number from 1 to %d", where, most)
@@ -133,19 +139,19 @@ func parseScan(entry map[string]any, where string, checks []Check, r *Repository
 		}
 		r.SecretScan = name
 	}
-	// The scan runs twice: on the text of a publication before it is written,
-	// and on the new commits.
+	// The scan also judges the text of a publication, before all of that.
 	var total time.Duration
 	for _, c := range checks {
 		if slices.Contains(r.Checks, c.Name) {
-			total += c.Limit
+			total += checkRuns * c.Limit
 			if c.Name == r.SecretScan {
 				total += c.Limit
 			}
 		}
 	}
 	if total > checksLimit {
-		return fmt.Errorf("key checks%s: the time limits, with that of secret_scan twice, add up to more than %d seconds", where, int(checksLimit/time.Second))
+		return fmt.Errorf("key checks%s: one publication can run each check twice and secret_scan three times; "+
+			"counted so, the time limits add up to more than %d seconds", where, int(checksLimit/time.Second))
 	}
 	return nil
 }
