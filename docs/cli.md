@@ -136,10 +136,12 @@ processes, and you can try it with one request on stdin.
 
 With `--config`, `mcp` offers only the [workspace tools](contract.md#workspace-operations)
 that the built-in backend implements: `prepare`, `claim`, `preview`, `publish`, `refresh`,
-`hold`, `release_hold` and `retire`. They appear also without
-[`forge.hold_label`](#forge), and `hold` and `release_hold` are then refused. `doctor`
-reports `backend` as `program`. Its `ok` shows that the backend process answers, not that
-a forge works.
+`hold`, `release_hold` and `retire`. `publish` and `refresh` can push, so they appear
+only if at least one repository has a [`secret_scan`](#checks), also `"off"`. `mcp` reads
+the file for this once, when it starts, so restart it after your first `secret_scan`. The
+others appear also without [`forge.hold_label`](#forge), and `hold` and `release_hold` are
+then refused. `doctor` reports `backend` as `program`. Its `ok` shows that the backend
+process answers, not that a forge works.
 
 ### Workspaces
 

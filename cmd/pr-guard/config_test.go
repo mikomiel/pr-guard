@@ -77,13 +77,45 @@ func TestBuiltInCommands(t *testing.T) {
 			t.Errorf("%v: exit %d, stdout %q, stderr %q", tc.args, code, out.String(), diag.String())
 		}
 	}
-	var out, diag bytes.Buffer
-	if code := runCLI(t.Context(), []string{"tools", "--config", path}, nil, &out, &diag, nil); code != 0 ||
-		strings.Count(out.String(), `"name":"lanes"`) != 1 || strings.Count(out.String(), `"name":"prepare"`) != 1 ||
-		strings.Count(out.String(), `"name":"claim"`) != 1 || strings.Count(out.String(), `"name":"preview"`) != 1 ||
-		strings.Count(out.String(), `"name":"publish"`) != 1 || strings.Count(out.String(), `"name":"hold"`) != 1 ||
-		strings.Count(out.String(), `"name":"release_hold"`) != 1 || strings.Count(out.String(), `"name":"retire"`) != 1 {
-		t.Errorf("tools: exit %d, stdout %q", code, out.String())
+}
+
+// publish and refresh are offered only if a repository has a choice about the
+// secret scan.
+func TestBuiltInTools(t *testing.T) {
+	const head = `version = 1
+[forge]
+kind = "forgejo"
+url = "https://forge.example"
+token = { file = "/etc/pr-guard/token" }
+[[repositories]]
+alias = "sample"
+repository = "owner/name"
+`
+	const other = `[[repositories]]
+alias = "other"
+repository = "owner/other"
+`
+	for name, tc := range map[string]struct {
+		content string
+		pushes  int
+	}{
+		"no choice":         {head + other, 0},
+		"off":               {head + "secret_scan = \"off\"\n", 1},
+		"one of two":        {head + other + "secret_scan = \"off\"\n", 1},
+		"a file not usable": {head + "secret_scan = \"off\"\ntoken = 1\n", 0},
+	} {
+		path := configFile(t)
+		if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out, diag bytes.Buffer
+		code := runCLI(t.Context(), []string{"tools", "--config", path}, nil, &out, &diag, nil)
+		for tool, count := range map[string]int{"lanes": 1, "prepare": 1, "claim": 1, "preview": 1, "hold": 1,
+			"release_hold": 1, "retire": 1, "publish": tc.pushes, "refresh": tc.pushes} {
+			if code != 0 || strings.Count(out.String(), `"name":"`+tool+`"`) != count {
+				t.Errorf("%s: exit %d, %s is not listed %d times", name, code, tool, count)
+			}
+		}
 	}
 }
 
@@ -98,19 +130,21 @@ func TestBuiltInMCP(t *testing.T) {
 	}
 	defer cs.Close()
 	list, err := cs.ListTools(ctx, nil)
-	if err != nil || len(list.Tools) != len(cases)+8 { // The reads and the workspace tools of the backend.
+	if err != nil || len(list.Tools) != len(cases)+6 { // The reads and the workspace tools of the backend.
 		t.Fatalf("tools: %+v, %v", list, err)
 	}
 	for _, tool := range list.Tools {
 		if !knownRead(contract.Operation(tool.Name)) &&
-			!slices.Contains([]string{"prepare", "claim", "preview", "publish", "refresh", "hold", "release_hold", "retire"}, tool.Name) {
+			!slices.Contains([]string{"prepare", "claim", "preview", "hold", "release_hold", "retire"}, tool.Name) {
 			t.Errorf("unimplemented tool %s", tool.Name)
 		}
 	}
 	// A tool that is not offered is unknown, also with arguments that no contract accepts.
-	for _, args := range []map[string]any{{"repository": "sample"}, {"credentials": "synthetic-marker"}} {
-		if res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "resolve", Arguments: args}); err == nil {
-			t.Errorf("resolve %v: %+v", args, res)
+	for _, name := range []string{"resolve", "publish", "refresh"} { // No repository has a choice to push.
+		for _, args := range []map[string]any{{"repository": "sample"}, {"credentials": "synthetic-marker"}} {
+			if res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args}); err == nil {
+				t.Errorf("%s %v: %+v", name, args, res)
+			}
 		}
 	}
 	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "lanes", Arguments: map[string]any{}})
