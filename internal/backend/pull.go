@@ -149,8 +149,11 @@ func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, rep
 	case state.NextStep == contract.NextRefresh, state.NextStep == contract.NextFixChecks,
 		state.NextStep == contract.NextAddressReview:
 		err = nil
-	// The result that the unread one can hide decides every step below.
-	case err != nil || run != nil:
+	case err != nil:
+		state.NextStep = ""
+	}
+	// The unread result can hide a failure, which comes before every other step.
+	if run != nil && state.NextStep != contract.NextRefresh && state.NextStep != contract.NextFixChecks {
 		state.NextStep = ""
 	}
 	// Also a step that stays is not final then.

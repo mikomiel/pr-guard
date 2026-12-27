@@ -874,9 +874,9 @@ commit statuses. For GitHub, also read [its rules](#results-on-github).
   `pull_request_target` but not by a closing, and can have results of this head, for
   example after a reopen. It also counts if a list does not go back to the run of the
   closing. Every other skipped result counts as the newest one, also if the runs cannot
-  be read. But `next_step` is then absent for a required check, unless it is `refresh`,
-  `fix_checks` or `address_review`. The skipped results of a merge count too: its runs do not name the
-  pull request.
+  be read. But `next_step` is then absent for a required check, unless it is `refresh` or
+  `fix_checks`. The skipped results of a merge count too: its runs do not name the pull
+  request.
 - A commit status names neither the pull request nor its base. A result of the same
   commit can come from another pull request.
 - Anyone who may write statuses can set a required name, also to `success`.

@@ -281,7 +281,10 @@ func TestWaitClosingNotReadSteps(t *testing.T) {
 		f.end(2, 0, "skipped")
 		change(f)
 		f.code["actions/runs"] = http.StatusBadGateway
-		if got := ask(t, cfg, "workflow_status", `{"pull_request":7}`); !strings.Contains(got, `"next_step":"`+step+`"`) {
+		// The unread run can hide a failure, which comes before the review.
+		stays := step == contract.NextFixChecks
+		if got := ask(t, cfg, "workflow_status", `{"pull_request":7}`); !strings.Contains(got, `"outcome":"ok"`) ||
+			strings.Contains(got, `"next_step":"`+step+`"`) != stays || strings.Contains(got, `"next_step"`) != stays {
 			t.Errorf("%s: %s", step, got)
 		}
 		if got := waited(t, cfg, shortly); got != eventReply(head, "timeout", 0) {
