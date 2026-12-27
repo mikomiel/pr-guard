@@ -4,10 +4,7 @@ package backend
 
 import (
 	"bytes"
-	"context"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -132,45 +129,18 @@ func TestPublishStoppedDuringPush(t *testing.T) {
 		t.Run(strconv.FormatBool(took), func(t *testing.T) {
 			f := newPublishing(t)
 			r := f.request()
-			ctx, end := context.WithCancel(context.Background())
-			defer end()
-			var stopped time.Time
-			f.receive = func(take http.Handler, w http.ResponseWriter, request *http.Request) {
-				raw, _ := io.ReadAll(request.Body)
-				if took {
-					request.Body = io.NopCloser(bytes.NewReader(raw))
-					take.ServeHTTP(httptest.NewRecorder(), request)
-				}
-				stopped = time.Now()
-				end()
-				select { // Git is stopped.
-				case <-request.Context().Done():
-				case <-time.After(10 * time.Second):
-					t.Error("the push still runs")
-				}
-				panic(http.ErrAbortHandler)
-			}
 			arguments, err := jsonv2.Marshal(r)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var out bytes.Buffer
-			err = Serve(f.loaded(), strings.NewReader(`{"version":1,"session":"one","operation":"publish","arguments":`+
-				string(arguments)+`}`), &out, func() (context.Context, context.CancelFunc) { return ctx, end })
-			if err != nil {
-				t.Fatal(err)
-			}
-			if late := time.Since(stopped); late >= 2*time.Second {
-				t.Errorf("ended %v after the stop", late)
-			}
+			got := f.stopPush(took, "publish", string(arguments))
 			head := f.out("-C", f.dir, "rev-parse", "HEAD")
-			want(t, out.String(), `"outcome":"uncertain"`, `"commit":"`+head+`"`)
+			want(t, got, `"outcome":"uncertain"`, `"commit":"`+head+`"`)
 			// Nothing repeats the push or opens the pull request by itself.
 			if f.pushes != 1 || len(f.pulls) != 0 || (f.remote() == head) != took {
 				t.Error(f.pushes, f.pulls, f.remote())
 			}
 			want(t, f.lanes(), `"unresolved":true`)
-			f.receive = nil
 			if !took {
 				f.pushes = 0
 			}
