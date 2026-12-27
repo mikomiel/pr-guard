@@ -104,6 +104,8 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && path == "pulls":
 		key = "POST pull"
+	case r.Method == http.MethodPost && strings.HasSuffix(path, "/comments"):
+		key, reply = "POST comment", `{"id":9}`
 	case r.Method == http.MethodPost:
 		key, code, reply = "POST label", http.StatusOK, "[]"
 	case r.Method == http.MethodDelete:
@@ -111,9 +113,10 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	// Also with a bad status: only the status may decide.
 	if !f.ignore {
-		if strings.HasSuffix(key, "label") || key == "DELETE" {
+		switch {
+		case strings.HasSuffix(key, "label") || key == "DELETE":
 			f.set = f.after[key]
-		} else {
+		case key != "POST comment":
 			f.pull = f.after[key]
 		}
 		if f.change != nil {
