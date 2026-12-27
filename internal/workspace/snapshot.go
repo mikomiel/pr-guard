@@ -52,6 +52,10 @@ type State struct {
 	Changes  []contract.Change
 	// Files has the content on disk of each changed path, both names of a rename.
 	Files map[string]File
+	// Nested has the path of the ".git" of each nested repository. Each is also
+	// a change. Hidden has the files at or below them, which are no changes.
+	Nested []string
+	Hidden map[string]File
 }
 
 // File is the content of a path as the snapshot saw it. Mode is empty if there
@@ -65,6 +69,7 @@ type File struct {
 // the snapshot. It reads every file and believes no flag or cached file status
 // of the index. It writes nothing and runs no filter. Ignored files are left
 // out, and .gitignore files of the workspace decide what is ignored.
+// Git does not look into a nested repository, so there every file counts.
 //
 // It reads everything twice. Two different results mean that something changed,
 // and so does another size or modification time of a file. A program that writes
@@ -100,6 +105,14 @@ type file struct {
 	stamp string            // Size and time of work. Not part of the snapshot.
 	lfs   bool              // work is an LFS pointer, or attributes that name LFS.
 }
+
+// inGit reports whether a path is, or is below, a ".git".
+func inGit(name string) bool {
+	return slices.ContainsFunc(strings.Split(name, "/"), isGit)
+}
+
+// isGit also matches what a disk that ignores case takes for ".git".
+func isGit(name string) bool { return strings.EqualFold(name, ".git") }
 
 func (f *file) isLink() bool {
 	return f.head.mode == gitlink || slices.ContainsFunc(f.index[:], func(v version) bool { return v.mode == gitlink })
@@ -183,7 +196,7 @@ func observe(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, tip stri
 	for name := range strings.SplitSeq(string(out), "\x00") {
 		ignored[strings.TrimSuffix(name, "/")] = true
 	}
-	disk, err := r.walk(files, ignored)
+	disk, nested, err := r.walk(files, ignored)
 	if err != nil {
 		return State{}, "", err
 	}
@@ -207,15 +220,16 @@ func observe(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, tip stri
 			return State{}, "", Refusal(fmt.Sprintf("sparse checkout is not supported: %.200q is left out", name))
 		}
 	}
-	state, err := r.report(head, tip, files)
+	state, err := r.report(head, tip, files, nested)
 	return state, string(stamps.Sum(nil)), err
 }
 
 // walk lists what is on disk under its exact name, also on a disk that ignores
 // case. Git skips a directory that it cannot read without an error, so pr-guard
-// lists the directories itself.
-func (r *reader) walk(files map[string]*file, ignored map[string]bool) (map[string]fs.FileMode, error) {
+// lists the directories itself. The second result has each nested ".git".
+func (r *reader) walk(files map[string]*file, ignored map[string]bool) (map[string]fs.FileMode, []string, error) {
 	disk := map[string]fs.FileMode{}
+	nested := []string{}
 	seen := 0 // All entries so far.
 	for dirs := []string{"."}; len(dirs) > 0; {
 		dir := dirs[len(dirs)-1]
@@ -224,7 +238,7 @@ func (r *reader) walk(files map[string]*file, ignored map[string]bool) (map[stri
 		// Without O_NONBLOCK, a pipe that replaced the directory would block.
 		d, err := r.root.OpenFile(dir, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 		if err != nil {
-			return nil, unreadable
+			return nil, nil, unreadable
 		}
 		var entries []fs.DirEntry
 		for err == nil && seen+len(entries) <= maxEntries && r.ctx.Err() == nil {
@@ -235,29 +249,32 @@ func (r *reader) walk(files map[string]*file, ignored map[string]bool) (map[stri
 		d.Close()
 		// Each open starts at the root, so a deep tree is slow to walk.
 		if r.ctx.Err() != nil {
-			return nil, r.ctx.Err()
+			return nil, nil, r.ctx.Err()
 		}
 		if seen += len(entries); seen > maxEntries {
-			return nil, Refusal("the workspace has too many files")
+			return nil, nil, Refusal("the workspace has too many files")
 		}
 		if err != io.EOF {
-			return nil, unreadable
+			return nil, nil, unreadable
 		}
 		if f := files[dir]; f != nil && f.isLink() && len(entries) > 0 {
-			return nil, Refusal(fmt.Sprintf("submodules with content are not supported: %.200q", dir))
+			return nil, nil, Refusal(fmt.Sprintf("submodules with content are not supported: %.200q", dir))
 		}
 		for _, entry := range entries {
 			name, kind := path.Join(dir, entry.Name()), entry.Type()
-			if strings.EqualFold(entry.Name(), ".git") {
+			if dir == "." && isGit(entry.Name()) {
 				// The .git file of the workspace itself is not content.
-				if dir == "." && entry.Name() == ".git" && kind.IsRegular() {
+				if entry.Name() == ".git" && kind.IsRegular() {
 					continue
 				}
-				return nil, Refusal(fmt.Sprintf("nested repositories are not supported: %.200q", name))
+				return nil, nil, Refusal("the .git file of the workspace was replaced, ask the operator")
+			}
+			if isGit(entry.Name()) && !inGit(dir) {
+				nested = append(nested, name)
 			}
 			switch {
 			case len(name) > maxPath:
-				return nil, Refusal(fmt.Sprintf("a path is too long: %.200q", name))
+				return nil, nil, Refusal(fmt.Sprintf("a path is too long: %.200q", name))
 			case ignored[name]:
 				continue
 			case kind.IsDir():
@@ -272,7 +289,8 @@ func (r *reader) walk(files map[string]*file, ignored map[string]bool) (map[stri
 			disk[name] = kind
 		}
 	}
-	return disk, nil
+	slices.Sort(nested)
+	return disk, nested, nil
 }
 
 // read hashes a file or the target of a link with bounded memory.
@@ -372,11 +390,15 @@ func letter(a, b version) string {
 
 // report builds the changes and the snapshot. A path that is the same in the
 // commit, in the index and on disk is part of the snapshot through head.
-func (r *reader) report(head, tip string, files map[string]*file) (State, error) {
+func (r *reader) report(head, tip string, files map[string]*file, nested []string) (State, error) {
 	hash := sha256.New()
 	fmt.Fprintf(hash, "%q %q\n", head, tip)
 	changes := []contract.Change{}
-	seen := map[string]File{}
+	seen, hidden := map[string]File{}, map[string]File{}
+	for _, name := range nested {
+		fmt.Fprintf(hash, "nested %q\n", name)
+		changes = append(changes, contract.Change{Status: "??", Path: name})
+	}
 	removed := map[version][]string{} // Removed in the index, by content.
 	var old []string                  // Objects of the commit and the index.
 	var paths strings.Builder         // Changed paths, each with a NUL.
@@ -396,6 +418,10 @@ func (r *reader) report(head, tip string, files map[string]*file) (State, error)
 			return State{}, Refusal(fmt.Sprintf("changes to submodules are not supported: %.200q", name))
 		}
 		fmt.Fprintf(hash, "%q %v %v %v %x\n", name, f.head, f.index, f.work, f.sum)
+		if inGit(name) { // Git never has such a path in a commit or an index.
+			hidden[name] = File{f.work.mode, f.sum}
+			continue
+		}
 		if f.lfs { // Also a changed .gitattributes that is too large to check.
 			return State{}, Refusal(fmt.Sprintf("Git LFS content is not supported: %.200q", name))
 		}
@@ -436,6 +462,7 @@ func (r *reader) report(head, tip string, files map[string]*file) (State, error)
 		}
 	}
 	changes = slices.DeleteFunc(changes, func(c contract.Change) bool { return c.Status == "D " && renamed[c.Path] })
+	slices.SortStableFunc(changes, func(a, b contract.Change) int { return strings.Compare(a.Path, b.Path) })
 	for _, c := range changes {
 		if !fs.ValidPath(c.Path) || c.From != "" && !fs.ValidPath(c.From) {
 			return State{}, Refusal(fmt.Sprintf("a change has a path that is not UTF-8: %.200q", c.Path))
@@ -447,7 +474,7 @@ func (r *reader) report(head, tip string, files map[string]*file) (State, error)
 	if err := r.checkAttributes(head, paths.String()); err != nil {
 		return State{}, err
 	}
-	return State{head, fmt.Sprintf("%x", hash.Sum(nil)), changes, seen}, nil
+	return State{head, fmt.Sprintf("%x", hash.Sum(nil)), changes, seen, nested, hidden}, nil
 }
 
 // checkAttributes refuses a changed path that the commit gives to the LFS
