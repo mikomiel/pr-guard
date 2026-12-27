@@ -25,8 +25,9 @@ names of credential files and what the `secret_scan` refuses. Neither is a proof
 an archive holds no secret. What a person restores from it was written by the agent.
 
 Before the built-in backend retires a workspace, it looks for programs that use the
-files, before it moves the directory and again before it deletes it. It answers `busy`
-if one does or if it cannot tell. That check is not a lock. A program can start after
+files, before it moves the directory and again right after the move, before it writes an
+archive or deletes anything. A repeat that only deletes looks once more. It answers
+`busy` if one does or if it cannot tell. That check is not a lock. A program can start after
 it, or hold nothing in the workspace at that moment. Processes of other users and of
 other containers can be invisible.
 
