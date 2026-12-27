@@ -211,6 +211,8 @@ func (f *publishing) entry(i int) map[string]any {
 	}
 	if head == "" { // As Forgejo answers for a deleted branch.
 		head, ref = p.head, "refs/pull/"+strconv.Itoa(i+1)+"/head"
+	} else if p.closed && p.head != "" { // A closed pull request keeps its commit.
+		head = p.head
 	}
 	if p.fork {
 		from = map[string]any{"full_name": "other/name"}
@@ -793,18 +795,119 @@ git update-ref "$ref" "$(git -c user.name=a -c user.email=a@example.com commit-t
 		`"remote_tip":"`+f.remote()+`"`)
 }
 
-// The closed pull request of the first commit does not end the second one, which
-// was recorded while it was open.
+// A closed or merged pull request of the first commit also stops publishing
+// a second commit that was recorded while it was open.
 func TestPublishAfterClosedPull(t *testing.T) {
-	f := newPublishing(t)
-	f.published(f.publish("one", f.request()))
-	f.put(filepath.Join(f.dir, "a.txt"), "more\n")
-	r := f.request()
-	f.refusePush = true
-	want(t, f.publish("one", r), `"outcome":"uncertain"`)
-	f.pulls[0].head, f.pulls[0].closed = f.remote(), true
-	f.refusePush = false
-	want(t, f.publish("one", finishing(r)), `"outcome":"ok"`, `"pull_request":2`)
+	for name, test := range map[string]struct {
+		end    func(f *publishing, c1 string)
+		replay func(f *publishing, r contract.PublishRequest) contract.PublishRequest
+	}{
+		"closed same request": {
+			end:    func(f *publishing, c1 string) { f.pulls[0].head, f.pulls[0].closed = c1, true },
+			replay: func(_ *publishing, r contract.PublishRequest) contract.PublishRequest { return r },
+		},
+		"closed empty paths": {
+			end:    func(f *publishing, c1 string) { f.pulls[0].head, f.pulls[0].closed = c1, true },
+			replay: func(_ *publishing, r contract.PublishRequest) contract.PublishRequest { return finishing(r) },
+		},
+		"squash-merged and deleted": {
+			end: func(f *publishing, c1 string) {
+				f.pulls[0].head, f.pulls[0].closed, f.pulls[0].merged = c1, true, true
+				f.git("-C", "owner/name.git", "update-ref", "-d", "refs/heads/"+f.handle)
+			},
+			replay: func(f *publishing, r contract.PublishRequest) contract.PublishRequest {
+				next := finishing(r)
+				next.ExpectedTip, next.Snapshot = contract.TipAbsent, f.snapshot(contract.TipAbsent)
+				return next
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPublishing(t)
+			f.published(f.publish("one", f.request()))
+			c1 := f.remote()
+			f.put(filepath.Join(f.dir, "a.txt"), "more\n")
+			r := f.request()
+			f.refusePush = true
+			want(t, f.publish("one", r), `"outcome":"uncertain"`)
+			c2 := f.out("-C", f.dir, "rev-parse", "HEAD")
+			test.end(f, c1)
+			tip := f.remote()
+			f.refusePush = false
+			got := f.publish("one", test.replay(f, r))
+			want(t, got, `"pull_request_closed","field":"handle"`, "Nothing was published", "Prepare a new workspace")
+			if f.remote() != tip || f.pushes != 1 || len(f.pulls) != 1 || f.out("-C", f.dir, "rev-parse", "HEAD") != c2 {
+				t.Error("an effect:", f.remote(), f.pushes, len(f.pulls))
+			}
+			// The unpushed commit stays unfinished until discarded (or reset).
+			want(t, f.lanes(), `"unresolved":true`)
+			want(t, f.discard(f.confirmed()), `"outcome":"ok"`, `"kind":"archive"`)
+		})
+	}
+}
+
+// A pull request closing after publishNew checks pulls and before OpenPull
+// does not open a duplicate pull request.
+func TestPublishClosedMidPublishNew(t *testing.T) {
+	t.Run("closed before openPull", func(t *testing.T) {
+		f := newPublishing(t)
+		f.published(f.publish("one", f.request()))
+		c1 := f.remote()
+		f.put(filepath.Join(f.dir, "a.txt"), "more\n")
+		r := f.request()
+		publishStep = func(name string) {
+			if name == "pushed" {
+				f.pulls[0].head, f.pulls[0].closed, f.pulls[0].merged = c1, true, true
+			}
+		}
+		// The push already happened, so publishNew reports uncertain without creating PR #2.
+		c2 := f.publish("one", r)
+		head := f.out("-C", f.dir, "rev-parse", "HEAD")
+		want(t, c2, `"outcome":"uncertain"`, `"commit":"`+head+`"`, `"remote_tip":"`+head+`"`)
+		if len(f.pulls) != 1 || f.pushes != 2 {
+			t.Error(len(f.pulls), f.pushes)
+		}
+		publishStep = func(string) {}
+		next := finishing(r)
+		next.ExpectedTip, next.Snapshot = head, f.snapshot(head)
+		want(t, f.publish("one", next), `"pull_request_closed","field":"handle"`, "No pull request was opened", "Prepare a new workspace")
+		if len(f.pulls) != 1 || f.pushes != 2 {
+			t.Error(len(f.pulls), f.pushes)
+		}
+	})
+	t.Run("closed and another opened before openPull", func(t *testing.T) {
+		f := newPublishing(t)
+		f.published(f.publish("one", f.request()))
+		c1 := f.remote()
+		f.put(filepath.Join(f.dir, "a.txt"), "more\n")
+		r := f.request()
+		publishStep = func(name string) {
+			if name == "pushed" {
+				f.pulls[0].head, f.pulls[0].closed = c1, true
+				f.pulls = append(f.pulls, fakePull{branch: f.handle, head: f.remote()})
+			}
+		}
+		want(t, f.publish("one", r), `"outcome":"ok"`, `"pull_request":2`)
+		if len(f.pulls) != 2 || f.pushes != 2 {
+			t.Error(len(f.pulls), f.pushes)
+		}
+	})
+	t.Run("closed after push stopped before openPull", func(t *testing.T) {
+		f := newPublishing(t)
+		f.published(f.publish("one", f.request()))
+		c1 := f.remote()
+		f.put(filepath.Join(f.dir, "a.txt"), "more\n")
+		r := f.request()
+		f.stop("pushed", r)
+		head := f.remote()
+		f.pulls[0].head, f.pulls[0].closed, f.pulls[0].merged = c1, true, true
+		next := finishing(r)
+		next.ExpectedTip, next.Snapshot = head, f.snapshot(head)
+		want(t, f.publish("one", next), `"pull_request_closed","field":"handle"`, "No pull request was opened", "Prepare a new workspace")
+		if len(f.pulls) != 1 || f.pushes != 2 {
+			t.Error(len(f.pulls), f.pushes)
+		}
+	})
 }
 
 // A kill before HEAD moves to a second commit keeps the first publication.

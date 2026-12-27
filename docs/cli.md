@@ -293,7 +293,8 @@ secret_scan = "secrets"
   server refuses the branch and the branch has not changed. A push without a confirmed
   end is `uncertain`. The reply never has the words of the server.
 - If no pull request from the branch of the workspace is open, but one is closed or
-  merged, a new change is refused with `pull_request_closed` and nothing is written.
+  merged, a new change or finishing a recorded commit is refused with
+  `pull_request_closed`, without pushing or opening another pull request.
   Prepare a new workspace and copy the changes into it. If a person has opened another
   pull request from the same branch, publishing goes on.
 - A check can refuse the recorded commit when it runs again before the push. Then empty
@@ -500,7 +501,10 @@ end it either. End it with [`resolve`](#resolve): `complete`, or `abort` to give
 the pull request has closed, only `abort` works. Then call `retire` again.
 
 Without `discard`, an unfinished publication gives `unresolved`, unless its commit is on
-the remote branch or has landed in the target branch. Finish it with `publish` first. That
+the remote branch or has landed in the target branch. Finish it with `publish` first. If
+the pull request of the workspace has already closed and none is open, `publish` refuses to
+push or open a new pull request, so give the unpushed commit up with `discard` (or reset
+`HEAD` to its parent and call `publish` with empty `paths`). That
 holds also if you have moved `HEAD` away from the commit: `publish` with empty `paths` then
 closes the publication without it. If Git no longer has the recorded commit, and neither
 branch brings it back, `publish` answers `unresolved`, `claim` and `preview` still work,

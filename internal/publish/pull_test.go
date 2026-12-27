@@ -203,7 +203,10 @@ func TestOpenPull(t *testing.T) {
 	t.Run("closed with another commit", func(t *testing.T) {
 		f := newPullForge(t)
 		f.ended[f.open("T", "B")] = oldHead
-		f.run(wanted(), PullResult{Outcome: PullOpen, Number: 2, Created: 2}, 2, nil)
+		f.run(wanted(), PullResult{Outcome: PullClosed}, 1, nil)
+		// If a person opened another pull request on the branch, use it.
+		f.open("T", "B")
+		f.run(wanted(), PullResult{Outcome: PullOpen, Number: 2}, 2, nil)
 	})
 	t.Run("the target has the commit", func(t *testing.T) {
 		f := newPullForge(t)
