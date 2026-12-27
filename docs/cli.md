@@ -1080,6 +1080,84 @@ case $? in
 esac
 ```
 
+#### Scan with Gitleaks
+
+This example runs [Gitleaks 8.30.1](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1)
+on the files, also binary ones, on their paths, on the commit objects and on the texts.
+It needs Python 3. Test it again before you use another version of Gitleaks. The command
+names the program and its settings:
+
+```toml
+command = ["/usr/local/bin/scan", "/usr/local/bin/gitleaks", "/etc/pr-guard/gitleaks.toml"]
+```
+
+The settings are your own file, outside every workspace. This one has the rules of Gitleaks:
+
+```toml
+[extend]
+useDefault = true
+```
+
+```python
+#!/usr/bin/python3 -I
+import json
+import os
+import subprocess
+import sys
+
+gitleaks, settings = sys.argv[1:]
+request = json.load(sys.stdin)
+parts = [(text["field"], text["file"]) for text in request.get("texts", [])]
+paths, files = [], {}
+for commit in request["commits"]:
+    parts.append(("commit " + commit["id"], commit["file"]))
+    for change in commit["changes"]:
+        paths.append(change["path"])
+        if "file" in change:
+            files.setdefault(change["file"], change["path"])
+parts += [(path, file) for file, path in files.items()]
+with open("paths", "w", encoding="utf-8") as out:
+    out.write("\n".join(paths))
+parts.append(("a path", "paths"))
+
+# Gitleaks skips a file whose first 100 kB look like a binary type, so each copy
+# starts with more text than that. In a binary file a rule can miss the end of a
+# secret, so each byte that is not printable ASCII becomes a new line there.
+lead = b"text\n\n" * 20000
+lines = bytes(b if 32 <= b < 127 else 10 for b in range(256))
+os.mkdir("scan")
+for number, (_, file) in enumerate(parts):
+    with open(file, "rb") as source, open(f"scan/{number}", "wb") as copy:
+        content = source.read()
+        copy.write(lead + (content.translate(lines) if b"\0" in content else content))
+
+# Only the file of the operator has settings. A comment in the content allows nothing.
+run = subprocess.run(
+    [gitleaks, "dir", "scan", "--config", settings, "--ignore-gitleaks-allow",
+     "--redact=100", "--no-banner", "--exit-code=23", "--report-format=json", "--report-path=-"],
+    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+if run.returncode == 0:
+    answer = {"result": "passed"}
+elif run.returncode == 23:
+    # Of the report, use only the names of the copies.
+    found = {parts[int(os.path.basename(f["File"]))][0] for f in json.loads(run.stdout)}
+    if "a path" in found:
+        found = {"a path"}  # The path itself can be the secret.
+    answer = {"result": "refused", "text": "a secret in " + ", ".join(sorted(found))[:300]}
+else:
+    sys.exit(1)  # Gitleaks failed, so nothing is known.
+json.dump({"version": 1, **answer}, sys.stdout)
+```
+
+- The copies have numbers as names, so a `.gitleaks.toml` or `.gitleaksignore` of the
+  commit is only content. For the same reason, a rule or an exception for certain file
+  names has no effect, for example the rule for `.p12` files.
+- The refusal names paths, commits or fields. pr-guard drops this text for `secret_scan`
+  and keeps it for another check.
+- It does not find a secret in a compressed file or in UTF-16 text.
+- Each file needs 120 kB more disk space during the scan. A commit with thousands of
+  files can need more than the time limit, and that is no pass.
+
 ### Text command
 
 A text command is your own command that writes the commit message, the title and the
