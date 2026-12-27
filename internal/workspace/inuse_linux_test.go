@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -217,29 +218,44 @@ func (e fakeDirEntry) Info() (fs.FileInfo, error) { return nil, fs.ErrNotExist }
 
 func stubProcSeams(t *testing.T) string {
 	t.Helper()
-	oldRoot, oldReadDir, oldReadLink, oldStatLink := procRoot, readDir, readLink, statLink
+	oldRoot, oldReadDir, oldReadLink := procRoot, readDir, readLink
+	oldReadFile, oldStatLink, oldSelfMount := readFile, statLink, selfMount
 	t.Cleanup(func() {
-		procRoot, readDir, readLink, statLink = oldRoot, oldReadDir, oldReadLink, oldStatLink
+		procRoot, readDir, readLink = oldRoot, oldReadDir, oldReadLink
+		readFile, statLink, selfMount = oldReadFile, oldStatLink, oldSelfMount
 	})
 	root := t.TempDir()
 	procRoot = root
 	return root
 }
 
+func unpackDev(dev uint64) (major, minor uint64) {
+	return (dev >> 8) & 0xfff, (dev & 0xff) | ((dev >> 12) &^ 0xff)
+}
+
 func TestInUseFDStatErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		err     error
+		fstype  string
 		wantErr bool
 	}{
-		{"EACCES", fs.ErrPermission, false},
-		{"ESTALE", syscall.ESTALE, false},
-		{"EIO", syscall.EIO, false},
-		{"ENOTCONN", syscall.ENOTCONN, false},
-		{"EINVAL", syscall.EINVAL, true},
+		{"EACCES fuse.sshfs", fs.ErrPermission, "fuse.sshfs", false},
+		{"ESTALE nfs4", syscall.ESTALE, "nfs4", false},
+		{"EIO fuse.sshfs", syscall.EIO, "fuse.sshfs", false},
+		{"ENOTCONN nfs4", syscall.ENOTCONN, "nfs4", false},
+		{"EINVAL fuse.sshfs", syscall.EINVAL, "fuse.sshfs", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, _, info := useTree(t)
+			wsID, ok := idOf(info)
+			if !ok {
+				t.Fatal("missing Stat_t")
+			}
+			otherMinor := uint64(999)
+			if packDev(0, otherMinor) == wsID.dev {
+				otherMinor = 998
+			}
 			only := watch(t)
 			root := stubProcSeams(t)
 			proc := filepath.Join(root, "5")
@@ -255,6 +271,17 @@ func TestInUseFDStatErrors(t *testing.T) {
 					return "/unrelated/mount/file", nil
 				}
 				return "/unrelated/other", nil
+			}
+			selfMount = func(string) (uint64, string, bool) { return wsID.dev, "ext4", true }
+			readFile = func(name string) ([]byte, error) {
+				switch name {
+				case filepath.Join(proc, "mountinfo"):
+					return fmt.Appendf(nil, "42 1 0:%d / /mnt/remote rw - %s remote rw\n", otherMinor, tc.fstype), nil
+				case filepath.Join(proc, "fdinfo", "9"):
+					return []byte("pos:\t0\nflags:\t0100000\nmnt_id:\t42\n"), nil
+				default:
+					return nil, fs.ErrNotExist
+				}
 			}
 			other := filepath.Join(t.TempDir(), "other")
 			if err := os.WriteFile(other, nil, 0o600); err != nil {
@@ -282,6 +309,123 @@ func TestInUseFDStatErrors(t *testing.T) {
 				t.Fatalf("got %d, %v, want 0, nil", count, err)
 			}
 		})
+	}
+}
+
+func TestInUseFDStatMountChecks(t *testing.T) {
+	dir, _, info := useTree(t)
+	wsID, ok := idOf(info)
+	if !ok {
+		t.Fatal("missing Stat_t")
+	}
+	noteInfo, err := os.Stat(filepath.Join(dir, "sub", "note"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	noteID, ok := idOf(noteInfo)
+	if !ok {
+		t.Fatal("missing note Stat_t")
+	}
+	wsMajor, wsMinor := unpackDev(wsID.dev)
+	if packDev(wsMajor, wsMinor) != wsID.dev {
+		t.Fatalf("unpackDev round-trip failed for %#x", wsID.dev)
+	}
+	otherMinor := uint64(999)
+	if packDev(0, otherMinor) == wsID.dev {
+		otherMinor = 998
+	}
+	other := filepath.Join(t.TempDir(), "other")
+	if err := os.WriteFile(other, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	otherInfo, err := os.Stat(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wsMountLine := fmt.Sprintf("10 1 %d:%d / /ws rw - ext4 /dev/sda1 rw\n", wsMajor, wsMinor)
+	noteMajor, noteMinor := unpackDev(noteID.dev)
+	noteMountLine := fmt.Sprintf("10 1 %d:%d / /ws rw - ext4 /dev/sda1 rw\n", noteMajor, noteMinor)
+	diffExt4Line := fmt.Sprintf("42 1 0:%d / /lower rw - ext4 /dev/sdb1 rw\n", otherMinor)
+	diffFuseLine := fmt.Sprintf("42 1 0:%d / /remote rw - fuse.sshfs remote rw\n", otherMinor)
+
+	for _, tc := range []struct {
+		name      string
+		err       error
+		wsFS      string
+		wsKnown   bool
+		mountInfo []byte
+		mountErr  error
+		fdInfo    []byte
+		fdErr     error
+		wantCount int
+		wantErr   bool
+	}{
+		{"same dev EACCES", fs.ErrPermission, "ext4", true, []byte(wsMountLine), nil, []byte("mnt_id:\t10\n"), nil, 0, true},
+		{"same dev ESTALE", syscall.ESTALE, "ext4", true, []byte(wsMountLine), nil, []byte("mnt_id:\t10\n"), nil, 0, true},
+		{"same dev matching ino", fs.ErrPermission, "ext4", true, []byte(noteMountLine), nil, fmt.Appendf(nil, "mnt_id:\t10\nino:\t%d\n", noteID.ino), nil, 1, false},
+		{"fdinfo unreadable", fs.ErrPermission, "ext4", true, []byte(diffFuseLine), nil, nil, fs.ErrPermission, 0, true},
+		{"mountinfo unreadable", fs.ErrPermission, "ext4", true, nil, fs.ErrPermission, []byte("mnt_id:\t42\n"), nil, 0, true},
+		{"missing mnt_id", fs.ErrPermission, "ext4", true, []byte(diffFuseLine), nil, []byte("pos:\t0\n"), nil, 0, true},
+		{"unmatched mnt_id", fs.ErrPermission, "ext4", true, []byte(diffFuseLine), nil, []byte("mnt_id:\t99\n"), nil, 0, true},
+		{"workspace mount unknown", fs.ErrPermission, "", false, []byte(diffFuseLine), nil, []byte("mnt_id:\t42\n"), nil, 0, true},
+		{"overlay with ext4 other dev", fs.ErrPermission, "overlay", true, []byte(diffExt4Line), nil, []byte("mnt_id:\t42\n"), nil, 0, true},
+		{"overlay with fuse.sshfs other dev", fs.ErrPermission, "overlay", true, []byte(diffFuseLine), nil, []byte("mnt_id:\t42\n"), nil, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			only := watch(t)
+			root := stubProcSeams(t)
+			proc := filepath.Join(root, "5")
+			fd9 := filepath.Join(proc, "fd", "9")
+			readDir = func(name string) ([]fs.DirEntry, error) {
+				if name == filepath.Join(proc, "fd") {
+					return []fs.DirEntry{fakeDirEntry("9")}, nil
+				}
+				return nil, fs.ErrNotExist
+			}
+			readLink = func(name string) (string, error) {
+				if name == fd9 {
+					return "/unrelated/path", nil
+				}
+				return "/unrelated/other", nil
+			}
+			selfMount = func(string) (uint64, string, bool) { return wsID.dev, tc.wsFS, tc.wsKnown }
+			readFile = func(name string) ([]byte, error) {
+				switch name {
+				case filepath.Join(proc, "mountinfo"):
+					return tc.mountInfo, tc.mountErr
+				case filepath.Join(proc, "fdinfo", "9"):
+					return tc.fdInfo, tc.fdErr
+				default:
+					return nil, fs.ErrNotExist
+				}
+			}
+			statLink = func(name string) (fs.FileInfo, error) {
+				if name == fd9 {
+					return nil, &fs.PathError{Op: "stat", Path: name, Err: tc.err}
+				}
+				return otherInfo, nil
+			}
+			only(5)
+			count, err := inUse(context.Background(), dir, info)
+			if tc.wantErr {
+				if count != 0 || !errors.Is(err, errUseUnknown) {
+					t.Fatalf("got %d, %v, want errUseUnknown", count, err)
+				}
+				return
+			}
+			if count != tc.wantCount || err != nil {
+				t.Fatalf("got %d, %v, want %d, nil", count, err, tc.wantCount)
+			}
+		})
+	}
+}
+
+func TestInUseWorkspaceMountSelf(t *testing.T) {
+	dir, _, _ := useTree(t)
+	_, fstype, ok := workspaceMount(dir)
+	if !ok || fstype == "" {
+		t.Fatalf("workspaceMount(%q) = ok:%v fstype:%q", dir, ok, fstype)
 	}
 }
 

@@ -15,10 +15,12 @@ import (
 
 // Tests replace these.
 var (
-	procRoot = "/proc"
-	readDir  = os.ReadDir
-	readLink = os.Readlink
-	statLink = os.Stat
+	procRoot  = "/proc"
+	readDir   = os.ReadDir
+	readLink  = os.Readlink
+	readFile  = os.ReadFile
+	statLink  = os.Stat
+	selfMount = workspaceMount
 )
 
 var processes = func() ([]int, error) {
@@ -41,6 +43,7 @@ func (l *look) programs() (int, error) {
 	}
 	count := 0
 	var unknown error
+	var mounts wsMounts
 	for _, pid := range pids {
 		if err := l.spend(); err != nil {
 			return count, err
@@ -49,11 +52,11 @@ func (l *look) programs() (int, error) {
 			continue
 		}
 		dir := procRoot + "/" + strconv.Itoa(pid)
-		used, err := l.process(dir)
+		used, err := l.process(dir, &mounts)
 		// A process that changes its user is closed until it runs its program.
 		for try := 0; !used && err != nil && try < 5 && l.spend() == nil; try++ {
 			time.Sleep(20 * time.Millisecond)
-			used, err = l.process(dir)
+			used, err = l.process(dir, &mounts)
 		}
 		switch {
 		case used:
@@ -67,7 +70,7 @@ func (l *look) programs() (int, error) {
 
 // process looks at the process of dir. After the end of its main thread dir
 // shows nothing, while other threads can go on, so each of them is read too.
-func (l *look) process(dir string) (bool, error) {
+func (l *look) process(dir string, mounts *wsMounts) (bool, error) {
 	dirs := []string{dir}
 	var failed error
 	if _, err := readLink(dir + "/cwd"); err != nil && gone(err) {
@@ -80,7 +83,7 @@ func (l *look) process(dir string) (bool, error) {
 		}
 	}
 	for _, d := range dirs {
-		used, err := l.uses(d)
+		used, err := l.uses(d, mounts)
 		if used {
 			return true, nil
 		}
@@ -93,7 +96,7 @@ func (l *look) process(dir string) (bool, error) {
 
 // uses reports whether the process or thread of dir has one of the files. An entry that
 // cannot be read does not stop the look at the others.
-func (l *look) uses(dir string) (bool, error) {
+func (l *look) uses(dir string, mounts *wsMounts) (bool, error) {
 	var failed error
 	keep := func(err error) {
 		if failed == nil && err != nil && !gone(err) {
@@ -102,7 +105,7 @@ func (l *look) uses(dir string) (bool, error) {
 	}
 	type procLink struct {
 		path string
-		isFD bool
+		fd   string
 	}
 	links := []procLink{
 		{path: dir + "/cwd"},
@@ -112,8 +115,12 @@ func (l *look) uses(dir string) (bool, error) {
 	open, err := readDir(dir + "/fd")
 	keep(err)
 	for _, entry := range open {
-		links = append(links, procLink{path: dir + "/fd/" + entry.Name(), isFD: true})
+		links = append(links, procLink{path: dir + "/fd/" + entry.Name(), fd: entry.Name()})
 	}
+	var (
+		procMounts       map[int64]mountEntry
+		procMountsLoaded bool
+	)
 	for _, link := range links {
 		if err := l.spend(); err != nil {
 			return false, err
@@ -129,7 +136,50 @@ func (l *look) uses(dir string) (bool, error) {
 		// Stat goes to the file itself, also in another mount namespace.
 		info, err := statLink(link.path)
 		if err != nil {
-			if link.isFD && fdStatIgnored(err) {
+			if link.fd != "" && fdStatIgnored(err) {
+				if !mounts.loaded {
+					*mounts = l.loadWorkspaceMounts()
+				}
+				if !mounts.known {
+					keep(err)
+					continue
+				}
+				if !procMountsLoaded {
+					procMountsLoaded = true
+					if data, merr := readFile(dir + "/mountinfo"); merr == nil {
+						procMounts = parseMountInfo(data)
+					}
+				}
+				if len(procMounts) == 0 {
+					keep(err)
+					continue
+				}
+				fdinfo, ferr := readFile(dir + "/fdinfo/" + link.fd)
+				if ferr != nil {
+					keep(err)
+					continue
+				}
+				mntID, hasMntID, ino, hasIno := parseFDInfo(fdinfo)
+				if !hasMntID {
+					keep(err)
+					continue
+				}
+				entry, found := procMounts[mntID]
+				if !found {
+					keep(err)
+					continue
+				}
+				if hasIno && l.files[fileID{entry.dev, ino}] {
+					return true, nil
+				}
+				if mounts.devs[entry.dev] {
+					keep(err)
+					continue
+				}
+				if mounts.fs == "overlay" && !isRemoteOrFuseFS(entry.fstype) {
+					keep(err)
+					continue
+				}
 				continue
 			}
 			keep(err)
@@ -166,17 +216,138 @@ func (l *look) mapped(line string) bool {
 		fields[i], line, _ = strings.Cut(strings.TrimLeft(line, " "), " ")
 	}
 	name := strings.TrimLeft(line, " ")
-	major, minor, _ := strings.Cut(fields[3], ":")
-	high, err1 := strconv.ParseUint(major, 16, 32)
-	low, err2 := strconv.ParseUint(minor, 16, 32)
-	ino, err3 := strconv.ParseUint(fields[4], 10, 64)
-	if err1 != nil || err2 != nil || err3 != nil {
+	dev, ok := parseDev(fields[3], 16)
+	ino, err := strconv.ParseUint(fields[4], 10, 64)
+	if !ok || err != nil {
 		return false
 	}
-	dev := (low&0xff | (high&0xfff)<<8 | (low&^0xff)<<12) & devBits
 	// Some file systems show another device here than stat does. The path
 	// finds the file then. Without a file, the inode is 0.
 	return ino != 0 && l.files[fileID{dev, ino}] || l.below(name)
+}
+
+func packDev(major, minor uint64) uint64 {
+	return (minor&0xff | (major&0xfff)<<8 | (minor&^0xff)<<12) & devBits
+}
+
+func parseDev(raw string, base int) (uint64, bool) {
+	major, minor, ok := strings.Cut(raw, ":")
+	if !ok {
+		return 0, false
+	}
+	high, err1 := strconv.ParseUint(major, base, 32)
+	low, err2 := strconv.ParseUint(minor, base, 32)
+	if err1 != nil || err2 != nil {
+		return 0, false
+	}
+	return packDev(high, low), true
+}
+
+type wsMounts struct {
+	devs   map[uint64]bool
+	fs     string
+	known  bool
+	loaded bool
+}
+
+func (l *look) loadWorkspaceMounts() wsMounts {
+	wsDev, wsFS, ok := selfMount(l.path)
+	if !ok {
+		return wsMounts{loaded: true}
+	}
+	devs := map[uint64]bool{wsDev: true}
+	for id := range l.files {
+		devs[id.dev] = true
+	}
+	return wsMounts{devs: devs, fs: wsFS, known: true, loaded: true}
+}
+
+type mountEntry struct {
+	dev    uint64
+	fstype string
+}
+
+func workspaceMount(path string) (dev uint64, fstype string, ok bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, "", false
+	}
+	defer f.Close()
+	fdinfo, err := readFile(procRoot + "/self/fdinfo/" + strconv.Itoa(int(f.Fd())))
+	if err != nil {
+		return 0, "", false
+	}
+	mntID, hasMntID, _, _ := parseFDInfo(fdinfo)
+	if !hasMntID {
+		return 0, "", false
+	}
+	data, err := readFile(procRoot + "/self/mountinfo")
+	if err != nil {
+		return 0, "", false
+	}
+	entry, found := parseMountInfo(data)[mntID]
+	if !found {
+		return 0, "", false
+	}
+	return entry.dev, entry.fstype, true
+}
+
+func parseMountInfo(data []byte) map[int64]mountEntry {
+	mounts := map[int64]mountEntry{}
+	for line := range strings.Lines(string(data)) {
+		before, after, ok := strings.Cut(line, " - ")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(before)
+		afterFields := strings.Fields(after)
+		if len(fields) < 3 || len(afterFields) < 1 {
+			continue
+		}
+		id, err := strconv.ParseInt(fields[0], 10, 64)
+		if err != nil {
+			continue
+		}
+		dev, ok := parseDev(fields[2], 10)
+		if !ok {
+			continue
+		}
+		mounts[id] = mountEntry{dev: dev, fstype: afterFields[0]}
+	}
+	return mounts
+}
+
+func parseFDInfo(data []byte) (mntID int64, hasMntID bool, ino uint64, hasIno bool) {
+	for line := range strings.Lines(string(data)) {
+		key, val, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		val = strings.TrimSpace(val)
+		switch strings.TrimSpace(key) {
+		case "mnt_id":
+			if id, err := strconv.ParseInt(val, 10, 64); err == nil {
+				mntID, hasMntID = id, true
+			}
+		case "ino":
+			if n, err := strconv.ParseUint(val, 10, 64); err == nil {
+				ino, hasIno = n, true
+			}
+		}
+	}
+	return mntID, hasMntID, ino, hasIno
+}
+
+func isRemoteOrFuseFS(fstype string) bool {
+	if fstype == "fuse" || strings.HasPrefix(fstype, "fuse.") || fstype == "fuseblk" {
+		return true
+	}
+	switch fstype {
+	case "nfs", "nfs4", "cifs", "smb3", "9p":
+		return true
+	default:
+		return false
+	}
 }
 
 func gone(err error) bool {
