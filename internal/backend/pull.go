@@ -105,17 +105,24 @@ func workflowStatus(ctx context.Context, cfg *config.Config, reader forge.Reader
 	return state, nil
 }
 
+// stopPolling reports whether err asks the caller to stop sending forge reads.
+func stopPolling(err error) bool {
+	return errors.Is(err, forge.ErrRateLimited) || errors.Is(err, forge.ErrNotPermitted)
+}
+
 // pullState is the state with all that can be read. The error is that of a read
 // that failed.
 func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, repository config.Repository, pull forge.Pull, rev contract.Revision, token secret.Token) (contract.PullState, error) {
 	state := contract.PullState{Revision: rev, State: pull.State, Draft: pull.Draft}
-	// Without all reviews, the findings and the next step are absent and the
-	// rest still holds.
-	reviews, err := reader.Reviews(ctx, repository.Repository, pull.Number)
-	if err != nil {
-		return state, err
+	// Without all reviews, the findings are absent; a conflict or a failed
+	// required check can still decide the next step.
+	reviews, reviewsErr := reader.Reviews(ctx, repository.Repository, pull.Number)
+	if stopPolling(reviewsErr) {
+		return state, reviewsErr
 	}
-	state.Findings = findings(reviews, rev.Head, token.Reveal())
+	if reviewsErr == nil {
+		state.Findings = findings(reviews, rev.Head, token.Reveal())
+	}
 	// Until it ends, every other step would be refused. The forge can have seen no
 	// conflict, or not say it.
 	if cfg.StateDir != "" {
@@ -124,20 +131,48 @@ func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, rep
 			pull.Conflict = forge.ConflictFound
 		}
 	}
-	// Otherwise the step is absent for any statuses.
-	if pull.State != contract.StateOpen || pull.Conflict == forge.ConflictUnknown {
+	if pull.State != contract.StateOpen {
+		return state, reviewsErr
+	}
+	if pull.Conflict == forge.ConflictFound && reviewsErr != nil {
+		state.NextStep = contract.NextRefresh
 		return state, nil
+	}
+	// Otherwise the step is absent for any statuses.
+	if pull.Conflict == forge.ConflictUnknown {
+		return state, reviewsErr
 	}
 	statuses, err := reader.Statuses(ctx, repository.Repository, rev.Head)
 	if err != nil {
-		return state, err
+		if stopPolling(err) || reviewsErr == nil {
+			return state, err
+		}
+		return state, errors.Join(reviewsErr, err)
+	}
+	for _, entry := range statuses {
+		if stopPolling(entry.Unread) {
+			return state, entry.Unread
+		}
 	}
 	now := time.Now()
+	if reviewsErr != nil {
+		if nextstep.Decide(pull, statuses, nil, false, repository, now) == contract.NextFixChecks {
+			state.NextStep = contract.NextFixChecks
+			return state, unreadRequired(statuses, repository)
+		}
+		return state, reviewsErr
+	}
 	var unread error
 	if nextstep.Late(pull, repository, now) {
 		unread = markQueued(ctx, reader, repository, rev, statuses)
+		if stopPolling(unread) {
+			return state, unread
+		}
 	}
 	held, err := holdsOf(cfg, repository, reader).Held(ctx, cfg.Principal, pull.Number)
+	if stopPolling(err) {
+		return state, err
+	}
 	state.NextStep = nextstep.Decide(pull, statuses, reviews, held, repository, now)
 	// What was not read can turn wait into ask_maintainer, and no other step.
 	if err == nil && state.NextStep == contract.NextWait {

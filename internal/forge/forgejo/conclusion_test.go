@@ -413,23 +413,64 @@ func TestClosingBlockedJob(t *testing.T) {
 	}
 }
 
-// The result of a run that cannot be read counts, and says that it was not read.
+// The result of a run that cannot be read counts, and says that it was not read,
+// except for rate limits and permission errors, which Statuses returns.
 func TestClosingNotRead(t *testing.T) {
 	for name, test := range map[string]struct {
-		code map[string]int
-		want error
+		code    map[string]int
+		want    error
+		wantErr bool
 	}{
-		"run":        {map[string]int{"run": http.StatusBadGateway}, forge.ErrUnavailable},
-		"list":       {map[string]int{"list": http.StatusBadGateway}, forge.ErrUnavailable},
-		"rate limit": {map[string]int{"run": http.StatusTooManyRequests}, forge.ErrRateLimited},
-		"no runs":    {map[string]int{"run": http.StatusNotFound}, nil},
+		"run":        {map[string]int{"run": http.StatusBadGateway}, forge.ErrUnavailable, false},
+		"list":       {map[string]int{"list": http.StatusBadGateway}, forge.ErrUnavailable, false},
+		"rate limit": {map[string]int{"run": http.StatusTooManyRequests}, forge.ErrRateLimited, true},
+		"forbidden":  {map[string]int{"run": http.StatusForbidden}, forge.ErrNotPermitted, true},
+		"no runs":    {map[string]int{"run": http.StatusNotFound}, nil, false},
 	} {
 		c := closingForge(t, test.code, [2]string{"success", "1"}, [2]string{"skipped", "2"})
 		got, err := c.Statuses(t.Context(), "o/r", sha)
+		if test.wantErr {
+			check(t, err, test.want)
+			if got != nil {
+				t.Fatalf("%s: %+v", name, got)
+			}
+			continue
+		}
 		if err != nil || len(got) != 2 || got[1].Conclusion != skipped {
 			t.Fatalf("%s: %+v %v", name, got, err)
 		}
 		check(t, got[1].Unread, test.want)
+	}
+}
+
+// A rate limit or forbidden error while checking closing runs stops without
+// reading further runs and returns the error from Statuses.
+func TestClosingStopsAfterRateLimit(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		want error
+	}{
+		{http.StatusTooManyRequests, forge.ErrRateLimited},
+		{http.StatusForbidden, forge.ErrNotPermitted},
+	} {
+		var requested []string
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "/statuses/") {
+				w.Header().Set("X-Total-Count", "4")
+				io.WriteString(w, `[{"id":1,"context":"a","status":"success","description":"","target_url":"","creator":null},`+
+					`{"id":2,"context":"a","status":"skipped","description":"","target_url":"/o/r/actions/runs/2/jobs/0","creator":null},`+
+					`{"id":3,"context":"b","status":"success","description":"","target_url":"","creator":null},`+
+					`{"id":4,"context":"b","status":"skipped","description":"","target_url":"/o/r/actions/runs/3/jobs/0","creator":null}]`)
+				return
+			}
+			requested = append(requested, r.URL.Query().Get("run_number"))
+			w.WriteHeader(tc.code)
+		})
+		got, err := c.Statuses(t.Context(), "o/r", sha)
+		check(t, err, tc.want)
+		if got != nil || len(requested) != 1 {
+			t.Errorf("HTTP %d: got %+v, requested runs %v", tc.code, got, requested)
+		}
 	}
 }
 

@@ -75,7 +75,10 @@ func addRuns(ctx context.Context, reader forge.Reader, repository config.Reposit
 	var logs []failed
 	for i := range list {
 		// An entry that was not read gets no run, as one that has none.
-		job, proven, _ := jobOf(newest[list[i].Name])
+		job, proven, err := jobOf(newest[list[i].Name])
+		if stopPolling(err) {
+			return
+		}
 		// Another conclusion is from another attempt than the result.
 		if !proven || job.Conclusion != list[i].Conclusion {
 			continue
@@ -99,6 +102,9 @@ func addRuns(ctx context.Context, reader forge.Reader, repository config.Reposit
 	slices.SortStableFunc(logs, func(a, b failed) int { return cmp.Compare(rank(a), rank(b)) })
 	for _, f := range logs[:min(len(logs), maxExcerpts)] {
 		log, err := jobReader.Log(ctx, repository.Repository, f.job, redact.MaxLog)
+		if stopPolling(err) {
+			return
+		}
 		if err != nil {
 			continue
 		}

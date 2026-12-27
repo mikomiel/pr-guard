@@ -151,6 +151,18 @@ func TestRefreshRefused(t *testing.T) {
 		f.moveBranch(f.base)
 		f.unmoved(func() { f.refresh(`"reason":"requirements_not_met"`, "both have commits") })
 	})
+	t.Run("published commit dropped by force-push", func(t *testing.T) {
+		f := publishedOnce(t)
+		c1 := f.remote()
+		f.advance("n.txt", "new\n")
+		f.pulls[0].head, f.pulls[0].closed = c1, true
+		f.pulls = append(f.pulls, fakePull{branch: f.handle, head: f.base})
+		f.git("-C", "owner/name.git", "update-ref", "refs/heads/"+f.handle, f.base)
+		f.unmoved(func() {
+			f.refresh(`"outcome":"refused"`, `"reason":"requirements_not_met"`,
+				"no longer has the published commit", "Prepare a new workspace")
+		})
+	})
 	t.Run("own commit", func(t *testing.T) {
 		f := publishedOnce(t)
 		f.advance("n.txt", "new\n")

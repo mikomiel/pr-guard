@@ -1,6 +1,8 @@
 package forgejo
 
 import (
+	"encoding/json/v2"
+	"fmt"
 	"io"
 	"net/http"
 	"reflect"
@@ -191,4 +193,168 @@ func TestJobsNotRead(t *testing.T) {
 			check(t, unread[3], test.want)
 		}
 	}
+}
+
+func TestJobsPagedAndTrigger(t *testing.T) {
+	makeJobs := func(from, count int) string {
+		rows := make([]map[string]any, 0, count)
+		for i := range count {
+			id := from + i
+			rows = append(rows, map[string]any{
+				"id": id, "run_id": 41, "attempt": 1,
+				"name": fmt.Sprintf("job-%d", id), "task_id": id, "status": "success",
+			})
+		}
+		b, err := json.Marshal(rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	t.Run("paged with total count", func(t *testing.T) {
+		var queries []string
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/sub/api/v1/repos/o/r/actions/runs":
+				io.WriteString(w, runList)
+			case "/sub/api/v1/repos/o/r/actions/runs/41/jobs":
+				queries = append(queries, r.URL.RawQuery)
+				w.Header().Set("X-Total-Count", "3")
+				if r.URL.Query().Get("page") == "1" {
+					io.WriteString(w, makeJobs(1, 2))
+					return
+				}
+				io.WriteString(w, makeJobs(3, 1))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+		entry := forge.Status{ID: 3, Name: "CI / job-3 (pull_request)", Link: "/sub/o/r/actions/runs/3/jobs/2"}
+		found, unread := lookUp(t, c, entry)
+		want := forge.Job{ID: 3, Run: 41, Attempt: 1, Conclusion: contract.ConclusionSuccess, Ran: true}
+		if len(unread) != 0 || !reflect.DeepEqual(found[3], want) || !reflect.DeepEqual(queries, []string{"page=1&limit=50", "page=2&limit=50"}) {
+			t.Errorf("found=%+v unread=%v queries=%v", found, unread, queries)
+		}
+	})
+	t.Run("paged without total count", func(t *testing.T) {
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/sub/api/v1/repos/o/r/actions/runs":
+				io.WriteString(w, runList)
+			case "/sub/api/v1/repos/o/r/actions/runs/41/jobs":
+				if r.URL.Query().Get("page") == "1" {
+					io.WriteString(w, makeJobs(1, pageSize))
+					return
+				}
+				io.WriteString(w, makeJobs(pageSize+1, 1))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+		entry := forge.Status{ID: 51, Name: "CI / job-51 (pull_request)", Link: "/o/r/actions/runs/3/jobs/50"}
+		found, unread := lookUp(t, c, entry)
+		want := forge.Job{ID: 51, Run: 41, Attempt: 1, Conclusion: contract.ConclusionSuccess, Ran: true}
+		if len(unread) != 0 || !reflect.DeepEqual(found[51], want) {
+			t.Errorf("found=%+v unread=%v", found, unread)
+		}
+	})
+	t.Run("paged errors", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			serve func(w http.ResponseWriter, page string)
+			want  error
+			calls int
+		}{
+			"null body": {func(w http.ResponseWriter, _ string) {
+				io.WriteString(w, "null")
+			}, forge.ErrInvalid, 1},
+			"count changes": {func(w http.ResponseWriter, page string) {
+				if page == "1" {
+					w.Header().Set("X-Total-Count", "3")
+					io.WriteString(w, makeJobs(1, 2))
+					return
+				}
+				w.Header().Set("X-Total-Count", "4")
+				io.WriteString(w, makeJobs(3, 1))
+			}, forge.ErrInvalid, 2},
+			"header flips": {func(w http.ResponseWriter, page string) {
+				if page == "1" {
+					w.Header().Set("X-Total-Count", "3")
+					io.WriteString(w, makeJobs(1, 2))
+					return
+				}
+				io.WriteString(w, makeJobs(3, 1))
+			}, forge.ErrInvalid, 2},
+			"empty before count": {func(w http.ResponseWriter, page string) {
+				w.Header().Set("X-Total-Count", "2")
+				if page == "1" {
+					io.WriteString(w, makeJobs(1, 1))
+					return
+				}
+				io.WriteString(w, "[]")
+			}, forge.ErrInvalid, 2},
+			"too many rows": {func(w http.ResponseWriter, _ string) {
+				w.Header().Set("X-Total-Count", "1")
+				io.WriteString(w, makeJobs(1, 2))
+			}, forge.ErrInvalid, 1},
+			"non-ascending across pages": {func(w http.ResponseWriter, page string) {
+				w.Header().Set("X-Total-Count", "3")
+				if page == "1" {
+					io.WriteString(w, makeJobs(1, 2))
+					return
+				}
+				io.WriteString(w, makeJobs(2, 1))
+			}, forge.ErrInvalid, 2},
+			"page 2 rate limited": {func(w http.ResponseWriter, page string) {
+				if page == "1" {
+					w.Header().Set("X-Total-Count", "3")
+					io.WriteString(w, makeJobs(1, 2))
+					return
+				}
+				w.WriteHeader(http.StatusTooManyRequests)
+			}, forge.ErrRateLimited, 2},
+			"page 2 not found": {func(w http.ResponseWriter, page string) {
+				if page == "1" {
+					w.Header().Set("X-Total-Count", "3")
+					io.WriteString(w, makeJobs(1, 2))
+					return
+				}
+				w.WriteHeader(http.StatusNotFound)
+			}, forge.ErrInvalid, 2},
+		} {
+			t.Run(name, func(t *testing.T) {
+				calls := 0
+				c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/sub/api/v1/repos/o/r/actions/runs" {
+						io.WriteString(w, runList)
+						return
+					}
+					calls++
+					tc.serve(w, r.URL.Query().Get("page"))
+				})
+				entry := forge.Status{ID: 1, Name: "CI / job-1 (pull_request)", Link: "/o/r/actions/runs/3/jobs/0"}
+				found, unread := lookUp(t, c, entry)
+				if len(found) != 0 || calls != tc.calls {
+					t.Errorf("got %+v after %d calls (want %d)", found, calls, tc.calls)
+				}
+				check(t, unread[1], tc.want)
+			})
+		}
+	})
+	t.Run("trigger event", func(t *testing.T) {
+		custom := strings.Replace(runList, `"trigger_event":"pull_request"`, `"trigger_event":"workflow_dispatch"`, 1)
+		matching := forge.Status{ID: 2, Name: "CI / test (workflow_dispatch)", Link: "/o/r/actions/runs/3/jobs/1"}
+		wrong := forge.Status{ID: 3, Name: "CI / test (pull_request)", Link: "/o/r/actions/runs/3/jobs/1"}
+		want := map[int64]forge.Job{2: {ID: 6, Run: 41, Attempt: 2, Conclusion: contract.ConclusionFailure, Ran: true}}
+		if got := jobsOf(t, custom, jobList, matching); !reflect.DeepEqual(got, want) {
+			t.Errorf("custom trigger: %+v", got)
+		}
+		if got := jobsOf(t, custom, jobList, wrong); len(got) != 0 {
+			t.Errorf("wrong trigger matched: %+v", got)
+		}
+		empty := strings.Replace(runList, `,"trigger_event":"pull_request"`, ``, 1)
+		fallback := forge.Status{ID: 2, Name: "CI / test (pull_request)", Link: "/o/r/actions/runs/3/jobs/1"}
+		if got := jobsOf(t, empty, jobList, fallback); !reflect.DeepEqual(got, want) {
+			t.Errorf("empty trigger fallback: %+v", got)
+		}
+	})
 }

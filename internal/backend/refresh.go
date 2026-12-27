@@ -91,6 +91,11 @@ func (p *publisher) refresh(ctx context.Context) contract.Response {
 				"Prepare a new workspace and copy the changes into it.")
 		}
 	}
+	// A closed record was pushed once. A branch that lost it stays without it.
+	if remote && s.record != nil && !s.unfinished && s.outcome == publish.Unpushed {
+		return unmet("The remote branch no longer has the published commit. " +
+			"Prepare a new workspace and copy the changes into it.")
+	}
 	who := p.identity()
 	move, err := p.turn.PlanMerge(ctx, s.git, head, start, target, publish.Env(who, who))
 	var blocked *workspace.InTheWayError

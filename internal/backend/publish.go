@@ -525,6 +525,16 @@ func (p *publisher) finish(ctx context.Context, record *workspace.Pending, tip s
 			return refuse("cannot store the record of the publication")
 		}
 		return closedPull()
+	// A new pull request of this branch would have the old commits again.
+	// Leave the record open when unpushed so an abandoned commit still settles
+	// back to its parent and a manually reopened pull request can receive it.
+	case len(found) == 0 && len(pulls) > 0:
+		if pushed {
+			return refusal(contract.PullRequestClosed, "handle", "The pull request of this workspace is closed or merged, "+
+				"and none is open. No pull request was opened. Prepare a new workspace and copy the changes into it.")
+		}
+		return refusal(contract.PullRequestClosed, "handle", "The pull request of this workspace is closed or merged, "+
+			"and none is open. Nothing was published. Prepare a new workspace and copy the changes into it.")
 	}
 	open := pushed && len(found) == 1 && found[0].Head == tip
 	switch {

@@ -18,7 +18,7 @@ const (
 	PullUncertain PullOutcome = iota // Look again before any claim of success.
 	PullOpen                         // The one open pull request shows the head.
 	PullAmbiguous                    // More than one is open.
-	PullClosed                       // The one of this publication is closed or merged.
+	PullClosed                       // The one of this publication, or of this branch with none open, is closed or merged.
 	PullInTarget                     // The target branch has the commit. None is opened.
 )
 
@@ -102,6 +102,10 @@ func OpenPull(ctx context.Context, reader forge.Reader, writer forge.Writer, wan
 			return result, nil
 		case len(open) == 0 && lost != nil:
 			return result, lost
+		// A new pull request of this branch would have the old commits again.
+		case len(open) == 0 && len(pulls) > 0:
+			result.Outcome = PullClosed
+			return result, nil
 		case len(open) == 1 || asked: // The forge can need a moment.
 		case want.InTarget:
 			result.Outcome = PullInTarget
