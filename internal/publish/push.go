@@ -168,7 +168,7 @@ type Delivery struct {
 }
 
 // Push runs the checks on every commit that is new and pushes the commit, once
-// and without force. It is the only function of the program that pushes.
+// and without force. It is the only function of the program that pushes a commit.
 //
 // Without an error, the returned tip of the remote branch contains the commit.
 // With ErrUnknown, it is what the read after the push saw: a commit,
@@ -236,13 +236,7 @@ func Push(ctx context.Context, d Delivery) (string, error) {
 	// decides whether the commit arrived. If it did not, only a status of the
 	// server for this branch proves a refusal, see rejected. Without "+" and
 	// without an option to force, the server takes only a fast-forward.
-	// libcurl sends a request again if a connection that it reused closes without
-	// a reply. With this header no connection is used twice. HTTP/2 ignores the
-	// header, so the push uses HTTP/1.1.
-	env := append(d.Remote.Env(), "GIT_CONFIG_COUNT=4",
-		"GIT_CONFIG_KEY_2=http."+d.Remote.URL+".extraHeader", "GIT_CONFIG_VALUE_2=Connection: close",
-		"GIT_CONFIG_KEY_3=http.version", "GIT_CONFIG_VALUE_3=HTTP/1.1")
-	out, err := d.git(ctx, gitcmd.Command{Env: env, Limit: pushLimit, Keep: d.Hooks.Keep,
+	out, err := d.git(ctx, gitcmd.Command{Env: d.once(), Limit: pushLimit, Keep: d.Hooks.Keep,
 		// Git takes a local ref that is named like the ID before the commit. No
 		// ref name has a "^".
 		Args: []string{"push", "--porcelain", d.Remote.URL, d.Commit + "^{commit}:" + d.ref()}})
@@ -255,6 +249,16 @@ func Push(ctx context.Context, d Delivery) (string, error) {
 		return "", ErrRefused
 	}
 	return tip, confirmed
+}
+
+// once is the environment of a push that is sent at most one time. libcurl sends a
+// request again if a connection that it reused closes without a reply. With this
+// header no connection is used twice. HTTP/2 ignores the header, so the push uses
+// HTTP/1.1.
+func (d Delivery) once() []string {
+	return append(d.Remote.Env(), "GIT_CONFIG_COUNT=4",
+		"GIT_CONFIG_KEY_2=http."+d.Remote.URL+".extraHeader", "GIT_CONFIG_VALUE_2=Connection: close",
+		"GIT_CONFIG_KEY_3=http.version", "GIT_CONFIG_VALUE_3=HTTP/1.1")
 }
 
 // rejected reports whether out, of "git push --porcelain", says that the server

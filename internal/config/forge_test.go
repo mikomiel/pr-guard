@@ -188,3 +188,22 @@ func TestForgeHoldLabel(t *testing.T) {
 		t.Errorf("github: %v", err)
 	}
 }
+
+func TestDeleteLandedBranch(t *testing.T) {
+	const key, writes = "delete_landed_branch = ", "write_token = { file = \"/synthetic/write\" }\n"
+	const github = "kind = \"github\"\nurl = \"https://github.com\"\n"
+	for _, test := range []struct{ file, want string }{
+		{head + kind + at + token + entry + repo + key + "false", ""},
+		{head + kind + at + token + writes + entry + repo + key + "true", ""},
+		{head + kind + at + token + writes + entry + repo + key + "1", "must be true or false"},
+		{head + kind + at + token + entry + repo + key + "true", "needs forge.write_token"},
+		{head + github + token + writes + entry + repo + key + "true", "needs a forge that pr-guard can write to"},
+		{"version = 1\n" + entry + key + "true", "needs a [forge] table"},
+	} {
+		cfg, err := Load(write(t, test.file))
+		if test.want == "" && (err != nil || cfg.Repositories[0].DeleteLandedBranch != strings.HasSuffix(test.file, "true")) ||
+			test.want != "" && (err == nil || err.Error() != "key delete_landed_branch in entry 1 of repositories "+test.want) {
+			t.Errorf("%s: %+v, %v", test.file, cfg, err)
+		}
+	}
+}

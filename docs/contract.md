@@ -835,8 +835,9 @@ never publish a later edit.
 The backend records the request and the expected tip before the first effect. It
 records the commit before the push, or proves afterwards from the record, including the
 content, that the commit in the workspace is the recorded one. If no write is running,
-it compares this record with the workspace and the remote before each claim, preview and
-write:
+it compares this record with the workspace and the remote before each claim and preview,
+and before a write that needs the result. A `hold` or `release_hold` does not compare and
+is refused while the record is open:
 
 | Evidence | Meaning |
 | --- | --- |
@@ -1228,7 +1229,8 @@ programs of other users or containers.
 - `retire` never deletes a remote branch whose tip is not in the target branch as
   defined above, also with `discard`. It may delete one whose tip is, and `kept` does not
   name that one. The backend deletes it last and only at the tip that it has checked. An earlier deletion would change the snapshot,
-  and a repeat with `discard` would be refused.
+  and a repeat with `discard` would be refused. A repeat proves this again.
+  If the branch has moved since, or its tip is no longer proven, it stays and `kept` names it.
 - Without `discard`, it is also accepted while a publication or the push of a `refresh`
   is unresolved, if the recorded commit is on the remote branch or has landed in the
   target branch: it is then not only in the workspace.

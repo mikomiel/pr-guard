@@ -80,6 +80,22 @@ func parseForge(value any) (*Forge, error) {
 	return parsed, nil
 }
 
+// parseDelete reads the choice about the remote branch of landed work.
+func parseDelete(entry map[string]any, where string, f *Forge, next *Repository) error {
+	value, found := entry["delete_landed_branch"]
+	allowed, ok := value.(bool)
+	switch {
+	case found && !ok:
+		return errors.New("key delete_landed_branch" + where + " must be true or false")
+	case allowed && !forge.CanWrite(f.Kind):
+		return errors.New("key delete_landed_branch" + where + " needs a forge that pr-guard can write to")
+	case allowed && f.WriteToken == nil:
+		return errors.New("key delete_landed_branch" + where + " needs forge.write_token")
+	}
+	next.DeleteLandedBranch = allowed
+	return nil
+}
+
 // sameSource ignores the time limit, which does not change the token.
 func sameSource(a, b secret.Source) bool {
 	// Clean makes "" a ".", for both.
