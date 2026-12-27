@@ -52,8 +52,8 @@ func TestRefreshHoldsConflict(t *testing.T) {
 		t.Error(f.content("a.txt"))
 	}
 
-	// pr-guard cannot move an edited merge to a newer target.
-	f.advance("n.txt", "new\n")
+	// pr-guard cannot move an edit of a file that the newer target changes.
+	f.advance("a.txt", "theirs again\n")
 	f.unmoved(func() {
 		f.refresh(`"outcome":"refused"`, `"reason":"requirements_not_met"`, "abort, then refresh again")
 	})
@@ -469,16 +469,31 @@ func TestResolveMadeName(t *testing.T) {
 	}
 }
 
+// A resolution goes to a new tip that has not changed the file. A half one is
+// still no resolution there. Nothing private is pushed.
 func TestResolveTargetMoved(t *testing.T) {
 	f, _ := conflicting(t)
 	f.refresh(`"state":"resolving"`)
 	f.put(filepath.Join(f.dir, "a.txt"), "both\n")
 	f.advance("n.txt", "new\n")
 	f.unmoved(func() { f.complete(nil, `"reason":"stale_revision"`) })
-	f.unmoved(func() { f.refresh(`"reason":"requirements_not_met"`) })
-	if f.content("a.txt") != "both\n" {
-		t.Error(f.content("a.txt"))
+	f.refresh(`"state":"resolving"`, `"paths":["a.txt"]`)
+	if f.content("a.txt") != "both\n" || f.content("n.txt") != "new\n" {
+		t.Error(f.content("a.txt"), f.content("n.txt"))
 	}
+	f.complete(nil, `"outcome":"ok"`, `"state":"updated"`)
+	if refs := f.out("-C", "owner/name.git", "for-each-ref", "refs/pr-guard"); refs != "" || f.content("a.txt") != "both\n" {
+		t.Error("pushed", refs, f.content("a.txt"))
+	}
+
+	f, _ = conflicting(t)
+	f.refresh(`"state":"resolving"`)
+	f.put(filepath.Join(f.dir, "a.txt"), "<<<<<<< a\nhalf\n")
+	f.advance("n.txt", "new\n")
+	f.refresh(`"state":"resolving"`)
+	f.unmoved(func() { f.complete(nil, `"reason":"requirements_not_met"`, "conflict markers are left") })
+	f.advance("a.txt", "theirs again\n")
+	f.unmoved(func() { f.refresh(`"reason":"requirements_not_met"`, "a.txt") })
 }
 
 func TestResolveRemoteMoved(t *testing.T) {

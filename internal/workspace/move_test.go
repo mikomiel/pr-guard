@@ -27,11 +27,7 @@ func toMove(t *testing.T) (f *mergeFixture, before string) {
 	f.put(f.dir, layout{"ign": "local\n"})
 	before = f.all()
 	f.held()
-	f.commitIn(f.seed, moveTheirs)
-	f.push()
-	var err error
-	_, f.target, err = FetchTarget(t.Context(), f.git, f.state, f.remote)
-	f.do(err)
+	f.target = f.advance(moveTheirs)
 	return f, before
 }
 
@@ -58,31 +54,59 @@ func (f *mergeFixture) moved(before string) {
 
 // A refusal changes nothing, also for an edit that is made at a step of the move.
 func TestMoveRefused(t *testing.T) {
-	const edited, outside, inWay = "files of the held merge have changed", "outside the merge", "in the way"
+	const input, edited, outside, inWay = "a file that you have edited", "have changed during the refresh", "outside the merge", "in the way"
 	for name, test := range map[string]struct {
 		edit    layout
 		step    string // When the edit is made, or empty for before the move.
 		message string
+		theirs  layout              // The files of the new target if all is resolved before.
+		act     func(*mergeFixture) // More than edit.
 	}{
-		"conflict":    {layout{"text": "mine\n"}, "", edited},
-		"not moved":   {layout{"placed/below": "mine\n"}, "", edited},
-		"outside":     {layout{"stay": "mine\n"}, "", outside},
-		"ignored":     {layout{"new/ign": "mine\n"}, "", inWay},
-		"recorded":    {layout{"text": "mine\n"}, "move-recorded", edited},
-		"indexed":     {layout{"text": "mine\n"}, "move-indexed", inWay},
-		"no conflict": {nil, "", "has no conflict"},
+		"changed conflict": {nil, "", input, layout{"both": "theirs 2\n"}, nil},
+		"changed clean":    {nil, "", input, layout{"clean": "3\n"}, nil},
+		"made name": {nil, "", input, otherFiles, func(f *mergeFixture) {
+			f.do(os.Remove(filepath.Join(f.dir, "placed~"+f.head)))
+		}},
+		// The edited file is in the place of a directory that gets another file.
+		"directory": {layout{"placed": "mine\n"}, "", input, layout{"placed/more": "new\n"}, func(f *mergeFixture) {
+			f.do(os.RemoveAll(filepath.Join(f.dir, "placed")))
+		}},
+		"staged": {layout{"text": "newer\n"}, "", edited, otherFiles, func(f *mergeFixture) {
+			f.put(f.dir, layout{"text": "staged\n"})
+			f.plain(f.dir, "add", "text")
+		}},
+		"too large": {nil, "", "too large", otherFiles, func(f *mergeFixture) {
+			f.do(os.Truncate(filepath.Join(f.dir, "text"), MaxFile+1))
+		}},
+		"saved, conflict":  {layout{"text": "newer\n"}, "move-saved", edited, otherFiles, nil},
+		"saved, clean":     {layout{"clean": "newer\n"}, "move-recorded", edited, otherFiles, nil},
+		"saved, ignored":   {layout{"later/ign": "mine\n"}, "", inWay, layout{"later/ign": "theirs\n"}, nil},
+		"saved, untracked": {layout{"later": "mine\n"}, "move-indexed", inWay, otherFiles, nil},
+		"outside":          {layout{"stay": "mine\n"}, "", outside, nil, nil},
+		"ignored":          {layout{"new/ign": "mine\n"}, "", inWay, nil, nil},
+		"recorded":         {layout{"text": "mine\n"}, "move-recorded", edited, nil, nil},
+		"indexed":          {layout{"text": "mine\n"}, "move-indexed", inWay, nil, nil},
+		"no conflict":      {nil, "", "has no conflict", nil, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, _ := toMove(t)
-			if test.edit == nil {
+			if test.theirs != nil {
+				f, _ = toCarry(t, test.theirs)
+			} else if test.edit == nil {
 				f.target = f.head
 			}
 			index, tree, files := f.output(f.dir, "ls-files", "--stage"), f.record(f.handle).Merge.Tree, layout(nil)
 			defer func(old func(string)) { mergeStep = old }(mergeStep)
 			mergeStep = func(step string) {
 				if step == test.step {
+					if test.act != nil {
+						test.act(f)
+					}
 					f.put(f.dir, test.edit)
 					files = read(t, f.dir)
+					if step == "" {
+						index = f.output(f.dir, "ls-files", "--stage")
+					}
 				}
 			}
 			mergeStep("")
@@ -90,7 +114,7 @@ func TestMoveRefused(t *testing.T) {
 				t.Errorf("error %v", err)
 			}
 			now, rec := f.output(f.dir, "ls-files", "--stage"), f.record(f.handle).Merge
-			if now != index || !maps.Equal(read(t, f.dir), files) || rec.Next != nil || !rec.Held || rec.Tree != tree {
+			if now != index && name != "saved, untracked" || !maps.Equal(read(t, f.dir), files) || rec.Next != nil || !rec.Held || rec.Tree != tree {
 				t.Errorf("not the old merge: %+v\n%s\n%s", rec, now, read(t, f.dir))
 			}
 		})

@@ -2,16 +2,14 @@ package publish
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/mikomiel/pr-guard/internal/gitcmd"
+	"github.com/mikomiel/pr-guard/internal/workspace"
 )
 
 // Resolution is a held merge whose files a person has resolved.
@@ -142,28 +140,20 @@ func Conclude(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, r Resol
 	return strings.TrimSpace(commit), nil, err
 }
 
-// resolved is read for a file of a merge. The mode is empty if there is no file.
+// resolved is ReadFile for a file of a merge. The mode is empty if there is no file.
 // tree is the entry that the hold has written.
 func (w writer) resolved(root *os.Root, name, tree string) (string, []byte, error) {
-	// Below a file or a symbolic link, there is no file, as Git sees it.
-	for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
-		if info, err := root.Lstat(dir); err == nil && !info.IsDir() {
-			return "", nil, nil
-		}
-	}
-	info, err := root.Lstat(name)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return "", nil, nil
-	case err != nil:
+	info, err := workspace.OnDisk(root, name)
+	if err != nil || info == nil {
 		return "", nil, err
-	case info.IsDir():
+	}
+	if info.IsDir() {
 		if strings.HasPrefix(tree, "H 160000 ") {
 			return "160000", nil, nil
 		}
 		return "", nil, nil // Its files are looked at on their own.
 	}
-	return read(root, name)
+	return workspace.ReadFile(root, name)
 }
 
 // ofMerge reports a name that Git has made for one side of a merge.

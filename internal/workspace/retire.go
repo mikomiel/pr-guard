@@ -740,7 +740,7 @@ func (j *retiring) commits(ctx context.Context, repo gitcmd.Repo, tip, remote, h
 }
 
 // delete removes what lookAway has moved, then the remote branch if that is planned,
-// then the record. It follows no link.
+// then the saved resolutions and the record. It follows no link.
 func (j *retiring) delete(ctx context.Context, guard Guard) (contract.Retired, error) {
 	fail := func() (contract.Retired, error) { return j.retired(), ErrUncertain }
 	switch _, err := j.work.Lstat(j.away()); {
@@ -759,7 +759,7 @@ func (j *retiring) delete(ctx context.Context, guard Guard) (contract.Retired, e
 	if err := j.deleteBranch(ctx, guard); err != nil {
 		return j.retired(), fmt.Errorf("%w: %w", ErrUncertain, err)
 	}
-	if removeRecord(j.lock) != nil {
+	if dropResolutions(ctx, j.git, gitcmd.Repo{Dir: j.clone}, j.handle) != nil || removeRecord(j.lock) != nil {
 		return fail()
 	}
 	step("gone")
