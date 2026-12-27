@@ -100,7 +100,8 @@ func TestInUseDamaged(t *testing.T) {
 		t.Fatalf("got %d, %v", count, err)
 	}
 	// It can be read, or is gone, a moment later.
-	timer := time.AfterFunc(30*time.Millisecond, func() { os.Remove(filepath.Join(procRoot, "5", "cwd")) })
+	entry := filepath.Join(procRoot, "5", "cwd")
+	timer := time.AfterFunc(30*time.Millisecond, func() { os.Remove(entry) })
 	defer timer.Stop()
 	wantFree(t, dir, info)
 	// A refusal for an entry of this user stays unknown.
