@@ -16,7 +16,7 @@ var lsofPath = "/usr/sbin/lsof"
 
 // programs runs lsof, which shows the processes of this user, or all for root.
 func (l *look) programs() (int, error) {
-	cmd := exec.CommandContext(l.ctx, lsofPath, "-n", "-P", "-w", "-F", "pDin")
+	cmd := exec.CommandContext(l.ctx, lsofPath, "-n", "-P", "-w", "-F", "pfDin")
 	cmd.Env, cmd.Dir = []string{}, "/"
 	output := &capped{left: lsofMost}
 	cmd.Stdout, cmd.Stderr = output, io.Discard

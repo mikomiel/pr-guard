@@ -24,17 +24,17 @@ var (
 )
 
 // fileID names a file without its path.
-type fileID struct {
-	dev uint32
-	ino uint64
-}
+type fileID struct{ dev, ino uint64 }
+
+// devBits are the bits of a device that every system shows. Some extend its sign.
+const devBits = 1<<32 - 1
 
 func idOf(info fs.FileInfo) (fileID, bool) {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		return fileID{}, false
 	}
-	return fileID{uint32(stat.Dev), uint64(stat.Ino)}, true
+	return fileID{uint64(stat.Dev) & devBits, stat.Ino}, true
 }
 
 // look is one search for the programs that use a workspace.
@@ -95,7 +95,7 @@ func inUse(ctx context.Context, path string, dir fs.FileInfo) (int, error) {
 	return l.programs()
 }
 
-// lsofPrograms counts the processes of "lsof -F pDin" output that have one of the
+// lsofPrograms counts the processes of "lsof -F pfDin" output that have one of the
 // files, or a path in the directory. Output without this process is not a complete list.
 func (l *look) lsofPrograms(output []byte, skip int) (int, error) {
 	var pid int
@@ -128,7 +128,7 @@ func (l *look) lsofPrograms(output []byte, skip int) (int, error) {
 			ino, err = strconv.ParseUint(value, 10, 64)
 			hasIno = err == nil
 		}
-		used := hasDev && hasIno && l.files[fileID{uint32(dev), ino}]
+		used := hasDev && hasIno && l.files[fileID{dev & devBits, ino}]
 		if line[0] == 'n' { // lsof escapes bytes as Go does, but not a quote.
 			name, err := strconv.Unquote(`"` + strings.ReplaceAll(value, `"`, `\"`) + `"`)
 			used = used || err == nil && l.below(name)

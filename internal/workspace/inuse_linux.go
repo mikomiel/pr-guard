@@ -147,13 +147,13 @@ func (l *look) mapped(line string) bool {
 	high, err1 := strconv.ParseUint(major, 16, 32)
 	low, err2 := strconv.ParseUint(minor, 16, 32)
 	ino, err3 := strconv.ParseUint(fields[4], 10, 64)
-	if err1 != nil || err2 != nil || err3 != nil || ino == 0 {
+	if err1 != nil || err2 != nil || err3 != nil {
 		return false
 	}
-	dev := uint32(low&0xff | (high&0xfff)<<8 | (low&^0xff)<<12)
+	dev := (low&0xff | (high&0xfff)<<8 | (low&^0xff)<<12) & devBits
 	// Some file systems show another device here than stat does. The path
-	// finds the file then.
-	return l.files[fileID{dev, ino}] || l.below(name)
+	// finds the file then. Without a file, the inode is 0.
+	return ino != 0 && l.files[fileID{dev, ino}] || l.below(name)
 }
 
 func gone(err error) bool {
@@ -161,16 +161,14 @@ func gone(err error) bool {
 }
 
 // harmless reports whether a process that could not be read has ended since, or
-// is closed to this user. /proc then gives its fd to another user: it runs as one,
-// or it is not dumpable, such as ssh-agent. That is a limit of the check.
+// is closed to this user, which its cwd shows. The kernel closes a process of
+// another user, one that is not dumpable, such as ssh-agent, and one with a
+// capability that this process lacks, such as "systemd --user". That is a limit
+// of the check: without it, no workspace would be free on most systems.
 func harmless(dir string, failed error) bool {
 	if !errors.Is(failed, fs.ErrPermission) {
 		return false
 	}
-	info, err := os.Stat(dir + "/fd")
-	if err != nil {
-		return gone(err)
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && int(stat.Uid) != os.Geteuid()
+	_, err := os.Readlink(dir + "/cwd")
+	return errors.Is(err, fs.ErrPermission) || err != nil && gone(err)
 }
