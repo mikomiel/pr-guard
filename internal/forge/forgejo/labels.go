@@ -66,6 +66,16 @@ func (c *Client) History(ctx context.Context, repo string, number int64, name st
 		return none, err
 	}
 	issue := c.base.JoinPath("api/v1/repos", parts[0], parts[1], "issues", strconv.FormatInt(number, 10))
+	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
+	// The labels are read before the timeline. If somebody takes the label off and
+	// puts it on again in between, the timeline then shows it.
+	var on *[]label
+	if _, err := c.get(ctx, what, issue.JoinPath("labels"), &on); err != nil {
+		return none, err
+	}
+	if on == nil || slices.ContainsFunc(*on, func(l label) bool { return l.ID <= 0 }) {
+		return none, invalid
+	}
 	var rows *[]*struct {
 		ID    int64   `json:"id"`
 		Type  string  `json:"type"`
@@ -79,7 +89,6 @@ func (c *Client) History(ctx context.Context, repo string, number int64, name st
 	if err != nil {
 		return none, err
 	}
-	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
 	// Forgejo answers null for an empty timeline, and a null row for an entry
 	// that it could not load.
 	length := 0
@@ -117,13 +126,6 @@ func (c *Client) History(ctx context.Context, repo string, number int64, name st
 	}
 	slices.SortFunc(history.Events, func(a, b forge.LabelEvent) int { return cmp.Compare(a.ID, b.ID) })
 	slices.SortFunc(history.Comments, func(a, b forge.Comment) int { return cmp.Compare(a.ID, b.ID) })
-	var on *[]label
-	if _, err := c.get(ctx, what, issue.JoinPath("labels"), &on); err != nil {
-		return none, err
-	}
-	if on == nil || slices.ContainsFunc(*on, func(l label) bool { return l.ID <= 0 }) {
-		return none, invalid
-	}
 	history.Present = slices.ContainsFunc(*on, func(l label) bool { return l.ID == found.ID })
 	return history, nil
 }

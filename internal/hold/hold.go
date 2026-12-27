@@ -27,6 +27,8 @@ var (
 	ErrNotFound    = errors.New("the caller has no such hold")
 	ErrUncertain   = errors.New("the change of the hold is not confirmed")
 	ErrUnavailable = errors.New("cannot read the holds, so assume one")
+	// ErrNoAccount: Release changed nothing.
+	ErrNoAccount = errors.New("no comment shows which account added the label: place the hold again, then release it")
 )
 
 const (
@@ -382,19 +384,26 @@ func (h Holds) Release(ctx context.Context, req Request) (remaining string, err 
 		return "", ErrNotFound
 	}
 	if event := t.ours(history); event != 0 && len(t.record.Holds) == 1 {
-		// It can be ours, but no comment shows our account. hold posts it again.
+		// It can be ours, but no comment shows our account. Place posts it again.
 		if t.record.Actor == 0 {
-			return contract.RemainingSelf, ErrUncertain
+			return "", ErrNoAccount
 		}
-		err := h.Writer.RemoveLabel(ctx, h.Repository, req.PullRequest, h.Label)
-		if err != nil && !errors.Is(err, forge.ErrUnknown) {
-			return "", err
+		lost := h.Writer.RemoveLabel(ctx, h.Repository, req.PullRequest, h.Label)
+		if lost != nil && !errors.Is(lost, forge.ErrUnknown) {
+			return "", lost
 		}
 		if history, err = t.look(ctx); err != nil {
 			return "", ErrUncertain
 		}
 		if !removedSince(history, event) {
 			return contract.RemainingSelf, ErrUncertain
+		}
+		// Without a reply, the removal by another account does not prove that our
+		// request has ended: it can still arrive and take a new label off.
+		if lost != nil && !slices.ContainsFunc(history.Events, func(v forge.LabelEvent) bool {
+			return !v.Added && v.ID > event && v.User == t.record.Actor
+		}) {
+			return "", ErrUncertain
 		}
 	}
 	t.drop(req.Hold)

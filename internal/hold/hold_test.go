@@ -341,10 +341,11 @@ func TestReasonNotConfirmed(t *testing.T) {
 	s.release("alice", id, contract.RemainingNone, nil)
 
 	// Without the comment the label can be ours, so release does not say "other".
+	// It writes nothing and says so: a repeat of it alone would not help.
 	s = newSetup(t)
 	s.f.fault["comment"] = "request"
 	id = s.place("alice", ErrUncertain)
-	s.release("alice", id, contract.RemainingSelf, ErrUncertain)
+	s.release("alice", id, "", ErrNoAccount)
 	s.done(true, "comment", "add")
 	s.place("alice", nil)
 	s.release("alice", id, contract.RemainingNone, nil)
@@ -465,6 +466,24 @@ func TestLostReplies(t *testing.T) {
 	s.release("alice", id, "", ErrUncertain)
 	s.release("alice", id, "", ErrNotFound)
 	s.done(false, "comment", "add", "remove")
+}
+
+// Our request is lost while a person removes the label and adds it again. That
+// removal does not prove that the request ended.
+func TestLostRemovalAndAPerson(t *testing.T) {
+	s := newSetup(t)
+	id := s.place("alice", nil)
+	s.f.before["remove"] = func() { s.f.label(person, false); s.f.label(person, true) }
+	s.f.fault["remove"] = "request"
+	s.release("alice", id, "", ErrUncertain)
+	s.release("alice", id, contract.RemainingOther, nil)
+	s.done(true, "comment", "add", "remove")
+
+	// With a reply the request has ended, whoever took the label off.
+	s = newSetup(t)
+	id = s.place("alice", nil)
+	s.f.before["remove"] = func() { s.f.label(person, false) }
+	s.release("alice", id, contract.RemainingNone, nil)
 }
 
 func TestRefusedWrites(t *testing.T) {

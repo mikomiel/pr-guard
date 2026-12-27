@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -67,6 +68,23 @@ func TestHistory(t *testing.T) {
 		if got, err := c.History(t.Context(), "o/r", 7, name); err != nil || got.Unusable != want {
 			t.Fatalf("unusable %s: %+v, %v", name, got, err)
 		}
+	}
+	// The labels are read first, so a change in between is in the timeline.
+	var order []string
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/sub/api/v1/repos/o/r/")
+		order = append(order, path)
+		if path == "labels" {
+			w.Header().Set("X-Total-Count", "1")
+			io.WriteString(w, "["+labelRow("5", "hold", false)+"]")
+			return
+		}
+		w.Header().Set("X-Total-Count", "0")
+		io.WriteString(w, "[]")
+	})
+	if _, err := c.History(t.Context(), "o/r", 7, "hold"); err != nil ||
+		!slices.Equal(order, []string{"labels", "issues/7/labels", "issues/7/timeline"}) {
+		t.Fatal(order, err)
 	}
 	row := eventRow("11", "label", "1", "5")
 	for name, bad := range map[string][3]string{
