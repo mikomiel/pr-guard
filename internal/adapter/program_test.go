@@ -388,6 +388,104 @@ func TestProgramLimits(t *testing.T) {
 	}
 }
 
+func TestNewProgramWithLimits(t *testing.T) {
+	p, dir := testProgram(t, `case "$(cat)" in *wait_event*) touch "$d/$$"; exec sleep 60;; esac; echo '`+statusReply+`'`)
+	path := p.path
+	for _, tc := range []struct {
+		limits       ProgramLimits
+		wantPrograms int
+		wantWaits    int
+	}{
+		{ProgramLimits{}, 16, 8},
+		{ProgramLimits{MaxPrograms: 24}, 24, 8},
+		{ProgramLimits{MaxWaits: 12}, 16, 12},
+		{ProgramLimits{MaxPrograms: 2, MaxWaits: 1}, 2, 1},
+		{ProgramLimits{MaxPrograms: 128, MaxWaits: 127}, 128, 127},
+	} {
+		got, err := NewProgramWithLimits(t.Context(), path, tc.limits)
+		if err != nil || cap(got.slots) != tc.wantPrograms || cap(got.waits) != tc.wantWaits {
+			t.Errorf("%+v: err=%v, slots=%d, waits=%d (want %d, %d)", tc.limits, err, cap(got.slots), cap(got.waits), tc.wantPrograms, tc.wantWaits)
+		}
+	}
+	for _, limits := range []ProgramLimits{
+		{MaxPrograms: 1}, {MaxPrograms: -1}, {MaxPrograms: 129},
+		{MaxWaits: -1}, {MaxWaits: 128},
+		{MaxPrograms: 8}, {MaxWaits: 16},
+		{MaxPrograms: 10, MaxWaits: 10}, {MaxPrograms: 10, MaxWaits: 12},
+	} {
+		if _, err := NewProgramWithLimits(t.Context(), path, limits); err == nil {
+			t.Errorf("%+v: accepted invalid limits", limits)
+		}
+	}
+
+	stop, cancel := context.WithCancel(t.Context())
+	custom, err := NewProgramWithLimits(stop, path, ProgramLimits{MaxPrograms: 5, MaxWaits: 3})
+	if err != nil || cap(custom.slots) != 5 || cap(custom.waits) != 3 {
+		t.Fatalf("custom: err=%v, slots=%d, waits=%d", err, cap(custom.slots), cap(custom.waits))
+	}
+	wait := contract.Request{Version: 1, Operation: contract.WaitEvent, PullRequest: 1, TimeoutMS: 60000}
+	done := make(chan contract.Outcome, 3)
+	for range 3 {
+		go func() { done <- custom.Read(context.Background(), wait).Outcome }()
+	}
+	eventually(t, "waits did not start", func() bool { return len(custom.waits) == 3 && len(custom.slots) == 3 })
+	if r := custom.Read(t.Context(), wait); r.Outcome != contract.Refused || r.Reason != contract.BackendUnavailable {
+		t.Errorf("4th wait: %+v", r)
+	}
+	for range 2 {
+		if r := custom.Read(t.Context(), statusRequest); r.Outcome != contract.OK {
+			t.Errorf("read while waits hold 3/5 slots: %+v", r)
+		}
+	}
+	for range 2 {
+		custom.slots <- struct{}{}
+	}
+	if r := custom.Read(t.Context(), statusRequest); r.Outcome != contract.Refused || r.Reason != contract.BackendUnavailable {
+		t.Errorf("6th slot: %+v", r)
+	}
+	for range 2 {
+		<-custom.slots
+	}
+	eventually(t, "waits did not run", func() bool { files, _ := os.ReadDir(dir); return len(files) >= 3 })
+	cancel()
+	for range 3 {
+		if got := <-done; got != contract.Canceled {
+			t.Errorf("stopped wait: %s", got)
+		}
+	}
+	custom.Drain()
+	if len(custom.slots) != 5 || len(custom.waits) != 0 {
+		t.Errorf("after Drain: slots=%d/%d waits=%d", len(custom.slots), cap(custom.slots), len(custom.waits))
+	}
+}
+
+func TestNewBuiltInWithLimits(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(cfgPath, []byte("version = 1\nmax_programs = 24\nmax_waits = 16\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewBuiltInWithLimits(t.Context(), cfgPath, ProgramLimits{})
+	if err != nil || cap(p.slots) != 24 || cap(p.waits) != 16 {
+		t.Fatalf("from config: err=%v, slots=%d, waits=%d", err, cap(p.slots), cap(p.waits))
+	}
+	p, err = NewBuiltInWithLimits(t.Context(), cfgPath, ProgramLimits{MaxWaits: 12})
+	if err != nil || cap(p.slots) != 24 || cap(p.waits) != 12 {
+		t.Fatalf("override waits: err=%v, slots=%d, waits=%d", err, cap(p.slots), cap(p.waits))
+	}
+	if _, err := NewBuiltInWithLimits(t.Context(), cfgPath, ProgramLimits{MaxPrograms: 10}); err == nil || !strings.Contains(err.Error(), "max_waits must be less than max_programs") {
+		t.Fatalf("conflicting override: %v", err)
+	}
+	emptyPath := filepath.Join(dir, "empty.toml")
+	if err := os.WriteFile(emptyPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err = NewBuiltInWithLimits(t.Context(), emptyPath, ProgramLimits{MaxPrograms: 20, MaxWaits: 10})
+	if err != nil || cap(p.slots) != 20 || cap(p.waits) != 10 {
+		t.Fatalf("empty config with overrides: err=%v, slots=%d, waits=%d", err, cap(p.slots), cap(p.waits))
+	}
+}
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {

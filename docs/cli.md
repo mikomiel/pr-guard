@@ -44,6 +44,11 @@ environment variable or request can set the path. Anyone who can edit the
 configuration of your MCP client can change it, so protect that file from the
 clients that use it.
 
+With `--backend` or `--config`, `mcp`, `read`, `doctor` and `tools` also accept
+`--max-programs N` (2 to 128, default 16) and `--max-waits N` (1 to 127, default 8,
+strictly less than `max_programs`) once each, as two arguments. With `--config`,
+these flags override `max_programs` and `max_waits` from the configuration file.
+
 If a request to the program fails, the adapter writes
 [one line with the cause](contract.md#backend-programs) to stderr. With `mcp`,
 look where your MCP client keeps the stderr of its servers.
@@ -1040,6 +1045,8 @@ alias = "sample"
 | `workspace_dir` | Where the [workspaces](#workspaces) are, in the form of `state_dir` and not equal to, inside or around it. pr-guard compares the text of the two paths and does not follow links. Its parent directory must exist. If it exists itself, the rules of the [state directory](#state-directory) hold: no link, and only your account or root may write it. It can be absent. |
 | `archive_limit_mb` | The largest size of one [archive](#discard-the-work), from 1 to 1024 MiB. The default is 64. |
 | `archive_days` | How long an archive stays, from 1 to 3650 days. The default is 30. |
+| `max_programs` | How many backend processes one adapter runs at the same time, from 2 to 128. The default is 16. |
+| `max_waits` | How many of those processes may be `wait_event`, from 1 to 127 and strictly less than `max_programs`. The default is 8. |
 | `principal` | Who owns the workspaces, in the form of an [alias](contract.md#repositories). See [Holder and lease](contract.md#holder-and-lease). It can be absent. |
 | `repositories` | A list of tables, one for each repository. It can be absent. |
 | `repositories.alias` | Required. An [alias](contract.md#repositories) that no other entry has. |

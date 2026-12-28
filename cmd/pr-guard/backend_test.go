@@ -63,6 +63,32 @@ func TestBackendOption(t *testing.T) {
 		{"mcp", "--backend", path, "extra"},
 		{"version", "--backend", path},
 		{"--backend", path, "read", "lanes"},
+		{"read", "--backend", path, "--max-programs", "lanes"},
+		{"read", "--backend", path, "--max-waits", "lanes"},
+		{"read", "--backend", path, "--max-programs"},
+		{"read", "--backend", path, "--max-waits"},
+		{"read", "--backend", path, "--max-programs", "20", "--max-programs", "24", "lanes"},
+		{"read", "--backend", path, "--max-waits", "4", "--max-waits", "6", "lanes"},
+		{"read", "--backend", path, "--max-programs=20", "lanes"},
+		{"read", "--backend", path, "--max-waits=4", "lanes"},
+		{"read", "--backend", path, "--max-programs", "synthetic-marker", "lanes"},
+		{"read", "--backend", path, "--max-waits", "synthetic-marker", "lanes"},
+		{"read", "--backend", path, "--max-programs", "01", "lanes"},
+		{"read", "--backend", path, "--max-programs", "+2", "lanes"},
+		{"read", "--backend", path, "--max-waits", "01", "lanes"},
+		{"read", "--backend", path, "--max-waits", "+2", "lanes"},
+		{"read", "--backend", path, "--max-programs", "1", "lanes"},
+		{"read", "--backend", path, "--max-programs", "129", "lanes"},
+		{"read", "--backend", path, "--max-waits", "0", "lanes"},
+		{"read", "--backend", path, "--max-waits", "128", "lanes"},
+		{"read", "--backend", path, "--max-programs", "8", "lanes"},
+		{"read", "--backend", path, "--max-waits", "16", "lanes"},
+		{"read", "--backend", path, "--max-programs", "10", "--max-waits", "10", "lanes"},
+		{"read", "--backend", path, "--max-programs", "10", "--max-waits", "12", "lanes"},
+		{"read", "--max-programs", "20", "lanes"},
+		{"read", "--max-waits", "4", "lanes"},
+		{"mcp", "--max-programs", "20"},
+		{"mcp", "--max-waits", "4"},
 	} {
 		want := "{\"outcome\":\"invalid_request\"}\n"
 		if args[0] == "mcp" { // Its stdout is only for the protocol.
@@ -77,12 +103,30 @@ func TestBackendOption(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"read", "--backend", path, "lanes"},
+		{"read", "--backend", path, "--max-programs", "20", "--max-waits", "10", "lanes"},
+		{"read", "--max-programs", "24", "--backend", path, "--max-waits", "12", "lanes"},
 		{"read", "--version", "1", "--backend", path, "lanes"},
 		{"read", "--backend", path, "--version", "1", "lanes"},
 	} {
 		if code, out, diag := run(args...); code != 0 || out != emptyLanes+"\n" || diag != "" {
 			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out, diag)
 		}
+	}
+	cfgPath := filepath.Join(filepath.Dir(path), "config.toml")
+	if err := os.WriteFile(cfgPath, []byte("version = 1\nmax_programs = 24\nmax_waits = 16\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"tools", "--config", cfgPath},
+		{"tools", "--config", cfgPath, "--max-waits", "12"},
+		{"tools", "--config", cfgPath, "--max-programs", "32", "--max-waits", "20"},
+	} {
+		if code, _, diag := run(args...); code != 0 || diag != "" {
+			t.Errorf("%v: exit %d, stderr %q", args, code, diag)
+		}
+	}
+	if code, out, diag := run("tools", "--config", cfgPath, "--max-programs", "10"); code != 2 || out != "{\"outcome\":\"invalid_request\"}\n" || !strings.HasSuffix(diag, helpHint+"\n") {
+		t.Errorf("conflicting config and flag: exit %d, stdout %q, stderr %q", code, out, diag)
 	}
 	code, out, diag := run("doctor", "--backend", path)
 	if code != 0 || !strings.Contains(out, `"backend":"program"`) || strings.Contains(out, "synthetic-marker") ||

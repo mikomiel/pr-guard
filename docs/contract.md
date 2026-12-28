@@ -445,7 +445,7 @@ failure in a valid way.
 | Run time of `release` | 5 seconds |
 | Run time of `wait_event` | `timeout_ms` plus 60 seconds |
 | Request and reply | 1 MiB each |
-| Programs at the same time | 16 for each adapter, at most 8 of them `wait_event` |
+| Programs at the same time | Default 16 for each adapter, at most 8 of them `wait_event`; configurable up to 128 programs and 127 waits (`max_waits < max_programs`) via `--max-programs` / `--max-waits` or built-in configuration |
 
 The program starts in `/` with only `PATH=/usr/local/bin:/usr/bin:/bin` in its
 environment and without a terminal. To set anything else, use a wrapper script

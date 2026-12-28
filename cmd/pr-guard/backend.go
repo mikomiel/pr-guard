@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -19,13 +20,24 @@ import (
 	"github.com/mikomiel/pr-guard/internal/secret"
 )
 
-// backendOption takes "--backend PATH" or "--config FILE" out of a command that
-// supports it. This is the only way to select a backend.
+func parseLimitFlag(raw, flag string, least, most int) (int, error) {
+	n, err := strconv.Atoi(raw)
+	if err != nil || strconv.Itoa(n) != raw || n < least || n > most {
+		return 0, fmt.Errorf("%s must be a number from %d to %d", flag, least, most)
+	}
+	return n, nil
+}
+
+// backendOption takes "--backend PATH" or "--config FILE" and optional
+// concurrency limit flags out of a command that supports it. This is the only
+// way to select a backend.
 func backendOption(ctx context.Context, args []string) ([]string, *adapter.Program, error) {
 	if len(args) == 0 || !slices.Contains([]string{"mcp", "read", "doctor", "tools"}, args[0]) {
 		return args, nil, nil
 	}
 	rest, option, path := []string{args[0]}, "", ""
+	var limits adapter.ProgramLimits
+	var sawPrograms, sawWaits bool
 	for i := 1; i < len(args); i++ {
 		switch args[i] {
 		case "--backend", "--config":
@@ -37,16 +49,45 @@ func backendOption(ctx context.Context, args []string) ([]string, *adapter.Progr
 			}
 			option, path = args[i], args[i+1]
 			i++
+		case "--max-programs":
+			if sawPrograms {
+				return args, nil, errors.New("use --max-programs only once")
+			}
+			if i+1 == len(args) {
+				return args, nil, errors.New("--max-programs needs a number")
+			}
+			n, err := parseLimitFlag(args[i+1], "--max-programs", 2, config.MaxProgramsLimit)
+			if err != nil {
+				return args, nil, err
+			}
+			limits.MaxPrograms, sawPrograms = n, true
+			i++
+		case "--max-waits":
+			if sawWaits {
+				return args, nil, errors.New("use --max-waits only once")
+			}
+			if i+1 == len(args) {
+				return args, nil, errors.New("--max-waits needs a number")
+			}
+			n, err := parseLimitFlag(args[i+1], "--max-waits", 1, config.MaxWaitsLimit)
+			if err != nil {
+				return args, nil, err
+			}
+			limits.MaxWaits, sawWaits = n, true
+			i++
 		default:
 			rest = append(rest, args[i])
 		}
 	}
+	if (sawPrograms || sawWaits) && option == "" {
+		return args, nil, errors.New("--max-programs and --max-waits need --backend or --config")
+	}
 	switch option {
 	case "--backend":
-		program, err := adapter.NewProgram(ctx, path)
+		program, err := adapter.NewProgramWithLimits(ctx, path, limits)
 		return rest, program, err
 	case "--config":
-		program, err := adapter.NewBuiltIn(ctx, path)
+		program, err := adapter.NewBuiltInWithLimits(ctx, path, limits)
 		return rest, program, err
 	}
 	return args, nil, nil

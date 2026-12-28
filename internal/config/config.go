@@ -29,6 +29,12 @@ const (
 	defaultWorkspaces                  = 20
 	maxWorkspaces                      = 1000
 	maxRecreatable, maxRecreatablePath = 50, 255
+	// DefaultMaxPrograms and DefaultMaxWaits are the adapter's default concurrency limits.
+	DefaultMaxPrograms = 16
+	DefaultMaxWaits    = 8
+	// MaxProgramsLimit and MaxWaitsLimit are the hard upper bounds for adapter concurrency limits.
+	MaxProgramsLimit = 128
+	MaxWaitsLimit    = MaxProgramsLimit - 1
 )
 
 // Config is the content of a valid file.
@@ -39,6 +45,9 @@ type Config struct {
 	// it stays.
 	ArchiveLimit int64
 	ArchiveAge   time.Duration
+	// MaxPrograms and MaxWaits limit concurrent backend processes per adapter.
+	MaxPrograms int
+	MaxWaits    int
 	// WorkspaceDir is like StateDir and never equal to, inside or around it.
 	WorkspaceDir string
 	Principal    string // An alias, or empty.
@@ -121,7 +130,7 @@ func parse(raw []byte) (*Config, error) {
 	case version != int64(1):
 		return nil, errors.New("key version must be the number 1")
 	}
-	if err := knownKeys(doc, "", "version", "state_dir", "workspace_dir", "principal", "archive_limit_mb", "archive_days", "forge", "checks", "repositories"); err != nil {
+	if err := knownKeys(doc, "", "version", "state_dir", "workspace_dir", "principal", "archive_limit_mb", "archive_days", "max_programs", "max_waits", "forge", "checks", "repositories"); err != nil {
 		return nil, err
 	}
 	cfg := &Config{}
@@ -136,15 +145,27 @@ func parse(raw []byte) (*Config, error) {
 		(within(cfg.StateDir, cfg.WorkspaceDir) || within(cfg.WorkspaceDir, cfg.StateDir)) {
 		return nil, errors.New("key workspace_dir must not be equal to, inside or around state_dir")
 	}
-	megabytes, err := number(doc, "archive_limit_mb", defaultArchiveMB, maxArchiveMB)
+	megabytes, err := number(doc, "archive_limit_mb", 1, defaultArchiveMB, maxArchiveMB)
 	if err != nil {
 		return nil, err
 	}
-	days, err := number(doc, "archive_days", defaultArchiveDays, maxArchiveDays)
+	days, err := number(doc, "archive_days", 1, defaultArchiveDays, maxArchiveDays)
 	if err != nil {
 		return nil, err
+	}
+	programs, err := number(doc, "max_programs", 2, DefaultMaxPrograms, MaxProgramsLimit)
+	if err != nil {
+		return nil, err
+	}
+	waits, err := number(doc, "max_waits", 1, DefaultMaxWaits, MaxWaitsLimit)
+	if err != nil {
+		return nil, err
+	}
+	if waits >= programs {
+		return nil, errors.New("key max_waits must be less than max_programs")
 	}
 	cfg.ArchiveLimit, cfg.ArchiveAge = megabytes<<20, time.Duration(days)*24*time.Hour
+	cfg.MaxPrograms, cfg.MaxWaits = int(programs), int(waits)
 	if value, found := doc["principal"]; found {
 		name, ok := value.(string)
 		if !ok || !contract.IsAlias(name) {
@@ -257,15 +278,15 @@ func parse(raw []byte) (*Config, error) {
 	return cfg, nil
 }
 
-// number returns the value of an optional key that is a number from 1 to most.
-func number(doc map[string]any, key string, standard, most int64) (int64, error) {
+// number returns the value of an optional key that is a number from least to most.
+func number(doc map[string]any, key string, least, standard, most int64) (int64, error) {
 	value, found := doc[key]
 	if !found {
 		return standard, nil
 	}
 	n, ok := value.(int64)
-	if !ok || n < 1 || n > most {
-		return 0, fmt.Errorf("key %s must be a number from 1 to %d", key, most)
+	if !ok || n < least || n > most {
+		return 0, fmt.Errorf("key %s must be a number from %d to %d", key, least, most)
 	}
 	return n, nil
 }
