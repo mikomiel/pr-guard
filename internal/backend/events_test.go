@@ -433,3 +433,73 @@ func TestWaitReplacedResult(t *testing.T) {
 	f.entries[head] = []fakeEntry{{1, 0, "failure"}, {2, 0, "success"}}
 	wantEvent(t, cfg, 0, 42, 1)
 }
+
+func readCIStatus(t *testing.T, cfg *config.Config) []contract.Check {
+	t.Helper()
+	var res struct {
+		Outcome string             `json:"outcome"`
+		Data    contract.CheckList `json:"data"`
+	}
+	out := ask(t, cfg, "ci_status", `{"pull_request":7}`)
+	if err := json.Unmarshal([]byte(out), &res); err != nil || res.Outcome != string(contract.OK) {
+		t.Fatal(out)
+	}
+	return res.Data.Checks
+}
+
+func TestWaitShownNameCollision(t *testing.T) {
+	shortPolls(t, time.Millisecond)
+	t.Run("colliding statuses skip to unique check", func(t *testing.T) {
+		f, cfg := newWaitForge(t, nil)
+		f.addRun(1, "a?")
+		f.start(1, 0)
+		f.end(1, 0, "failure")
+		f.addRun(2, "a\u200B")
+		f.start(2, 0)
+		f.end(2, 0, "success")
+		wantTimeout(t, cfg, 0)
+
+		f.addRun(3, "b")
+		f.start(3, 0)
+		f.end(3, 0, "success")
+		wantEvent(t, cfg, 0, 43, 1)
+
+		var sawA, sawB int
+		for _, c := range readCIStatus(t, cfg) {
+			switch c.Name {
+			case "CI / a? (pull_request)":
+				sawA++
+				if c.RunID != 0 || c.Attempt != 0 {
+					t.Errorf("colliding check got run/attempt: %+v", c)
+				}
+			case "CI / b (pull_request)":
+				sawB++
+				if c.RunID != 43 || c.Attempt != 1 {
+					t.Errorf("unique check lost run/attempt: %+v", c)
+				}
+			}
+		}
+		if sawA != 2 || sawB != 1 {
+			t.Errorf("sawA=%d sawB=%d", sawA, sawB)
+		}
+	})
+
+	t.Run("missing required check colliding with shown name", func(t *testing.T) {
+		f, cfg := newWaitForge(t, nil)
+		cfg.Repositories[0].RequiredChecks = []string{"CI / a? (pull_request)"}
+		f.addRun(1, "a\u200B")
+		f.start(1, 0)
+		f.end(1, 0, "success")
+
+		wantTimeout(t, cfg, 0)
+		got := readCIStatus(t, cfg)
+		if len(got) != 2 {
+			t.Fatalf("expected 2 colliding checks, got %+v", got)
+		}
+		for _, c := range got {
+			if c.Name != "CI / a? (pull_request)" || c.RunID != 0 || c.Attempt != 0 {
+				t.Errorf("colliding required check got run/attempt: %+v", c)
+			}
+		}
+	})
+}

@@ -144,7 +144,7 @@ func parseToken(value any, name string) (secret.Source, error) {
 func isCheckList(names []string) bool {
 	seen := map[string]bool{}
 	for _, name := range names {
-		if !contract.IsName(name) || strings.TrimSpace(name) != name || seen[name] {
+		if !contract.IsCheckName(name) || strings.TrimSpace(name) != name || seen[name] {
 			return false
 		}
 		seen[name] = true

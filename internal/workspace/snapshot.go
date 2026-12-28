@@ -465,7 +465,17 @@ func (r *reader) report(head, tip string, files map[string]*file, nested []strin
 	slices.SortStableFunc(changes, func(a, b contract.Change) int { return strings.Compare(a.Path, b.Path) })
 	for _, c := range changes {
 		if !fs.ValidPath(c.Path) || c.From != "" && !fs.ValidPath(c.From) {
-			return State{}, Refusal(fmt.Sprintf("a change has a path that is not UTF-8: %.200q", c.Path))
+			bad := c.Path
+			if fs.ValidPath(c.Path) {
+				bad = c.From
+			}
+			return State{}, Refusal(fmt.Sprintf("a change has a path that is not UTF-8: %.200q", bad))
+		} else if !contract.IsPath(c.Path) || c.From != "" && !contract.IsPath(c.From) {
+			bad := c.Path
+			if contract.IsPath(c.Path) {
+				bad = c.From
+			}
+			return State{}, Refusal(fmt.Sprintf("a change has a path with control or invisible characters: %.200q", bad))
 		}
 	}
 	if err := r.checkPointers(old); err != nil {

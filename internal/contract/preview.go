@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 type PreviewRequest struct {
@@ -60,6 +61,11 @@ func (Report) Operation() Operation { return OpPreview }
 // Ordinary staged/unstaged pairs, conflicts and individual untracked files.
 var shortStatus = regexp.MustCompile(`^( [MTADRC]|[MTARC][ MTD]|D |DD|AU|UD|UA|DU|AA|UU|\?\?)$`)
 
+// IsPath reports whether a workspace change path is safe to show and valid for the contract.
+func IsPath(path string) bool {
+	return validPath(path) && utf8.ValidString(path) && !strings.ContainsFunc(path, isUnsafeNameRune)
+}
+
 func validPath(path string) bool {
 	return path != "." && fs.ValidPath(path) && !strings.ContainsRune(path, 0)
 }
@@ -70,11 +76,11 @@ func (r Report) valid() bool {
 		return false
 	}
 	for _, c := range r.Changes {
-		if !validPath(c.Path) || !shortStatus.MatchString(c.Status) {
+		if !IsPath(c.Path) || !shortStatus.MatchString(c.Status) {
 			return false
 		}
 		if strings.ContainsAny(c.Status, "RC") {
-			if !validPath(c.From) || c.From == c.Path {
+			if !IsPath(c.From) || c.From == c.Path {
 				return false
 			}
 		} else if c.From != "" {
@@ -83,7 +89,7 @@ func (r Report) valid() bool {
 	}
 	seen := make(map[string]bool)
 	for _, req := range r.Requirements {
-		if !IsName(req.Name) || seen[req.Name] ||
+		if !IsCheckName(req.Name) || seen[req.Name] ||
 			(req.Evidence != "missing" && req.Evidence != "passed" && req.Evidence != "failed") {
 			return false
 		}

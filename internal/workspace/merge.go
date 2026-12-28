@@ -21,6 +21,7 @@ var (
 	ErrMergeUnresolved = Refusal("an interrupted merge cannot be finished safely, ask the operator")
 	errUnmerged        = Refusal("the index of the workspace has a conflict that pr-guard did not make")
 	errMergePath       = Refusal("a file in conflict has a path that is not UTF-8")
+	errMergeUnsafePath = Refusal("a file in conflict has a path with control or invisible characters")
 	errHeadMoved       = Refusal("HEAD of the workspace has moved during the refresh, call refresh again")
 	errNoPath          = Refusal("the target branch conflicts with the workspace and Git names no file, " +
 		"prepare a new workspace and copy your changes into it")
@@ -202,6 +203,9 @@ func mergeTree(ctx context.Context, git *gitcmd.Runner, bare gitcmd.Repo, ours, 
 	add := func(name string) error {
 		if !fs.ValidPath(name) {
 			return errMergePath
+		}
+		if !contract.IsPath(name) {
+			return errMergeUnsafePath
 		}
 		if !slices.Contains(conflicts, name) {
 			conflicts = append(conflicts, name)

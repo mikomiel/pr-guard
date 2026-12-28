@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"slices"
 
 	"github.com/mikomiel/pr-guard/internal/config"
@@ -352,7 +351,7 @@ func notMoved(err error) contract.Response {
 func (p *publisher) inTheWay(head string, blocked *workspace.InTheWayError) contract.Response {
 	var paths []string
 	for _, file := range blocked.Files {
-		if fs.ValidPath(file.Path) {
+		if contract.IsPath(file.Path) {
 			paths = append(paths, file.Path)
 		}
 	}

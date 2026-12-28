@@ -84,7 +84,7 @@ func validPaths(paths []string) bool {
 	seen := make(map[string]bool)
 	for _, path := range paths {
 		// encoding/json substitutes the replacement rune for invalid text.
-		if !validPath(path) || strings.ContainsRune(path, utf8.RuneError) || seen[path] {
+		if !IsPath(path) || seen[path] {
 			return false
 		}
 		seen[path] = true
