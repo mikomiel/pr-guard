@@ -334,10 +334,13 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 	return c.dropClosing(ctx, parts, commit, entries)
 }
 
-// Reviews reads all pages of the reviews of a pull request. It still fails
-// closed if pages keep shifting across retries or if X-Total-Count disagrees
-// with the rows returned (for example because of another user's unsubmitted
-// draft). The draft of the token goes only after the list proved to be whole.
+// Reviews reads all pages of the reviews of a pull request and re-reads earlier
+// pages when there are multiple pages so same-count replacements (such as a
+// removed REQUEST_REVIEW followed by a new COMMENT) are detected and retried.
+// It fails closed if pages keep shifting across retries or if X-Total-Count
+// disagrees with the rows returned (for example because of another user's
+// unsubmitted draft). The draft of the token goes only after the list proved
+// to be whole.
 func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forge.Review, error) {
 	const what = "reviews"
 	parts, err := split(repo)
@@ -357,44 +360,94 @@ func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forg
 	}
 	path := c.base.JoinPath("api/v1/repos", parts[0], parts[1], "pulls", strconv.FormatInt(number, 10), "reviews")
 	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
-	all, err := readAll(what, unique(func(r rawReview) int64 { return r.ID }), func(page int) ([]rawReview, string, error) {
+	readReviewPage := func(page int) ([]rawReview, []int64, int64, error) {
 		path.RawQuery = fmt.Sprintf("page=%d&limit=%d", page, pageSize)
 		var reply *[]rawReview
 		header, err := c.get(ctx, what, path, &reply)
 		if err != nil {
-			return nil, "", err
+			return nil, nil, 0, err
+		}
+		count, err := strconv.ParseUint(header.Get("X-Total-Count"), 10, 63)
+		if err != nil {
+			return nil, nil, 0, invalid
+		}
+		if count > maxRows {
+			return nil, nil, 0, fmt.Errorf("read %s: %w", what, forge.ErrTooLarge)
 		}
 		if reply == nil {
-			return nil, "", invalid
+			return nil, nil, 0, invalid
 		}
 		seen := map[int64]bool{}
-		for _, row := range *reply {
+		ids := make([]int64, len(*reply))
+		for i, row := range *reply {
 			_, known := reviewStates[row.State]
 			if row.ID <= 0 || seen[row.ID] || !known || row.Commit == nil || row.Dismissed == nil || row.Body == nil ||
 				row.Comments == nil || *row.Comments < 0 {
-				return nil, "", invalid
+				return nil, nil, 0, invalid
 			}
 			seen[row.ID] = true
+			ids[i] = row.ID
 		}
-		return *reply, header.Get("X-Total-Count"), nil
-	})
-	if err != nil {
-		return nil, err
+		return *reply, ids, int64(count), nil
 	}
-	var rows []forge.Review
-	for _, row := range all {
-		state := reviewStates[row.State]
-		if state == "" {
-			continue
+next:
+	for range maxReads {
+		all := []rawReview{}
+		var pageIDs [][]int64
+		seen := map[int64]bool{}
+		var total int64
+		for n := 1; ; n++ {
+			rows, ids, count, err := readReviewPage(n)
+			if err != nil {
+				return nil, err
+			}
+			if n > 1 && count != total {
+				continue next
+			}
+			total = count
+			for _, id := range ids {
+				if seen[id] {
+					continue next
+				}
+				seen[id] = true
+			}
+			pageIDs = append(pageIDs, ids)
+			all = append(all, rows...)
+			if int64(len(all)) == total {
+				break
+			}
+			if len(rows) == 0 || int64(len(all)) > total {
+				continue next
+			}
 		}
-		var author int64
-		if row.User != nil && row.User.ID > 0 { // A deleted user has -1.
-			author = row.User.ID
+		// Re-read earlier pages so a deletion on an earlier page paired with an
+		// append on the last page (leaving X-Total-Count unchanged) cannot shift
+		// a review past the reader unseen.
+		for p := 1; p < len(pageIDs); p++ {
+			_, ids, count, err := readReviewPage(p)
+			if err != nil {
+				return nil, err
+			}
+			if count != total || !slices.Equal(ids, pageIDs[p-1]) {
+				continue next
+			}
 		}
-		rows = append(rows, forge.Review{ID: row.ID, State: state, Commit: *row.Commit, Author: author,
-			Dismissed: *row.Dismissed, Body: *row.Body, LineComments: *row.Comments})
+		var out []forge.Review
+		for _, row := range all {
+			state := reviewStates[row.State]
+			if state == "" {
+				continue
+			}
+			var author int64
+			if row.User != nil && row.User.ID > 0 { // A deleted user has -1.
+				author = row.User.ID
+			}
+			out = append(out, forge.Review{ID: row.ID, State: state, Commit: *row.Commit, Author: author,
+				Dismissed: *row.Dismissed, Body: *row.Body, LineComments: *row.Comments})
+		}
+		return out, nil
 	}
-	return rows, nil
+	return nil, fmt.Errorf("read %s: the list kept changing: %w", what, forge.ErrUnavailable)
 }
 
 func ascending() func(forge.Status) bool {

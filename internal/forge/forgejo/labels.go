@@ -52,8 +52,11 @@ func (c *Client) repoLabel(ctx context.Context, what string, parts []string, nam
 }
 
 // History reads the labels of a pull request and all pages of its timeline.
-// Pages are re-read from the start if the list moves across requests; a page
-// larger than maxBody fails with forge.ErrTooLarge.
+// Forgejo sets timeline X-Total-Count to the returned page length rather than
+// the global total, so page-local reads continue until an empty page and
+// re-read non-empty pages to detect mid-read deletions. A server returning a
+// global X-Total-Count is also accepted. A page larger than maxBody or a list
+// larger than maxRows fails with forge.ErrTooLarge.
 func (c *Client) History(ctx context.Context, repo string, number int64, name string) (forge.History, error) {
 	const what = "label history"
 	var none forge.History
@@ -86,58 +89,141 @@ func (c *Client) History(ctx context.Context, repo string, number int64, name st
 		} `json:"user"`
 	}
 	timeline := issue.JoinPath("timeline")
-	all, err := readAll(what, unique(func(r *timelineRow) int64 { return r.ID }), func(page int) ([]*timelineRow, string, error) {
+	readTimelinePage := func(page int) ([]*timelineRow, []int64, int64, error) {
 		timeline.RawQuery = fmt.Sprintf("page=%d&limit=%d", page, pageSize)
-		var rows *[]*timelineRow
-		header, err := c.get(ctx, what, timeline, &rows)
+		var raw *[]*timelineRow
+		header, err := c.get(ctx, what, timeline, &raw)
 		if err != nil {
-			return nil, "", err
+			return nil, nil, 0, err
 		}
-		count := header.Get("X-Total-Count")
+		count, err := strconv.ParseUint(header.Get("X-Total-Count"), 10, 63)
+		if err != nil {
+			return nil, nil, 0, invalid
+		}
+		if count > maxRows {
+			return nil, nil, 0, fmt.Errorf("read %s: %w", what, forge.ErrTooLarge)
+		}
 		// Forgejo answers null for an empty timeline, and a null row for an
 		// entry that it could not load.
-		if rows == nil {
-			if count == "0" {
-				return nil, "0", nil
+		if raw == nil {
+			if page == 1 && count != 0 {
+				return nil, nil, 0, invalid
 			}
-			return nil, "", invalid
+			return nil, nil, int64(count), nil
+		}
+		if int64(len(*raw)) > int64(count) {
+			return nil, nil, 0, invalid
 		}
 		seen := map[int64]bool{}
-		for _, row := range *rows {
+		ids := make([]int64, len(*raw))
+		for i, row := range *raw {
 			if row == nil || row.ID <= 0 || seen[row.ID] || row.Type == "" {
-				return nil, "", invalid
+				return nil, nil, 0, invalid
 			}
 			seen[row.ID] = true
+			ids[i] = row.ID
 		}
-		return *rows, count, nil
-	})
-	if err != nil {
-		return none, err
+		return *raw, ids, int64(count), nil
 	}
-	history := forge.History{Unusable: found.replaces() || !removable(name)}
-	for _, row := range all {
-		if row.Type != "comment" && row.Type != "label" {
-			continue
+next:
+	for range maxReads {
+		all := []*timelineRow{}
+		var pageIDs [][]int64
+		seen := map[int64]bool{}
+		isGlobal := false
+		var globalTotal int64
+		for n := 1; ; n++ {
+			rows, ids, count, err := readTimelinePage(n)
+			if err != nil {
+				return none, err
+			}
+			if len(rows) == 0 {
+				switch {
+				case n == 1 && count == 0:
+					break
+				case n == 1:
+					continue next
+				case isGlobal && count == globalTotal && int64(len(all)) == globalTotal:
+					break
+				case isGlobal:
+					continue next
+				case count == 0 || count == int64(len(all)):
+					break
+				default:
+					continue next
+				}
+				break
+			}
+			if count > int64(len(rows)) {
+				if isGlobal && count != globalTotal {
+					continue next
+				}
+				if !isGlobal && n > 1 {
+					continue next
+				}
+				isGlobal, globalTotal = true, count
+			} else if isGlobal && count != globalTotal {
+				continue next
+			}
+			if len(all)+len(rows) > maxRows {
+				return none, fmt.Errorf("read %s: %w", what, forge.ErrTooLarge)
+			}
+			for _, id := range ids {
+				if seen[id] {
+					continue next
+				}
+				seen[id] = true
+			}
+			pageIDs = append(pageIDs, ids)
+			all = append(all, rows...)
+			if isGlobal {
+				if int64(len(all)) == globalTotal {
+					break
+				}
+				if int64(len(all)) > globalTotal {
+					continue next
+				}
+			}
 		}
-		if row.Body == nil || row.User == nil || row.User.ID == 0 {
-			return none, invalid
+		recheckPages := len(pageIDs)
+		if isGlobal {
+			recheckPages = len(pageIDs) - 1
 		}
-		if row.Type == "comment" {
-			history.Comments = append(history.Comments, forge.Comment{ID: row.ID, User: row.User.ID, Body: *row.Body})
-			continue
+		for p := 1; p <= recheckPages; p++ {
+			rows, ids, count, err := readTimelinePage(p)
+			if err != nil {
+				return none, err
+			}
+			if isGlobal && count != globalTotal || !isGlobal && count != int64(len(rows)) || !slices.Equal(ids, pageIDs[p-1]) {
+				continue next
+			}
 		}
-		// The body is "1" for an added label and empty for a removed one.
-		if row.Label == nil || row.Label.ID <= 0 || *row.Body != "1" && *row.Body != "" {
-			return none, invalid
+		history := forge.History{Unusable: found.replaces() || !removable(name)}
+		for _, row := range all {
+			if row.Type != "comment" && row.Type != "label" {
+				continue
+			}
+			if row.Body == nil || row.User == nil || row.User.ID == 0 {
+				return none, invalid
+			}
+			if row.Type == "comment" {
+				history.Comments = append(history.Comments, forge.Comment{ID: row.ID, User: row.User.ID, Body: *row.Body})
+				continue
+			}
+			// The body is "1" for an added label and empty for a removed one.
+			if row.Label == nil || row.Label.ID <= 0 || *row.Body != "1" && *row.Body != "" {
+				return none, invalid
+			}
+			if row.Label.ID == found.ID {
+				history.Events = append(history.Events, forge.LabelEvent{ID: row.ID, User: row.User.ID, Added: *row.Body == "1"})
+			}
 		}
-		if row.Label.ID == found.ID {
-			history.Events = append(history.Events, forge.LabelEvent{ID: row.ID, User: row.User.ID, Added: *row.Body == "1"})
-		}
+		slices.SortFunc(history.Events, func(a, b forge.LabelEvent) int { return cmp.Compare(a.ID, b.ID) })
+		slices.SortFunc(history.Comments, func(a, b forge.Comment) int { return cmp.Compare(a.ID, b.ID) })
+		history.Present = slices.ContainsFunc(*on, func(l label) bool { return l.ID == found.ID })
+		return history, nil
 	}
-	slices.SortFunc(history.Events, func(a, b forge.LabelEvent) int { return cmp.Compare(a.ID, b.ID) })
-	slices.SortFunc(history.Comments, func(a, b forge.Comment) int { return cmp.Compare(a.ID, b.ID) })
-	history.Present = slices.ContainsFunc(*on, func(l label) bool { return l.ID == found.ID })
-	return history, nil
+	return none, fmt.Errorf("read %s: the list kept changing: %w", what, forge.ErrUnavailable)
 }
 
 // Comment adds one comment to a pull request.

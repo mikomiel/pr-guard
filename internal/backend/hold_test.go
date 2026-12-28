@@ -101,8 +101,23 @@ func (f *holding) serve(w http.ResponseWriter, r *http.Request, path string) boo
 		count(1)
 		answer = []any{map[string]any{"id": 5, "name": holdLabel, "exclusive": false}}
 	case path == "issues/1/timeline":
-		count(len(f.events))
-		answer = f.events
+		q := r.URL.Query()
+		page, _ := strconv.Atoi(q.Get("page"))
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		if page < 1 || limit < 1 {
+			count(len(f.events))
+			answer = f.events
+			break
+		}
+		from := (page - 1) * limit
+		if from >= len(f.events) {
+			count(0)
+			answer = []any{}
+			break
+		}
+		slice := f.events[from:min(from+limit, len(f.events))]
+		count(len(slice))
+		answer = slice
 	case path == "issues/1/labels" && r.Method == http.MethodGet:
 		answer = on
 	case path == "issues/1/labels":

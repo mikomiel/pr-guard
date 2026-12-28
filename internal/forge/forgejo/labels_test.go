@@ -34,11 +34,18 @@ func TestHistory(t *testing.T) {
 				if q.Get("limit") != "50" || err != nil || page < 1 {
 					t.Error("unexpected query:", r.URL.RawQuery)
 				}
-				w.Header().Set("X-Total-Count", count)
 				if page > 1 {
+					// Return page-local 0 for empty trailing page, except when count
+					// represents a mismatched total (> len(page1)).
+					if count == "2" {
+						w.Header().Set("X-Total-Count", count)
+					} else {
+						w.Header().Set("X-Total-Count", "0")
+					}
 					io.WriteString(w, "[]")
 					return
 				}
+				w.Header().Set("X-Total-Count", count)
 				io.WriteString(w, timeline)
 			case "issues/7/labels":
 				io.WriteString(w, on)
@@ -111,18 +118,23 @@ func TestHistory(t *testing.T) {
 		t.Run(name, func(t *testing.T) { check(t, err, bad.wantErr) })
 	}
 
-	// Multi-page timeline (55 rows across 2 pages) and oversized page (ErrTooLarge).
-	t.Run("paginated", func(t *testing.T) {
-		var all []string
-		for i := 1; i <= 55; i++ {
+	// Page-local, small-server-limit, and global pagination, plus deletion shift
+	// detection and size limits.
+	makeTimeline := func(n int, labelID int) []string {
+		var out []string
+		for i := 1; i <= n; i++ {
 			id := strconv.Itoa(i)
-			if i == 54 {
-				all = append(all, eventRow(id, "label", "1", "5"))
+			if i == labelID {
+				out = append(out, eventRow(id, "label", "1", "5"))
 				continue
 			}
-			all = append(all, eventRow(id, "comment", "c"+id, ""))
+			out = append(out, eventRow(id, "comment", "c"+id, ""))
 		}
-		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		return out
+	}
+	serveTimeline := func(t *testing.T, fn func(page int, w http.ResponseWriter)) *Client {
+		t.Helper()
+		return serve(t, func(w http.ResponseWriter, r *http.Request) {
 			switch strings.TrimPrefix(r.URL.Path, "/sub/api/v1/repos/o/r/") {
 			case "labels":
 				w.Header().Set("X-Total-Count", "1")
@@ -130,25 +142,87 @@ func TestHistory(t *testing.T) {
 			case "issues/7/labels":
 				io.WriteString(w, "["+labelRow("5", "hold", false)+"]")
 			case "issues/7/timeline":
-				q := r.URL.Query()
-				page, _ := strconv.Atoi(q.Get("page"))
-				w.Header().Set("X-Total-Count", strconv.Itoa(len(all)))
-				from := (page - 1) * pageSize
-				if from >= len(all) {
-					io.WriteString(w, "[]")
-					return
-				}
-				end := min(from+pageSize, len(all))
-				io.WriteString(w, "["+strings.Join(all[from:end], ",")+"]")
+				page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+				fn(page, w)
 			}
+		})
+	}
+	writeSlice := func(w http.ResponseWriter, all []string, page, size int, global bool) {
+		from := (page - 1) * size
+		if from >= len(all) {
+			if global {
+				w.Header().Set("X-Total-Count", strconv.Itoa(len(all)))
+			} else {
+				w.Header().Set("X-Total-Count", "0")
+			}
+			io.WriteString(w, "[]")
+			return
+		}
+		part := all[from:min(from+size, len(all))]
+		if global {
+			w.Header().Set("X-Total-Count", strconv.Itoa(len(all)))
+		} else {
+			w.Header().Set("X-Total-Count", strconv.Itoa(len(part)))
+		}
+		io.WriteString(w, "["+strings.Join(part, ",")+"]")
+	}
+	t.Run("paginated_page_local", func(t *testing.T) {
+		all := makeTimeline(55, 54)
+		c := serveTimeline(t, func(page int, w http.ResponseWriter) {
+			writeSlice(w, all, page, pageSize, false)
 		})
 		got, err := c.History(t.Context(), "o/r", 7, "hold")
 		if err != nil || !got.Present || len(got.Events) != 1 || got.Events[0].ID != 54 || len(got.Comments) != 54 {
-			t.Fatalf("paginated history: present=%v events=%+v comments=%d err=%v", got.Present, got.Events, len(got.Comments), err)
+			t.Fatalf("page-local history: present=%v events=%+v comments=%d err=%v", got.Present, got.Events, len(got.Comments), err)
+		}
+	})
+	t.Run("paginated_small_server_limit", func(t *testing.T) {
+		all := makeTimeline(55, 54)
+		c := serveTimeline(t, func(page int, w http.ResponseWriter) {
+			writeSlice(w, all, page, 30, false)
+		})
+		got, err := c.History(t.Context(), "o/r", 7, "hold")
+		if err != nil || !got.Present || len(got.Events) != 1 || got.Events[0].ID != 54 || len(got.Comments) != 54 {
+			t.Fatalf("small-limit history: present=%v events=%+v comments=%d err=%v", got.Present, got.Events, len(got.Comments), err)
+		}
+	})
+	t.Run("paginated_global_count", func(t *testing.T) {
+		all := makeTimeline(55, 54)
+		c := serveTimeline(t, func(page int, w http.ResponseWriter) {
+			writeSlice(w, all, page, pageSize, true)
+		})
+		got, err := c.History(t.Context(), "o/r", 7, "hold")
+		if err != nil || !got.Present || len(got.Events) != 1 || got.Events[0].ID != 54 || len(got.Comments) != 54 {
+			t.Fatalf("global history: present=%v events=%+v comments=%d err=%v", got.Present, got.Events, len(got.Comments), err)
+		}
+	})
+	// Boundary 51-entry case: comment #5 is deleted between page 1 and page 2,
+	// shifting label event #51 onto page 1 (now 50 entries total) and leaving
+	// page 2 empty. Re-reading page 1 catches the shift and retries cleanly.
+	t.Run("deletion_shift_detected", func(t *testing.T) {
+		beforeDel := makeTimeline(51, 51)
+		afterDel := append(append([]string{}, beforeDel[:4]...), beforeDel[5:]...)
+		calls := 0
+		c := serveTimeline(t, func(page int, w http.ResponseWriter) {
+			calls++
+			src := afterDel
+			if calls == 1 {
+				src = beforeDel
+			}
+			writeSlice(w, src, page, pageSize, false)
+		})
+		got, err := c.History(t.Context(), "o/r", 7, "hold")
+		if err != nil || !got.Present || len(got.Events) != 1 || got.Events[0].ID != 51 || len(got.Comments) != 49 {
+			t.Fatalf("deletion shift: calls=%d present=%v events=%+v comments=%d err=%v", calls, got.Present, got.Events, len(got.Comments), err)
 		}
 	})
 	t.Run("oversized_page", func(t *testing.T) {
 		_, err := read("[]"+strings.Repeat(" ", maxBody-1), "1", "[]")
+		check(t, err, forge.ErrTooLarge)
+		check(t, err, forge.ErrInvalid)
+	})
+	t.Run("over_max_rows", func(t *testing.T) {
+		_, err := read("[]", strconv.Itoa(maxRows+1), "[]")
 		check(t, err, forge.ErrTooLarge)
 		check(t, err, forge.ErrInvalid)
 	})

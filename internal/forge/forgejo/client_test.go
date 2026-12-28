@@ -425,6 +425,69 @@ func TestReviews(t *testing.T) {
 	if got, err := c.Reviews(t.Context(), "o/r", 7); err != nil || !reflect.DeepEqual(got, want) || attempts != 1 {
 		t.Errorf("restart: attempts=%d err=%v len=%d", attempts, err, len(got))
 	}
+	// Same-count replacement (REQUEST_REVIEW id=5 deleted, COMMENT id=61 added
+	// between page 1 and page 2 so id=51 shifts onto page 1 while total stays 60)
+	// is detected by the page-1 consistency re-read and retried cleanly.
+	makeReview := func(id int, state string) string {
+		r := strings.Replace(reviewRow, `"id":1`, `"id":`+strconv.Itoa(id), 1)
+		return strings.Replace(r, "COMMENT", state, 1)
+	}
+	var beforeRepl, afterRepl []string
+	var wantAfter []forge.Review
+	for id := 1; id <= 60; id++ {
+		st, fst := "COMMENT", forge.ReviewComment
+		if id == 5 {
+			st = "REQUEST_REVIEW"
+		}
+		beforeRepl = append(beforeRepl, makeReview(id, st))
+		if id != 5 {
+			afterRepl = append(afterRepl, makeReview(id, st))
+			wantAfter = append(wantAfter, forge.Review{ID: int64(id), State: fst})
+		}
+	}
+	afterRepl = append(afterRepl, makeReview(61, "COMMENT"))
+	wantAfter = append(wantAfter, forge.Review{ID: 61, State: forge.ReviewComment})
+	var step int
+	count = "60"
+	pageHook = func(page int, w http.ResponseWriter) bool {
+		step++
+		w.Header().Set("X-Total-Count", "60")
+		src := afterRepl
+		if step == 1 {
+			src = beforeRepl // initial page 1 includes id=5 and omits id=51 on page 2 later
+		}
+		from := (page - 1) * pageSize
+		if from >= len(src) {
+			io.WriteString(w, "[]")
+			return true
+		}
+		io.WriteString(w, "["+strings.Join(src[from:min(from+pageSize, len(src))], ",")+"]")
+		return true
+	}
+	if got, err := c.Reviews(t.Context(), "o/r", 7); err != nil || !reflect.DeepEqual(got, wantAfter) || step != 6 {
+		t.Errorf("same_count_replacement: step=%d len=%d err=%v", step, len(got), err)
+	}
+	// Persistent same-count replacement fails closed with ErrUnavailable.
+	toggle := 0
+	pageHook = func(page int, w http.ResponseWriter) bool {
+		w.Header().Set("X-Total-Count", "60")
+		src := beforeRepl
+		if toggle%2 == 1 {
+			src = afterRepl
+		}
+		if page == 1 {
+			toggle++
+		}
+		from := (page - 1) * pageSize
+		if from >= len(src) {
+			io.WriteString(w, "[]")
+			return true
+		}
+		io.WriteString(w, "["+strings.Join(src[from:min(from+pageSize, len(src))], ",")+"]")
+		return true
+	}
+	_, err = c.Reviews(t.Context(), "o/r", 7)
+	check(t, err, forge.ErrUnavailable)
 	// Oversized single page returns ErrTooLarge.
 	pageHook = func(_ int, w http.ResponseWriter) bool {
 		w.Header().Set("X-Total-Count", "1")
