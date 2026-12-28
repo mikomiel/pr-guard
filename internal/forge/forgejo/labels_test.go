@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -28,10 +29,16 @@ func TestHistory(t *testing.T) {
 				w.Header().Set("X-Total-Count", "1")
 				io.WriteString(w, "["+labelRow("5", "hold", false)+"]")
 			case "issues/7/timeline":
-				if r.URL.RawQuery != "" {
-					t.Error("a query makes pages:", r.URL.RawQuery)
+				q := r.URL.Query()
+				page, err := strconv.Atoi(q.Get("page"))
+				if q.Get("limit") != "50" || err != nil || page < 1 {
+					t.Error("unexpected query:", r.URL.RawQuery)
 				}
 				w.Header().Set("X-Total-Count", count)
+				if page > 1 {
+					io.WriteString(w, "[]")
+					return
+				}
 				io.WriteString(w, timeline)
 			case "issues/7/labels":
 				io.WriteString(w, on)
@@ -86,19 +93,65 @@ func TestHistory(t *testing.T) {
 		t.Fatal(order, err)
 	}
 	row := eventRow("11", "label", "1", "5")
-	for name, bad := range map[string][3]string{
-		"fewer rows than the count": {"[" + row + "]", "2", "[]"},
-		"a row that did not load":   {"[null]", "1", "[]"},
-		"a row twice":               {"[" + row + "," + row + "]", "2", "[]"},
-		"no label":                  {"[" + eventRow("11", "label", "1", "") + "]", "1", "[]"},
-		"an unknown body":           {"[" + eventRow("11", "label", "2", "5") + "]", "1", "[]"},
-		"no user":                   {`[{"id":11,"type":"comment","body":""}]`, "1", "[]"},
-		"no text":                   {`[{"id":11,"type":"comment","user":{"id":4}}]`, "1", "[]"},
-		"no labels":                 {"[]", "0", "null"},
+	for name, bad := range map[string]struct {
+		args    [3]string
+		wantErr error
+	}{
+		"fewer rows than the count": {[3]string{"[" + row + "]", "2", "[]"}, forge.ErrUnavailable},
+		"a row that did not load":   {[3]string{"[null]", "1", "[]"}, forge.ErrInvalid},
+		"a row twice":               {[3]string{"[" + row + "," + row + "]", "2", "[]"}, forge.ErrInvalid},
+		"no label":                  {[3]string{"[" + eventRow("11", "label", "1", "") + "]", "1", "[]"}, forge.ErrInvalid},
+		"an unknown body":           {[3]string{"[" + eventRow("11", "label", "2", "5") + "]", "1", "[]"}, forge.ErrInvalid},
+		"no user":                   {[3]string{`[{"id":11,"type":"comment","body":""}]`, "1", "[]"}, forge.ErrInvalid},
+		"no text":                   {[3]string{`[{"id":11,"type":"comment","user":{"id":4}}]`, "1", "[]"}, forge.ErrInvalid},
+		"no labels":                 {[3]string{"[]", "0", "null"}, forge.ErrInvalid},
+		"null with nonzero count":   {[3]string{"null", "1", "[]"}, forge.ErrInvalid},
 	} {
-		_, err := read(bad[0], bad[1], bad[2])
-		t.Run(name, func(t *testing.T) { check(t, err, forge.ErrInvalid) })
+		_, err := read(bad.args[0], bad.args[1], bad.args[2])
+		t.Run(name, func(t *testing.T) { check(t, err, bad.wantErr) })
 	}
+
+	// Multi-page timeline (55 rows across 2 pages) and oversized page (ErrTooLarge).
+	t.Run("paginated", func(t *testing.T) {
+		var all []string
+		for i := 1; i <= 55; i++ {
+			id := strconv.Itoa(i)
+			if i == 54 {
+				all = append(all, eventRow(id, "label", "1", "5"))
+				continue
+			}
+			all = append(all, eventRow(id, "comment", "c"+id, ""))
+		}
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			switch strings.TrimPrefix(r.URL.Path, "/sub/api/v1/repos/o/r/") {
+			case "labels":
+				w.Header().Set("X-Total-Count", "1")
+				io.WriteString(w, "["+labelRow("5", "hold", false)+"]")
+			case "issues/7/labels":
+				io.WriteString(w, "["+labelRow("5", "hold", false)+"]")
+			case "issues/7/timeline":
+				q := r.URL.Query()
+				page, _ := strconv.Atoi(q.Get("page"))
+				w.Header().Set("X-Total-Count", strconv.Itoa(len(all)))
+				from := (page - 1) * pageSize
+				if from >= len(all) {
+					io.WriteString(w, "[]")
+					return
+				}
+				end := min(from+pageSize, len(all))
+				io.WriteString(w, "["+strings.Join(all[from:end], ",")+"]")
+			}
+		})
+		got, err := c.History(t.Context(), "o/r", 7, "hold")
+		if err != nil || !got.Present || len(got.Events) != 1 || got.Events[0].ID != 54 || len(got.Comments) != 54 {
+			t.Fatalf("paginated history: present=%v events=%+v comments=%d err=%v", got.Present, got.Events, len(got.Comments), err)
+		}
+	})
+	t.Run("oversized_page", func(t *testing.T) {
+		_, err := read("[]"+strings.Repeat(" ", maxBody-1), "1", "[]")
+		check(t, err, forge.ErrTooLarge)
+		check(t, err, forge.ErrInvalid)
+	})
 }
 
 // The suite has the other rules of a comment. This checks the request that it

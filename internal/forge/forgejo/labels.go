@@ -51,9 +51,9 @@ func (c *Client) repoLabel(ctx context.Context, what string, parts []string, nam
 	return label{}, fmt.Errorf("%s: more than one label has this name: %w", what, forge.ErrRefused)
 }
 
-// History reads the timeline in one request: without "page" Forgejo returns all
-// of it, and its total count is only the length of the answer. An answer that is
-// too large is an error.
+// History reads the labels of a pull request and all pages of its timeline.
+// Pages are re-read from the start if the list moves across requests; a page
+// larger than maxBody fails with forge.ErrTooLarge.
 func (c *Client) History(ctx context.Context, repo string, number int64, name string) (forge.History, error) {
 	const what = "label history"
 	var none forge.History
@@ -76,7 +76,7 @@ func (c *Client) History(ctx context.Context, repo string, number int64, name st
 	if on == nil || slices.ContainsFunc(*on, func(l label) bool { return l.ID <= 0 }) {
 		return none, invalid
 	}
-	var rows *[]*struct {
+	type timelineRow struct {
 		ID    int64   `json:"id"`
 		Type  string  `json:"type"`
 		Body  *string `json:"body"`
@@ -85,27 +85,37 @@ func (c *Client) History(ctx context.Context, repo string, number int64, name st
 			ID int64 `json:"id"`
 		} `json:"user"`
 	}
-	header, err := c.get(ctx, what, issue.JoinPath("timeline"), &rows)
+	timeline := issue.JoinPath("timeline")
+	all, err := readAll(what, unique(func(r *timelineRow) int64 { return r.ID }), func(page int) ([]*timelineRow, string, error) {
+		timeline.RawQuery = fmt.Sprintf("page=%d&limit=%d", page, pageSize)
+		var rows *[]*timelineRow
+		header, err := c.get(ctx, what, timeline, &rows)
+		if err != nil {
+			return nil, "", err
+		}
+		count := header.Get("X-Total-Count")
+		// Forgejo answers null for an empty timeline, and a null row for an
+		// entry that it could not load.
+		if rows == nil {
+			if count == "0" {
+				return nil, "0", nil
+			}
+			return nil, "", invalid
+		}
+		seen := map[int64]bool{}
+		for _, row := range *rows {
+			if row == nil || row.ID <= 0 || seen[row.ID] || row.Type == "" {
+				return nil, "", invalid
+			}
+			seen[row.ID] = true
+		}
+		return *rows, count, nil
+	})
 	if err != nil {
 		return none, err
 	}
-	// Forgejo answers null for an empty timeline, and a null row for an entry
-	// that it could not load.
-	length := 0
-	if rows != nil {
-		length = len(*rows)
-	}
-	if header.Get("X-Total-Count") != strconv.Itoa(length) {
-		return none, invalid
-	}
 	history := forge.History{Unusable: found.replaces() || !removable(name)}
-	seen := map[int64]bool{}
-	for i := range length {
-		row := (*rows)[i]
-		if row == nil || row.ID <= 0 || seen[row.ID] || row.Type == "" {
-			return none, invalid
-		}
-		seen[row.ID] = true
+	for _, row := range all {
 		if row.Type != "comment" && row.Type != "label" {
 			continue
 		}

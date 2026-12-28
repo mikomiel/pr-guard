@@ -334,19 +334,17 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 	return c.dropClosing(ctx, parts, commit, entries)
 }
 
-// Reviews reads the reviews of a pull request with one request. A read in pages
-// can lose a row without a change of the count: a review request goes away when
-// its user answers. Without page, Forgejo sends every row. It counts the drafts
-// of other users but does not send them, so such a draft makes this fail. The
-// draft of the token goes only after the list proved to be whole.
+// Reviews reads all pages of the reviews of a pull request. It still fails
+// closed if pages keep shifting across retries or if X-Total-Count disagrees
+// with the rows returned (for example because of another user's unsubmitted
+// draft). The draft of the token goes only after the list proved to be whole.
 func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forge.Review, error) {
 	const what = "reviews"
 	parts, err := split(repo)
 	if err != nil || number <= 0 {
 		return nil, errors.New("read reviews: bad repository name or number")
 	}
-	path := c.base.JoinPath("api/v1/repos", parts[0], parts[1], "pulls", strconv.FormatInt(number, 10), "reviews")
-	var reply *[]struct {
+	type rawReview struct {
 		ID        int64   `json:"id"`
 		State     string  `json:"state"`
 		Commit    *string `json:"commit_id"`
@@ -357,21 +355,35 @@ func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forg
 			ID int64 `json:"id"`
 		} `json:"user"` // null for a team
 	}
-	header, err := c.get(ctx, what, path, &reply)
+	path := c.base.JoinPath("api/v1/repos", parts[0], parts[1], "pulls", strconv.FormatInt(number, 10), "reviews")
+	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
+	all, err := readAll(what, unique(func(r rawReview) int64 { return r.ID }), func(page int) ([]rawReview, string, error) {
+		path.RawQuery = fmt.Sprintf("page=%d&limit=%d", page, pageSize)
+		var reply *[]rawReview
+		header, err := c.get(ctx, what, path, &reply)
+		if err != nil {
+			return nil, "", err
+		}
+		if reply == nil {
+			return nil, "", invalid
+		}
+		seen := map[int64]bool{}
+		for _, row := range *reply {
+			_, known := reviewStates[row.State]
+			if row.ID <= 0 || seen[row.ID] || !known || row.Commit == nil || row.Dismissed == nil || row.Body == nil ||
+				row.Comments == nil || *row.Comments < 0 {
+				return nil, "", invalid
+			}
+			seen[row.ID] = true
+		}
+		return *reply, header.Get("X-Total-Count"), nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
-	if reply == nil || header.Get("X-Total-Count") != strconv.Itoa(len(*reply)) {
-		return nil, invalid
-	}
 	var rows []forge.Review
-	for _, row := range *reply {
-		state, known := reviewStates[row.State]
-		if row.ID <= 0 || !known || row.Commit == nil || row.Dismissed == nil || row.Body == nil ||
-			row.Comments == nil || *row.Comments < 0 {
-			return nil, invalid
-		}
+	for _, row := range all {
+		state := reviewStates[row.State]
 		if state == "" {
 			continue
 		}
@@ -429,8 +441,11 @@ next:
 				return nil, err
 			}
 			count, err := strconv.ParseUint(header, 10, 63)
-			if err != nil || count > maxRows {
+			if err != nil {
 				return nil, fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
+			}
+			if count > maxRows {
+				return nil, fmt.Errorf("read %s: %w", what, forge.ErrTooLarge)
 			}
 			if n > 1 && (int64(count) < total || !appendOnly && int64(count) != total) {
 				continue next
@@ -526,7 +541,7 @@ func (c *Client) read(ctx context.Context, what string, target *url.URL, limit i
 		return fail(forge.ErrUnavailable)
 	}
 	if len(body) > limit {
-		return fail(forge.ErrInvalid)
+		return fail(forge.ErrTooLarge)
 	}
 	return resp.Header, body, nil
 }

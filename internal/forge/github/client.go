@@ -182,7 +182,7 @@ func (c *Client) get(ctx context.Context, what string, target *url.URL, query st
 		return fail(forge.ErrUnavailable)
 	}
 	if len(body) > maxBody {
-		return nil, fmt.Errorf("read %s: reply too large: %w", what, forge.ErrInvalid)
+		return nil, fmt.Errorf("read %s: %w", what, forge.ErrTooLarge)
 	}
 	// The text of a decode error can quote the body.
 	if json.Unmarshal(body, out) != nil {

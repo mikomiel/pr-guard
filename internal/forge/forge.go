@@ -16,7 +16,9 @@ var (
 	ErrNotPermitted = errors.New("the forge does not permit this")
 	ErrUnavailable  = errors.New("the forge is not available")
 	ErrInvalid      = errors.New("the answer of the forge is not valid")
-	ErrRefused      = errors.New("the forge refuses the change")
+	// ErrTooLarge is an ErrInvalid for a response body or list that exceeds the driver limit.
+	ErrTooLarge = fmt.Errorf("reply too large: %w", ErrInvalid)
+	ErrRefused  = errors.New("the forge refuses the change")
 	// ErrUnknown means that the change can be made or not. Look before you
 	// write again.
 	ErrUnknown = errors.New("the result of the write is not known")
