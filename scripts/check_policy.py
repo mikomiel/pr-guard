@@ -11,7 +11,7 @@ from merge_guard.cli import read_policy
 
 rules = read_policy(".github/merge-guard.toml")
 assert rules.repository == "mikomiel/pr-guard" and rules.base_branch == "main"
-assert rules.require_app_approval and rules.require_reviewed_head and not rules.carry_unchanged_diff
+assert rules.require_app_approval and rules.require_reviewed_head and rules.allow_clean_refresh and not rules.carry_unchanged_diff
 assert rules.gate_context == "review" and not rules.dependency_update_exemption
 assert rules.required_checks == ("checks", "public-content", "dependency-review")
 assert set(rules.ordinary_paths) == {
