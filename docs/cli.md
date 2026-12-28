@@ -879,7 +879,7 @@ permission to merge.
 | --- | --- |
 | `refresh` | A workspace of the `principal` for the pull request [holds a merge](#refresh): `refresh` returns it, and [`resolve`](#resolve) ends it. Or the pull request has a conflict: on GitHub `mergeable` is `false`, on Forgejo pr-guard [found it itself](#conflicts-on-forgejo). |
 | `fix_checks` | A required check failed. |
-| `address_review` | A review asks for changes, is not dismissed, and its author did not approve or ask for changes later, also not in a review that is dismissed now. A comment does not replace it. A review of the current head is answered only by a review of that head. After a push without a new review request, it waits while required checks or `waiting_checks` are running on the current head, then returns `address_review` once those checks finish (unless a required check failed). |
+| `address_review` | A review asks for changes, is not dismissed, and its author did not approve or ask for changes later, also not in a review that is dismissed now. A comment does not replace it. A review of the current head is answered only by a review of that head. After a push it still counts, unless a review of its author was requested again. |
 | `release_hold` | Nothing above, and the `principal` has a [hold](#holds) on the pull request. |
 | `wait` | A required check runs, is pending or has no entry, and is not late (see below), a name in [`waiting_checks`](#configuration-file) is pending, or a review is requested. |
 | `ask_maintainer` | Nothing of the above. For example, all required checks passed, or one is canceled, skipped, missing or not started for too long, or has a state that pr-guard does not know. |
@@ -897,9 +897,8 @@ permission to merge.
   without a limit.
 - On Forgejo, pr-guard reads this only when the limit has passed: the job of the
   result must be `waiting` or `blocked`. A result without a [run](#runs-and-log-excerpts)
-  of this pull request does not say it. If the run cannot be read, a step that depends
-  on whether that check started (such as `wait`, or `release_hold` with an unanswered
-  prior-head change request) is left out.
+  of this pull request does not say it. If the run cannot be read, a step that would
+  be `wait` is left out.
 - On GitHub, a check run or a workflow run that is `queued`, `requested` or
   `pending` has not started. A commit status does not say it. An app can keep its
   check run `queued` while it works.
