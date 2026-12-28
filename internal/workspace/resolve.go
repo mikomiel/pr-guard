@@ -245,6 +245,12 @@ func (p *Publication) restore(ctx context.Context, git *gitcmd.Runner, repo gitc
 		return false
 	}
 	var extra strings.Builder
+	var untracked []Obstacle
+	root, err := os.OpenRoot(repo.WorkTree)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	zero := strings.Repeat("0", len(m.Head))
 	emptyID := ""
 	for _, name := range f.paths {
@@ -252,14 +258,27 @@ func (p *Publication) restore(ctx context.Context, git *gitcmd.Runner, repo gitc
 			continue
 		}
 		e := f.head[name]
-		if e == (entry{}) {
-			absent, err := f.disk(name, entry{})
+		if !f.unmerged[name] {
+			if same, err := f.same(name, e); err != nil {
+				return err
+			} else if same {
+				continue
+			}
+		}
+		if !f.unmerged[name] && f.index[name] == (entry{}) {
+			info, err := OnDisk(root, name)
 			if err != nil {
 				return err
 			}
-			if absent {
+			if info != nil && !info.IsDir() {
+				untracked = append(untracked, Obstacle{name, false})
 				continue
 			}
+			if e == (entry{}) {
+				continue
+			}
+		}
+		if e == (entry{}) {
 			if emptyID == "" {
 				out, err := git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"hash-object", "-w", "--stdin"}})
 				if err != nil {
@@ -270,6 +289,9 @@ func (p *Publication) restore(ctx context.Context, git *gitcmd.Runner, repo gitc
 			e = entry{"100644", emptyID}
 		}
 		fmt.Fprintf(&extra, "0 %s\t%s\x00%s %s 1\t%s\x00", zero, name, e.mode, e.id, name)
+	}
+	if len(untracked) > 0 {
+		return &InTheWayError{Files: untracked}
 	}
 	m.Stages += extra.String()
 	back := Move{Repo: repo, From: m.Tree, To: m.Head, Discard: f.paths, Keep: p.Lock()}
@@ -288,7 +310,7 @@ func (p *Publication) restore(ctx context.Context, git *gitcmd.Runner, repo gitc
 	}
 	mergeStep("abort-staged")
 	before := stamps(repo.WorkTree, f.paths)
-	err := Apply(ctx, git, back)
+	err = Apply(ctx, git, back)
 	untouched := false
 	var blocked *InTheWayError
 	switch {

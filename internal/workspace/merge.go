@@ -86,6 +86,10 @@ func (m Merging) result() string {
 // during a move the trees of both merges.
 func (p *Publication) mergeRef() string { return "refs/pr-guard/merge/" + p.View.Handle }
 
+// commitRef keeps a non-waiting merge commit from a "git gc" without replacing
+// the held merge's ref before the new record is durable.
+func (p *Publication) commitRef() string { return "refs/pr-guard/commit/" + p.View.Handle }
+
 // PlanMerge computes the merge of target into start, a commit that has head,
 // the commit of the workspace. It changes nothing in the workspace. The result
 // is target if start is in its history, start if it has target already, and
@@ -300,9 +304,14 @@ func (p *Publication) Merge(ctx context.Context, git *gitcmd.Runner, m Merging) 
 	if held := p.turn.entry.Merge; held != nil && !(held.Waiting() && !m.Waiting() && m.Tree == held.Tree) {
 		return ErrPending
 	}
-	if _, err := git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", p.mergeRef(), m.result()}}); err != nil {
+	ref := p.mergeRef()
+	if !m.Waiting() {
+		ref = p.commitRef()
+	}
+	if _, err := git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", ref, m.result()}}); err != nil {
 		return hideMerge(ctx, err)
 	}
+	mergeStep("pinned")
 	p.turn.entry.Merge = &m
 	if err := p.turn.write(); err != nil {
 		return err
@@ -365,21 +374,26 @@ func (p *Publication) move(ctx context.Context, git *gitcmd.Runner, first bool) 
 	return nil
 }
 
-// dropRef lets gc remove the tree of an ended merge, which nothing needs any
+// dropRef lets gc remove the objects of an ended merge, which nothing needs any
 // more. A ref that stays does no harm.
 func (p *Publication) dropRef(ctx context.Context, git *gitcmd.Runner) {
 	git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", "-d", p.mergeRef()}})
+	git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", "-d", p.commitRef()}})
 }
 
 // drop takes out the record of a move that has written nothing, for cause. A
 // held merge stays held.
 func (p *Publication) drop(ctx context.Context, git *gitcmd.Runner, cause error) error {
 	if held := p.turn.entry.Merge; held.Held {
+		hadNext := held.Next != nil
 		held.Commit, held.Send, held.Next = "", false, nil
 		if err := p.turn.write(); err != nil {
 			return err
 		}
-		git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", p.mergeRef(), held.Tree}})
+		git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", "-d", p.commitRef()}})
+		if hadNext {
+			git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", p.mergeRef(), held.Tree}})
+		}
 	} else {
 		p.turn.entry.Merge = nil
 		if err := p.turn.write(); err != nil {

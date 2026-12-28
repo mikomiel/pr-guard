@@ -423,6 +423,9 @@ func (d Delivery) Fetch(ctx context.Context, commit string) error {
 			d.Remote.URL, d.ref()); err != nil {
 			return err
 		}
+		if _, err := d.git(ctx, whole); err != nil {
+			return err
+		}
 	}
 	return nil
 }

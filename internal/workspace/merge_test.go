@@ -359,7 +359,11 @@ func TestMergeUnpushed(t *testing.T) {
 	m.Send = true
 	old := mergeStep
 	defer func() { mergeStep = old }()
-	mergeStep = func(string) { panic("kill") }
+	mergeStep = func(now string) {
+		if now == "recorded" {
+			panic("kill")
+		}
+	}
 	func() {
 		defer func() { recover() }()
 		f.do(p.Merge(t.Context(), f.git, m))
@@ -675,7 +679,7 @@ func TestMergeInProgress(t *testing.T) {
 	}
 	p.Close()
 	f.open(false)
-	if ref := f.output(f.dir, "for-each-ref", "refs/pr-guard/merge"); ref != "" {
+	if ref := f.output(f.dir, "for-each-ref", "refs/pr-guard/merge", "refs/pr-guard/commit"); ref != "" {
 		t.Fatalf("merge ref left: %q", ref)
 	}
 }
@@ -695,16 +699,16 @@ func TestMergePinsNonWaitingRef(t *testing.T) {
 			old := mergeStep
 			mergeStep = func(now string) {
 				if now == step {
-					seen = f.output(f.dir, "for-each-ref", "--format=%(objectname)", "refs/pr-guard/merge/"+f.handle)
+					seen = f.output(f.dir, "for-each-ref", "--format=%(objectname)", "refs/pr-guard/commit/"+f.handle)
 				}
 			}
 			err = p.Merge(t.Context(), f.git, m)
 			mergeStep = old
 			f.do(err)
 			if seen != m.Commit {
-				t.Fatalf("at %s: merge ref = %q, want %q", step, seen, m.Commit)
+				t.Fatalf("at %s: commit ref = %q, want %q", step, seen, m.Commit)
 			}
-			if ref := f.output(f.dir, "for-each-ref", "refs/pr-guard/merge"); ref != "" {
+			if ref := f.output(f.dir, "for-each-ref", "refs/pr-guard/merge", "refs/pr-guard/commit"); ref != "" {
 				t.Fatalf("merge ref left after completion: %q", ref)
 			}
 		})
@@ -721,7 +725,7 @@ func TestMergePinsNonWaitingRef(t *testing.T) {
 		old := mergeStep
 		mergeStep = func(now string) {
 			if now == "recorded" {
-				seen = f.output(f.dir, "for-each-ref", "--format=%(objectname)", "refs/pr-guard/merge/"+f.handle)
+				seen = f.output(f.dir, "for-each-ref", "--format=%(objectname)", "refs/pr-guard/commit/"+f.handle)
 			}
 		}
 		err = p.Merge(t.Context(), f.git, m)
@@ -731,9 +735,9 @@ func TestMergePinsNonWaitingRef(t *testing.T) {
 			t.Fatalf("Merge: %v, want InTheWayError", err)
 		}
 		if seen != m.Commit {
-			t.Fatalf("at recorded: merge ref = %q, want %q", seen, m.Commit)
+			t.Fatalf("at recorded: commit ref = %q, want %q", seen, m.Commit)
 		}
-		if ref := f.output(f.dir, "for-each-ref", "refs/pr-guard/merge"); ref != "" {
+		if ref := f.output(f.dir, "for-each-ref", "refs/pr-guard/merge", "refs/pr-guard/commit"); ref != "" {
 			t.Fatalf("merge ref left after refusal: %q", ref)
 		}
 	})
