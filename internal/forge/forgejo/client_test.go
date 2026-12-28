@@ -211,6 +211,7 @@ func TestLimits(t *testing.T) {
 		io.WriteString(w, "[]"+strings.Repeat(" ", maxBody-1))
 	})
 	_, err := c.Statuses(t.Context(), "o/r", sha)
+	check(t, err, forge.ErrTooLarge)
 	check(t, err, forge.ErrInvalid)
 
 	release := make(chan struct{})
@@ -340,15 +341,31 @@ func TestCaptured(t *testing.T) {
 const reviewRow = `{"id":1,"state":"COMMENT","commit_id":"","dismissed":false,"body":"","comments_count":0}`
 
 func TestReviews(t *testing.T) {
-	var body, count string
+	var allRows []string
+	var count string
+	var pageHook func(page int, w http.ResponseWriter) bool
 	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
-		// With a page, a row can move to a page that was read before.
-		if r.URL.Path != "/sub/api/v1/repos/o/r/pulls/7/reviews" || r.URL.RawQuery != "" {
+		q := r.URL.Query()
+		if r.URL.Path != "/sub/api/v1/repos/o/r/pulls/7/reviews" || q.Get("limit") != "50" {
 			w.WriteHeader(http.StatusTeapot)
 			return
 		}
+		page, err := strconv.Atoi(q.Get("page"))
+		if err != nil || page < 1 {
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		if pageHook != nil && pageHook(page, w) {
+			return
+		}
 		w.Header().Set("X-Total-Count", count)
-		io.WriteString(w, body)
+		from := (page - 1) * pageSize
+		if from >= len(allRows) {
+			io.WriteString(w, "[]")
+			return
+		}
+		end := min(from+pageSize, len(allRows))
+		io.WriteString(w, "["+strings.Join(allRows[from:end], ",")+"]")
 	})
 	// More rows than a page has.
 	var rows []string
@@ -370,27 +387,149 @@ func TestReviews(t *testing.T) {
 	want = append(want, forge.Review{ID: 61, State: forge.ReviewApproved, Author: 5},
 		forge.Review{ID: 63, State: forge.ReviewChangesRequested},
 		forge.Review{ID: 64, State: forge.ReviewRequested})
-	body, count = "["+strings.Join(rows, ",")+"]", "64"
+	allRows, count = rows, "64"
 	got, err := c.Reviews(t.Context(), "o/r", 7)
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("%+v, %v", got, err)
 	}
-	for name, test := range map[string]struct{ body, count string }{
-		"a row too many": {"[" + reviewRow + "]", "0"},
-		"no count":       {"[]", ""},
+	for name, test := range map[string]struct {
+		rows    []string
+		count   string
+		wantErr error
+	}{
+		"a row too many":     {[]string{reviewRow}, "0", forge.ErrUnavailable},
+		"no count":           {nil, "", forge.ErrInvalid},
+		"hidden draft":       {[]string{reviewRow}, "2", forge.ErrUnavailable},
+		"duplicate on page":  {[]string{reviewRow, reviewRow}, "2", forge.ErrInvalid},
+		"count over maxRows": {nil, strconv.Itoa(maxRows + 1), forge.ErrTooLarge},
 	} {
-		body, count = test.body, test.count
+		allRows, count = test.rows, test.count
 		got, err := c.Reviews(t.Context(), "o/r", 7)
-		check(t, err, forge.ErrInvalid)
+		check(t, err, test.wantErr)
 		if got != nil {
 			t.Errorf("%s: %+v", name, got)
 		}
 	}
+	// Shifting count across pages restarts and succeeds once stable.
+	attempts := 0
+	allRows, count = rows, "64"
+	pageHook = func(page int, w http.ResponseWriter) bool {
+		if page == 2 && attempts == 0 {
+			attempts++
+			w.Header().Set("X-Total-Count", "65")
+			io.WriteString(w, "["+strings.Join(rows[50:], ",")+"]")
+			return true
+		}
+		return false
+	}
+	if got, err := c.Reviews(t.Context(), "o/r", 7); err != nil || !reflect.DeepEqual(got, want) || attempts != 1 {
+		t.Errorf("restart: attempts=%d err=%v len=%d", attempts, err, len(got))
+	}
+	// Same-count replacement (REQUEST_REVIEW id=5 deleted, COMMENT id=61 added
+	// between page 1 and page 2 so id=51 shifts onto page 1 while total stays 60)
+	// is detected by the page-1 consistency re-read and retried cleanly.
+	makeReview := func(id int, state string) string {
+		r := strings.Replace(reviewRow, `"id":1`, `"id":`+strconv.Itoa(id), 1)
+		return strings.Replace(r, "COMMENT", state, 1)
+	}
+	var beforeRepl, afterRepl []string
+	var wantAfter []forge.Review
+	for id := 1; id <= 60; id++ {
+		st, fst := "COMMENT", forge.ReviewComment
+		if id == 5 {
+			st = "REQUEST_REVIEW"
+		}
+		beforeRepl = append(beforeRepl, makeReview(id, st))
+		if id != 5 {
+			afterRepl = append(afterRepl, makeReview(id, st))
+			wantAfter = append(wantAfter, forge.Review{ID: int64(id), State: fst})
+		}
+	}
+	afterRepl = append(afterRepl, makeReview(61, "COMMENT"))
+	wantAfter = append(wantAfter, forge.Review{ID: 61, State: forge.ReviewComment})
+	var step int
+	count = "60"
+	pageHook = func(page int, w http.ResponseWriter) bool {
+		step++
+		w.Header().Set("X-Total-Count", "60")
+		src := afterRepl
+		if step == 1 {
+			src = beforeRepl // initial page 1 includes id=5 and omits id=51 on page 2 later
+		}
+		from := (page - 1) * pageSize
+		if from >= len(src) {
+			io.WriteString(w, "[]")
+			return true
+		}
+		io.WriteString(w, "["+strings.Join(src[from:min(from+pageSize, len(src))], ",")+"]")
+		return true
+	}
+	if got, err := c.Reviews(t.Context(), "o/r", 7); err != nil || !reflect.DeepEqual(got, wantAfter) || step != 6 {
+		t.Errorf("same_count_replacement: step=%d len=%d err=%v", step, len(got), err)
+	}
+	// Persistent same-count replacement fails closed with ErrUnavailable.
+	toggle := 0
+	pageHook = func(page int, w http.ResponseWriter) bool {
+		w.Header().Set("X-Total-Count", "60")
+		src := beforeRepl
+		if toggle%2 == 1 {
+			src = afterRepl
+		}
+		if page == 1 {
+			toggle++
+		}
+		from := (page - 1) * pageSize
+		if from >= len(src) {
+			io.WriteString(w, "[]")
+			return true
+		}
+		io.WriteString(w, "["+strings.Join(src[from:min(from+pageSize, len(src))], ",")+"]")
+		return true
+	}
+	_, err = c.Reviews(t.Context(), "o/r", 7)
+	check(t, err, forge.ErrUnavailable)
+	// In-place dismissal on page 1 between page reads is caught by the full
+	// snapshot comparison and retried.
+	var beforeDismiss, afterDismiss []string
+	for id := 1; id <= 55; id++ {
+		r := makeReview(id, "REQUEST_CHANGES")
+		beforeDismiss = append(beforeDismiss, r)
+		if id == 1 {
+			r = strings.Replace(r, `"dismissed":false`, `"dismissed":true`, 1)
+		}
+		afterDismiss = append(afterDismiss, r)
+	}
+	dCalls := 0
+	pageHook = func(page int, w http.ResponseWriter) bool {
+		dCalls++
+		w.Header().Set("X-Total-Count", "55")
+		src := afterDismiss
+		if dCalls == 1 {
+			src = beforeDismiss
+		}
+		from := (page - 1) * pageSize
+		io.WriteString(w, "["+strings.Join(src[from:min(from+pageSize, len(src))], ",")+"]")
+		return true
+	}
+	got, err = c.Reviews(t.Context(), "o/r", 7)
+	if err != nil || len(got) != 55 || !got[0].Dismissed || dCalls != 6 {
+		t.Errorf("dismissal_during_pagination: dCalls=%d len=%d dismissed=%v err=%v", dCalls, len(got), got[0].Dismissed, err)
+	}
+	// Oversized single page returns ErrTooLarge.
+	pageHook = func(_ int, w http.ResponseWriter) bool {
+		w.Header().Set("X-Total-Count", "1")
+		io.WriteString(w, "[]"+strings.Repeat(" ", maxBody-1))
+		return true
+	}
+	_, err = c.Reviews(t.Context(), "o/r", 7)
+	check(t, err, forge.ErrTooLarge)
+	check(t, err, forge.ErrInvalid)
+	pageHook = nil
 	for _, change := range [][2]string{
 		{`"id":1,`, ``}, {`"state":"COMMENT",`, ``}, {`"commit_id":"",`, ``},
 		{`"dismissed":false,`, ``}, {`"body":"",`, ``}, {`,"comments_count":0`, ``}, {`:0}`, `:-1}`},
 	} {
-		body, count = "["+strings.Replace(reviewRow, change[0], change[1], 1)+"]", "1"
+		allRows, count = []string{strings.Replace(reviewRow, change[0], change[1], 1)}, "1"
 		_, err := c.Reviews(t.Context(), "o/r", 7)
 		check(t, err, forge.ErrInvalid)
 	}

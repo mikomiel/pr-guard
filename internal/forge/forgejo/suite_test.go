@@ -110,12 +110,8 @@ func suiteReader(t *testing.T, c forgetest.Case) (forge.Reader, forgetest.Server
 				list = append(list, fmt.Sprintf(`{"id":%d,"state":"%s","commit_id":"%s","dismissed":%t,"body":%s,"comments_count":%d,"user":%s}`,
 					i+1, reviewWords[review.State], review.Commit, review.Dismissed, body, review.LineComments, user))
 			}
-			w.Header().Set("X-Total-Count", strconv.Itoa(len(list)))
-			// The driver sends no page, so the answer is the whole list.
-			if fault == forgetest.MissingPage {
-				list = list[:min(2, len(list))]
-			}
-			io.WriteString(w, "["+strings.Join(list, ",")+"]")
+			// The driver reads pages of reviews like other lists.
+			paged(list)
 		case r.URL.Path != "/api/v1/repos/o/r/statuses/"+forgetest.Commit:
 			w.WriteHeader(http.StatusNotFound)
 		default:

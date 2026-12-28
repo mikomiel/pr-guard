@@ -99,8 +99,9 @@ func await(ctx context.Context, cfg *config.Config, reader forge.Reader, reposit
 				lost = err
 			}
 		}
-		// More requests would not help, and a rate limit asks for none.
-		if errors.Is(err, forge.ErrNotPermitted) || errors.Is(err, forge.ErrRateLimited) {
+		// More requests would not help, a rate limit asks for none, and an
+		// oversized reply cannot recover on a retry.
+		if errors.Is(err, forge.ErrNotPermitted) || errors.Is(err, forge.ErrRateLimited) || errors.Is(err, forge.ErrTooLarge) {
 			return unavailable
 		}
 		switch {

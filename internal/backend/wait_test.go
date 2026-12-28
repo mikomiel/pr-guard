@@ -4,7 +4,9 @@ package backend
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/store"
 )
 
 const nextHead = "89abcdef0123456789abcdef0123456789abcdef"
@@ -305,6 +308,74 @@ func TestWaitSettledFinalPollContextDone(t *testing.T) {
 				waitArguments{PullRequest: 7, Until: contract.UntilSettled}, time.Now().Add(-time.Millisecond))
 			if got != unavailable {
 				t.Errorf("got %+v, want unavailable", got)
+			}
+		})
+	}
+}
+
+// Oversized reviews or history replies fail fast in wait_event instead of
+// retrying every poll until timeout.
+func TestWaitOversizedReplyFailsFast(t *testing.T) {
+	shortPolls(t, time.Millisecond)
+	for _, path := range []string{"reviews", "timeline"} {
+		t.Run(path, func(t *testing.T) {
+			f := &waitForge{head: head, state: "open", required: "success", code: map[string]int{}}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if path == "reviews" && strings.HasSuffix(r.URL.Path, "/reviews") {
+					w.Header().Set("X-Total-Count", "1")
+					io.WriteString(w, "[]"+strings.Repeat(" ", 4<<20))
+					return
+				}
+				if path == "timeline" && strings.HasSuffix(r.URL.Path, "/labels") && !strings.Contains(r.URL.Path, "/issues/") {
+					w.Header().Set("X-Total-Count", "1")
+					io.WriteString(w, `[{"id":5,"name":"hold","exclusive":false}]`)
+					return
+				}
+				if path == "timeline" && strings.HasSuffix(r.URL.Path, "/issues/7/labels") {
+					io.WriteString(w, "[]")
+					return
+				}
+				if path == "timeline" && strings.HasSuffix(r.URL.Path, "/issues/7/timeline") {
+					w.Header().Set("X-Total-Count", "1")
+					io.WriteString(w, "[]"+strings.Repeat(" ", 4<<20))
+					return
+				}
+				f.serve(w, r)
+			}))
+			t.Cleanup(server.Close)
+			cfgText := strings.Replace(forgeFile(server.URL, "%TOKEN%"), `"test", "build"`, `"test"`, 1)
+			if path == "timeline" {
+				stateDir := t.TempDir()
+				records, err := store.Open(stateDir, "holds")
+				if err != nil {
+					t.Fatal(err)
+				}
+				sum := sha256.Sum256([]byte("owner/name#7"))
+				lock, err := records.Lock(fmt.Sprintf("p-%x", sum[:16]))
+				if err != nil {
+					records.Close()
+					t.Fatal(err)
+				}
+				err = lock.Write(1, map[string]any{
+					"actor": 0, "asked": 1, "since": nil, "until": nil,
+					"holds": []map[string]any{{"id": 1, "owner": "bot", "mark": 0, "confirmed": true}},
+				})
+				lock.Close()
+				records.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfgText = "state_dir = " + strconv.Quote(stateDir) + "\nprincipal = \"bot\"\n" +
+					strings.Replace(cfgText, "[forge]\n", "[forge]\nhold_label = \"hold\"\n", 1)
+			}
+			cfg, _ := load(t, cfgText)
+			if got := waited(t, cfg, settle); got != refused {
+				t.Errorf("got %s, want %s", got, refused)
+			}
+			f.Lock()
+			defer f.Unlock()
+			if f.n != 1 {
+				t.Errorf("%d polls, want 1", f.n)
 			}
 		})
 	}
