@@ -377,3 +377,63 @@ func TestCleanupAndRunPerRepositoryWorkspaceDir(t *testing.T) {
 		})
 	}
 }
+
+func TestCleanupCLIPrunesCloneOncePerInterval(t *testing.T) {
+	f := newCleanupFixture(t)
+	_, _ = f.prepare()
+	f.release()
+
+	var out, diag bytes.Buffer
+	code := runCLI(t.Context(), []string{"cleanup", "--config", f.cfg}, nil, &out, &diag, nil)
+	if code != 0 || diag.Len() != 0 {
+		t.Fatalf("first cleanup exit %d, stdout=%s stderr=%s", code, out.String(), diag.String())
+	}
+	if all := out.String() + diag.String(); strings.Contains(all, "synthetic-cleanup-token") ||
+		strings.Contains(all, f.root) || strings.Contains(all, "127.0.0.1") {
+		t.Fatalf("private text leaked: %s", all)
+	}
+	var report cleanupReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("bad JSON %s: %v", out.String(), err)
+	}
+	if report.Outcome != "ok" || !slices.Equal(report.PrunedClones, []string{"sample"}) {
+		t.Fatalf("unexpected first report: %+v", report)
+	}
+
+	out.Reset()
+	diag.Reset()
+	code = runCLI(t.Context(), []string{"cleanup", "--config", f.cfg}, nil, &out, &diag, nil)
+	if code != 0 || diag.Len() != 0 {
+		t.Fatalf("second cleanup exit %d, stdout=%s stderr=%s", code, out.String(), diag.String())
+	}
+	report = cleanupReport{}
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("bad JSON %s: %v", out.String(), err)
+	}
+	if report.Outcome != "ok" || len(report.PrunedClones) != 0 {
+		t.Fatalf("unexpected second report: %+v", report)
+	}
+
+	// Tamper clone config and clear prune state so the next cleanup attempts pruning and fails cleanly.
+	f.git(filepath.Join(f.state, "clones", "sample.git"), "config", "core.fsmonitor", "true")
+	if err := os.Remove(filepath.Join(f.state, "clones", "sample.json")); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	diag.Reset()
+	code = runCLI(t.Context(), []string{"cleanup", "--config", f.cfg}, nil, &out, &diag, nil)
+	if code != 4 {
+		t.Fatalf("tampered cleanup exit %d, stdout=%s stderr=%s", code, out.String(), diag.String())
+	}
+	if all := out.String() + diag.String(); strings.Contains(all, "synthetic-cleanup-token") ||
+		strings.Contains(all, f.root) || strings.Contains(all, "127.0.0.1") {
+		t.Fatalf("private text leaked on failure: %s", all)
+	}
+	report = cleanupReport{}
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("bad JSON %s: %v", out.String(), err)
+	}
+	if report.Outcome != "uncertain" || len(report.PrunedClones) != 0 {
+		t.Fatalf("unexpected tampered report: %+v", report)
+	}
+}

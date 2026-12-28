@@ -442,3 +442,204 @@ func TestKilledFirstClone(t *testing.T) {
 		t.Errorf("after the next try: %v", names)
 	}
 }
+
+func TestPruneClone(t *testing.T) {
+	f := newForge(t)
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	oldNow := pruneNow
+	pruneNow = func() time.Time { return now }
+	t.Cleanup(func() { pruneNow = oldNow })
+
+	assertNoPrivate := func(err error) {
+		t.Helper()
+		for _, private := range []string{testToken, testHeader, "127.0.0.1", filepath.Dir(f.state)} {
+			if strings.Contains(err.Error(), private) {
+				t.Fatalf("error leaks private text: %v", err)
+			}
+		}
+	}
+
+	// Missing clones directory and missing clone are skipped without creating state.
+	if ran, err := PruneClone(t.Context(), f.git, f.state, "sample", DefaultClonePruneInterval); err != nil || ran {
+		t.Fatalf("missing clones dir: ran=%v err=%v", ran, err)
+	}
+	if _, err := os.Lstat(filepath.Join(f.state, "clones")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("clones dir was created: %v", err)
+	}
+	if ran, err := PruneClone(t.Context(), f.git, f.state, "../bad", DefaultClonePruneInterval); err == nil || ran {
+		t.Fatalf("invalid alias: ran=%v err=%v", ran, err)
+	} else {
+		assertNoPrivate(err)
+	}
+
+	tip := f.output(f.seed, "rev-parse", "main")
+	repo := f.want(tip)
+	if ran, err := PruneClone(t.Context(), f.git, f.state, "absent", DefaultClonePruneInterval); err != nil || ran {
+		t.Fatalf("missing clone: ran=%v err=%v", ran, err)
+	}
+	if _, err := os.Stat(f.log); err != nil {
+		t.Fatal(err)
+	}
+
+	// Symlink clone is refused without running git.
+	symState := filepath.Join(filepath.Dir(f.state), "sym-state")
+	symClones := filepath.Join(symState, "clones")
+	f.do(os.MkdirAll(symClones, 0o700))
+	f.do(os.Symlink(repo.Dir, filepath.Join(symClones, "sample.git")))
+	logBeforeSym, err := os.ReadFile(f.log)
+	f.do(err)
+	if ran, err := PruneClone(t.Context(), f.git, symState, "sample", DefaultClonePruneInterval); err == nil || ran {
+		t.Fatalf("symlink clone: ran=%v err=%v", ran, err)
+	} else {
+		assertNoPrivate(err)
+	}
+	logAfterSym, err := os.ReadFile(f.log)
+	f.do(err)
+	if string(logAfterSym) != string(logBeforeSym) {
+		t.Fatal("symlink clone ran git")
+	}
+
+	// Build linked worktree with detached HEAD, reflog-only commit, and staged-only blob.
+	wt := filepath.Join(filepath.Dir(f.state), "wt")
+	f.plain(repo.Dir, "worktree", "add", "--quiet", "--detach", wt, tip)
+	f.do(os.WriteFile(filepath.Join(wt, "f"), []byte("v1\n"), 0o600))
+	f.plain(wt, "add", "f")
+	f.plain(wt, "commit", "--quiet", "-m", "c1")
+	c1 := f.output(wt, "rev-parse", "HEAD")
+
+	f.do(os.WriteFile(filepath.Join(wt, "f"), []byte("v2\n"), 0o600))
+	f.plain(wt, "add", "f")
+	f.plain(wt, "commit", "--quiet", "-m", "c2")
+	c2 := f.output(wt, "rev-parse", "HEAD")
+	f.plain(wt, "reset", "--quiet", "--hard", c1)
+
+	f.do(os.WriteFile(filepath.Join(wt, "staged"), []byte("staged-only\n"), 0o600))
+	f.plain(wt, "add", "staged")
+	stagedBlob := f.output(wt, "rev-parse", ":staged")
+
+	// Simulate an unreferenced merge-tree object in the bare clone.
+	f.do(os.WriteFile(filepath.Join(f.seed, "f"), []byte("seed-conflict\n"), 0o600))
+	f.plain(f.seed, "add", "f")
+	f.plain(f.seed, "commit", "--quiet", "-m", "seed-conflict")
+	otherTip := f.output(f.seed, "rev-parse", "HEAD")
+	f.plain(repo.Dir, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", f.seed, otherTip)
+	// merge-tree exits 1 on conflict and prints the unreferenced tree OID on stdout.
+	mtCmd := f.command(repo.Dir, "merge-tree", "--write-tree", c1, otherTip)
+	mtOut, _ := mtCmd.Output()
+	mergeTree := strings.SplitN(strings.TrimSpace(string(mtOut)), "\n", 2)[0]
+	if len(mergeTree) != 40 {
+		t.Fatalf("expected merge-tree OID, got %q", string(mtOut))
+	}
+
+	// Add a packed unreferenced commit (fetched without ref and repacked).
+	f.do(os.WriteFile(filepath.Join(f.seed, "f"), []byte("packed-unreferenced\n"), 0o600))
+	f.plain(f.seed, "add", "f")
+	f.plain(f.seed, "commit", "--quiet", "-m", "packed-unreferenced")
+	packedUnref := f.output(f.seed, "rev-parse", "HEAD")
+	f.plain(repo.Dir, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", f.seed, packedUnref)
+	f.plain(repo.Dir, "repack", "-a", "-d", "-k", "-q")
+
+	// Add a fresh unreferenced loose blob that must survive the 24h expiry.
+	freshCmd := f.command(repo.Dir, "hash-object", "-w", "--stdin")
+	freshCmd.Stdin = strings.NewReader("fresh-unreferenced\n")
+	freshOut, err := freshCmd.Output()
+	f.do(err)
+	freshBlob := strings.TrimSpace(string(freshOut))
+
+	// Backdate all objects except freshBlob by 48 hours.
+	oldTime := time.Now().Add(-48 * time.Hour)
+	f.do(filepath.WalkDir(filepath.Join(repo.Dir, "objects"), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || strings.HasSuffix(p, freshBlob[2:]) {
+			return err
+		}
+		return os.Chtimes(p, oldTime, oldTime)
+	}))
+
+	logBefore, err := os.ReadFile(f.log)
+	f.do(err)
+	ran, err := PruneClone(t.Context(), f.git, f.state, "sample", DefaultClonePruneInterval)
+	if err != nil || !ran {
+		t.Fatalf("PruneClone: ran=%v err=%v", ran, err)
+	}
+	logAfter, err := os.ReadFile(f.log)
+	f.do(err)
+	newLines := strings.TrimPrefix(string(logAfter), string(logBefore))
+	var sawRepack, sawPrune bool
+	for line := range strings.Lines(newLines) {
+		if strings.Contains(line, "repack ") {
+			sawRepack = true
+			if !strings.HasSuffix(line, " keeps\n") {
+				t.Errorf("repack ran without lock: %q", line)
+			}
+		}
+		if strings.Contains(line, "prune ") {
+			sawPrune = true
+			if !strings.HasSuffix(line, " keeps\n") {
+				t.Errorf("prune ran without lock: %q", line)
+			}
+		}
+	}
+	if !sawRepack || !sawPrune {
+		t.Fatalf("expected repack and prune in log, got %q", newLines)
+	}
+
+	exists := func(oid string) bool {
+		return f.command(repo.Dir, "cat-file", "-e", oid).Run() == nil
+	}
+	for label, oid := range map[string]string{
+		"target tip":    tip,
+		"worktree HEAD": c1,
+		"reflog commit": c2,
+		"staged blob":   stagedBlob,
+		"fresh loose":   freshBlob,
+	} {
+		if !exists(oid) {
+			t.Errorf("%s (%s) was pruned", label, oid)
+		}
+	}
+	for label, oid := range map[string]string{
+		"old merge-tree":   mergeTree,
+		"old packed unref": packedUnref,
+	} {
+		if exists(oid) {
+			t.Errorf("%s (%s) was not pruned", label, oid)
+		}
+	}
+
+	// Immediate second call respects minInterval and runs no git command.
+	if ran, err := PruneClone(t.Context(), f.git, f.state, "sample", DefaultClonePruneInterval); err != nil || ran {
+		t.Fatalf("second PruneClone: ran=%v err=%v", ran, err)
+	}
+	logAgain, err := os.ReadFile(f.log)
+	f.do(err)
+	if string(logAgain) != string(logAfter) {
+		t.Fatalf("skipped PruneClone ran git: %q", strings.TrimPrefix(string(logAgain), string(logAfter)))
+	}
+
+	// Backwards clock jump triggers prune rather than starving GC.
+	now = now.Add(-time.Hour)
+	if ran, err := PruneClone(t.Context(), f.git, f.state, "sample", DefaultClonePruneInterval); err != nil || !ran {
+		t.Fatalf("backwards clock PruneClone: ran=%v err=%v", ran, err)
+	}
+
+	// Advancing past minInterval triggers prune again.
+	now = now.Add(25 * time.Hour)
+	if ran, err := PruneClone(t.Context(), f.git, f.state, "sample", DefaultClonePruneInterval); err != nil || !ran {
+		t.Fatalf("after interval PruneClone: ran=%v err=%v", ran, err)
+	}
+
+	// Busy lock returns store.ErrBusy.
+	locks, err := store.Open(f.state, "clones")
+	f.do(err)
+	defer locks.Close()
+	lock, err := locks.Lock("sample")
+	f.do(err)
+	defer lock.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	if ran, err := PruneClone(ctx, f.git, f.state, "sample", 0); !errors.Is(err, store.ErrBusy) || ran {
+		t.Fatalf("busy lock: ran=%v err=%v", ran, err)
+	} else {
+		assertNoPrivate(err)
+	}
+}

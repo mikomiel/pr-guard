@@ -19,9 +19,10 @@ import (
 // cleanupReport is the JSON output of "cleanup". Empty slices are kept so the
 // output always lists both arrays.
 type cleanupReport struct {
-	Outcome contract.Outcome   `json:"outcome"`
-	Removed []contract.Retired `json:"removed"`
-	Kept    []workspace.Kept   `json:"kept"`
+	Outcome      contract.Outcome   `json:"outcome"`
+	Removed      []contract.Retired `json:"removed"`
+	Kept         []workspace.Kept   `json:"kept"`
+	PrunedClones []string           `json:"pruned_clones,omitempty"`
 }
 
 func cleanWorkspaces(ctx context.Context, args []string) (any, contract.Outcome, error) {
@@ -109,8 +110,34 @@ func cleanWorkspaces(ctx context.Context, args []string) (any, contract.Outcome,
 		}
 		return refused(err)
 	}
-	if slices.ContainsFunc(res.Kept, func(k workspace.Kept) bool { return k.Failed }) {
-		return cleanupReport{Outcome: contract.Uncertain, Removed: res.Removed, Kept: res.Kept}, contract.Uncertain, errors.New("some workspaces could not be checked or removed")
+	var pruned []string
+	pruneFailed := false
+	for _, r := range cfg.Repositories {
+		if ctx.Err() != nil {
+			return cleanupReport{Outcome: contract.Canceled, Removed: res.Removed, Kept: res.Kept, PrunedClones: pruned}, contract.Canceled, errors.New(string(contract.Canceled))
+		}
+		ran, perr := workspace.PruneClone(ctx, git, cfg.StateDir, r.Alias, workspace.DefaultClonePruneInterval)
+		if perr != nil {
+			if errors.Is(perr, context.Canceled) || ctx.Err() != nil {
+				return cleanupReport{Outcome: contract.Canceled, Removed: res.Removed, Kept: res.Kept, PrunedClones: pruned}, contract.Canceled, errors.New(string(contract.Canceled))
+			}
+			pruneFailed = true
+			continue
+		}
+		if ran {
+			pruned = append(pruned, r.Alias)
+		}
 	}
-	return cleanupReport{Outcome: contract.OK, Removed: res.Removed, Kept: res.Kept}, contract.OK, nil
+	workspaceFailed := slices.ContainsFunc(res.Kept, func(k workspace.Kept) bool { return k.Failed })
+	if workspaceFailed || pruneFailed {
+		msg := "some workspaces could not be checked or removed"
+		switch {
+		case !workspaceFailed && pruneFailed:
+			msg = "some clones could not be pruned"
+		case workspaceFailed && pruneFailed:
+			msg = "some workspaces or clones could not be checked or cleaned"
+		}
+		return cleanupReport{Outcome: contract.Uncertain, Removed: res.Removed, Kept: res.Kept, PrunedClones: pruned}, contract.Uncertain, errors.New(msg)
+	}
+	return cleanupReport{Outcome: contract.OK, Removed: res.Removed, Kept: res.Kept, PrunedClones: pruned}, contract.OK, nil
 }

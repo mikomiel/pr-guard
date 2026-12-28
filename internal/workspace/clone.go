@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/forge"
 	"github.com/mikomiel/pr-guard/internal/gitcmd"
 	"github.com/mikomiel/pr-guard/internal/secret"
@@ -48,6 +49,99 @@ var fetchLimit = 9 * time.Minute
 // Git ends a fetch that gets nothing for this long, also after its parent was
 // killed and fetchLimit with it. A server sends more often while it packs.
 var stallLimit = 5 * time.Minute
+
+// DefaultClonePruneInterval is the minimum time between automatic clone object
+// pruning runs for one repository.
+const DefaultClonePruneInterval = 24 * time.Hour
+
+const cloneStateVersion = 1
+
+type cloneState struct {
+	PrunedAt time.Time `json:"pruned_at"`
+}
+
+// Tests override these.
+var (
+	pruneExpire = "24.hours.ago"
+	pruneNow    = time.Now
+)
+
+func pruneDue(now time.Time, st cloneState, minInterval time.Duration) bool {
+	return minInterval <= 0 || st.PrunedAt.IsZero() || st.PrunedAt.After(now) || now.Sub(st.PrunedAt) >= minInterval
+}
+
+// PruneClone packs reachable objects and prunes unreferenced objects older than
+// pruneExpire in the private bare clone of alias under its clone lock. It skips
+// missing clones and runs at most once per minInterval unless minInterval <= 0
+// or the stored timestamp is in the future. It returns whether pruning ran.
+func PruneClone(ctx context.Context, git *gitcmd.Runner, stateDir, alias string, minInterval time.Duration) (bool, error) {
+	if !contract.IsAlias(alias) {
+		return false, errClone
+	}
+	locks, err := store.OpenExisting(stateDir, "clones")
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer locks.Close()
+
+	final := filepath.Join(stateDir, "clones", alias+".git")
+	switch info, err := os.Lstat(final); {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil || !info.IsDir():
+		return false, errClone
+	}
+
+	if minInterval > 0 {
+		var st cloneState
+		switch err := locks.Read(alias, cloneStateVersion, &st); {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return false, err
+		case !pruneDue(pruneNow(), st, minInterval):
+			return false, nil
+		}
+	}
+
+	lock, err := waitLock(ctx, locks, alias)
+	if err != nil {
+		return false, err
+	}
+	defer lock.Close()
+
+	switch info, err := os.Lstat(final); {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil || !info.IsDir():
+		return false, errClone
+	}
+
+	var st cloneState
+	switch err := locks.Read(alias, cloneStateVersion, &st); {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return false, err
+	case !pruneDue(pruneNow(), st, minInterval):
+		return false, nil
+	}
+
+	repo := gitcmd.Repo{Dir: final}
+	for _, args := range [][]string{
+		{"repack", "-A", "-d", "-l", "-n", "-q", "--unpack-unreachable=" + pruneExpire},
+		{"prune", "--expire=" + pruneExpire},
+	} {
+		if _, err := git.Run(ctx, gitcmd.Command{Repo: repo, Keep: lock.File(), Limit: fetchLimit, Args: args}); err != nil {
+			return false, Hide(ctx, errClone, err)
+		}
+	}
+	if err := lock.Write(cloneStateVersion, cloneState{PrunedAt: pruneNow().UTC()}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
 
 // FetchTarget fetches the target branch into the private bare clone of r below
 // stateDir, which it makes on the first use. tip is the commit that this fetch
