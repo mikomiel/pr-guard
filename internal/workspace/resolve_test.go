@@ -6,9 +6,11 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/mikomiel/pr-guard/internal/gitcmd"
 	"github.com/mikomiel/pr-guard/internal/store"
@@ -79,7 +81,7 @@ func (f *mergeFixture) killed(step string, act func()) {
 
 func (f *mergeFixture) ref() string {
 	f.t.Helper()
-	return f.output(f.dir, "for-each-ref", "refs/pr-guard/merge")
+	return f.output(f.dir, "for-each-ref", "refs/pr-guard/merge", "refs/pr-guard/commit")
 }
 
 // aborted checks that nothing of the merge is left.
@@ -560,4 +562,346 @@ func TestCompleteIndexLocked(t *testing.T) {
 	}
 	f.do(f.abort())
 	f.aborted(before)
+}
+
+// Abort succeeds after the user moves a "path~commit" conflict to its plain
+// path and stages it (resolving a file/directory conflict) and restores HEAD
+// cleanly. Without staging, protect refuses the untracked plain file as
+// InTheWayError rather than OutsideError.
+func TestAbortAfterMovingMadeName(t *testing.T) {
+	t.Run("our file moved over their dir", func(t *testing.T) {
+		f := newMerge(t, layout{"entry": "base\n", "other": "o\n"}, layout{"entry": "ours\n"}, layout{"entry": "", "entry/below": "theirs\n"})
+		before := f.all()
+		f.held()
+		made := "entry~" + f.head
+		f.do(os.RemoveAll(filepath.Join(f.dir, "entry")))
+		f.do(os.Rename(filepath.Join(f.dir, made), filepath.Join(f.dir, "entry")))
+		var blocked *InTheWayError
+		if err := f.abort(); !errors.As(err, &blocked) || len(blocked.Files) != 1 || blocked.Files[0] != (Obstacle{"entry", false}) {
+			t.Fatalf("unstaged abort: %v, want InTheWayError for untracked entry", err)
+		}
+		f.plain(f.dir, "add", "entry")
+		f.do(f.abort())
+		if now := f.all(); now != before {
+			t.Fatalf("after abort:\n%s\nwant:\n%s", now, before)
+		}
+		if f.ref() != "" {
+			t.Fatalf("merge ref left: %q", f.ref())
+		}
+		f.open(false)
+	})
+
+	t.Run("their file moved over our dir", func(t *testing.T) {
+		f := newMerge(t, layout{"other": "o\n"}, layout{"entry/below": "ours\n"}, layout{"entry": "theirs\n"})
+		before := f.all()
+		f.held()
+		made := "entry~" + f.target
+		f.do(os.RemoveAll(filepath.Join(f.dir, "entry")))
+		f.do(os.Rename(filepath.Join(f.dir, made), filepath.Join(f.dir, "entry")))
+		var blocked *InTheWayError
+		if err := f.abort(); !errors.As(err, &blocked) || len(blocked.Files) != 1 || blocked.Files[0] != (Obstacle{"entry", false}) {
+			t.Fatalf("unstaged abort: %v, want InTheWayError for untracked entry", err)
+		}
+		f.plain(f.dir, "add", "entry")
+		f.do(f.abort())
+		if now := f.all(); now != before {
+			t.Fatalf("after abort:\n%s\nwant:\n%s", now, before)
+		}
+		if f.ref() != "" {
+			t.Fatalf("merge ref left: %q", f.ref())
+		}
+		f.open(false)
+	})
+
+	t.Run("their file moved over our dir untracked descendant", func(t *testing.T) {
+		f := newMerge(t, layout{"other": "o\n"}, layout{"entry/below": "ours\n"}, layout{"entry": "theirs\n"})
+		f.held()
+		f.plain(f.dir, "rm", "--cached", "entry/below")
+		f.put(f.dir, layout{"entry/below": "new untracked\n"})
+		wantStages := f.output(f.dir, "ls-files", "--stage")
+		var blocked *InTheWayError
+		if err := f.abort(); !errors.As(err, &blocked) || !slices.Equal(blocked.Files, []Obstacle{{"entry/below", false}}) {
+			t.Fatalf("abort: %v, want InTheWayError for untracked entry/below", err)
+		}
+		if got := read(t, f.dir)["entry/below"]; got != "new untracked\n" {
+			t.Fatalf("entry/below = %q, want untracked content preserved", got)
+		}
+		if got := f.output(f.dir, "ls-files", "--stage"); got != wantStages {
+			t.Fatalf("index changed:\n%s\nwant:\n%s", got, wantStages)
+		}
+		if rec := f.record(f.handle); !rec.Merge.Held || rec.Merge.Aborting {
+			t.Fatalf("merge record = %+v, want held and not aborting", rec.Merge)
+		}
+	})
+}
+
+// Abort succeeds after editing a stage-less conflict where HEAD and Tree agree,
+// both when the path is absent in both trees and when it is present in both.
+func TestAbortStagelessConflict(t *testing.T) {
+	t.Run("absent in both trees", func(t *testing.T) {
+		f := newMerge(t,
+			layout{"old": "some content\nof a file\n", "other": "o\n"},
+			layout{"old": "", "new1": "some content\nof a file\n"},
+			layout{"old": "", "new2": "some content\nof a file\n"},
+		)
+		before := f.all()
+		m := f.held()
+		if !slices.Contains(m.Conflicts, "old") {
+			t.Fatalf("conflicts %q missing old", m.Conflicts)
+		}
+		f.put(f.dir, layout{"old": "edited\n"})
+		f.do(f.abort())
+		if now := f.all(); now != before {
+			t.Fatalf("after abort:\n%s\nwant:\n%s", now, before)
+		}
+		f.open(false)
+	})
+
+	t.Run("present in both trees", func(t *testing.T) {
+		f := heldMerge(t)
+		f.put(f.dir, layout{"ign": "local\n"})
+		before := f.all()
+		f.held()
+		// Add a conflict entry that has no stage in m.Stages and is not in Returned,
+		// with identical HEAD and Tree entries ("note").
+		records, err := store.Open(f.state, recordKind)
+		f.do(err)
+		rec := f.record(f.handle)
+		rec.Merge.Conflicts = append(rec.Merge.Conflicts, "note")
+		slices.Sort(rec.Merge.Conflicts)
+		rec.Merge.Returned = nil
+		lock, err := records.Lock(f.handle)
+		f.do(err)
+		f.do(lock.Write(recordVersion, rec))
+		f.do(lock.Close())
+		records.Close()
+		f.put(f.dir, layout{"note": "edited\n"})
+		f.do(f.abort())
+		f.aborted(before)
+	})
+
+	t.Run("truly stageless absent in both trees", func(t *testing.T) {
+		f := heldMerge(t)
+		before := f.all()
+		f.held()
+		records, err := store.Open(f.state, recordKind)
+		f.do(err)
+		rec := f.record(f.handle)
+		rec.Merge.Conflicts = append(rec.Merge.Conflicts, "ghost")
+		slices.Sort(rec.Merge.Conflicts)
+		rec.Merge.Returned = nil
+		lock, err := records.Lock(f.handle)
+		f.do(err)
+		f.do(lock.Write(recordVersion, rec))
+		f.do(lock.Close())
+		records.Close()
+		f.put(f.dir, layout{"ghost": "untracked\n"})
+		wantStages := f.output(f.dir, "ls-files", "--stage")
+		var blocked *InTheWayError
+		if err := f.abort(); !errors.As(err, &blocked) || !slices.Equal(blocked.Files, []Obstacle{{"ghost", false}}) {
+			t.Fatalf("abort: %v, want InTheWayError for untracked ghost", err)
+		}
+		if got := read(t, f.dir)["ghost"]; got != "untracked\n" {
+			t.Fatalf("ghost = %q, want untracked content preserved", got)
+		}
+		if got := f.output(f.dir, "ls-files", "--stage"); got != wantStages {
+			t.Fatalf("index changed:\n%s\nwant:\n%s", got, wantStages)
+		}
+		f.plain(f.dir, "add", "ghost")
+		f.do(f.abort())
+		f.aborted(before)
+	})
+}
+
+func TestCompleteDistinctTreeSurvivesGC(t *testing.T) {
+	setup := func(t *testing.T) (*mergeFixture, string, Merging, Merging) {
+		t.Helper()
+		f := newMerge(t, layout{"text": "1\n"}, layout{"text": "ours\n"}, layout{"text": "theirs\n"})
+		before := f.all()
+		m := f.held()
+		f.put(f.dir, layout{"text": "resolved\n"})
+		f.plain(f.dir, "add", "text")
+		resolvedTree := f.output(f.dir, "write-tree")
+		if resolvedTree == m.Tree {
+			t.Fatalf("expected resolved tree distinct from held tree %s", m.Tree)
+		}
+		commit := f.output(f.dir, "commit-tree", resolvedTree, "-p", f.head, "-p", f.target, "-m", "resolved")
+		move := m
+		move.Held = true
+		move.Commit = commit
+		return f, before, m, move
+	}
+
+	t.Run("killed before record write", func(t *testing.T) {
+		f, before, m, move := setup(t)
+		f.killed("pinned", func() { f.do(f.end(move)) })
+		rec := f.record(f.handle)
+		if !rec.Merge.Waiting() || !rec.Merge.Held || rec.Merge.Tree != m.Tree {
+			t.Fatalf("record = %+v, want waiting held merge %s", rec.Merge, m.Tree)
+		}
+		f.plain(f.dir, "gc", "--quiet", "--prune=now")
+		f.plain(f.dir, "cat-file", "-e", m.Tree)
+		f.do(f.abort())
+		if now := f.all(); now != before || f.ref() != "" {
+			t.Fatalf("after abort: ref=%q\n%s\nwant:\n%s", f.ref(), now, before)
+		}
+		f.open(false)
+	})
+
+	t.Run("refused with index lock", func(t *testing.T) {
+		f, before, m, move := setup(t)
+		dir := f.output(f.dir, "rev-parse", "--absolute-git-dir")
+		f.put(dir, layout{"index.lock": "x"})
+		if err := f.end(move); !errors.Is(err, gitcmd.ErrIndexLocked) {
+			t.Fatalf("end: %v, want ErrIndexLocked", err)
+		}
+		f.do(os.Remove(filepath.Join(dir, "index.lock")))
+		if commitRef := f.output(f.dir, "for-each-ref", "refs/pr-guard/commit"); commitRef != "" {
+			t.Fatalf("commit ref left: %q", commitRef)
+		}
+		if mergeRef := f.output(f.dir, "for-each-ref", "--format=%(objectname)", "refs/pr-guard/merge/"+f.handle); mergeRef != m.Tree {
+			t.Fatalf("merge ref = %q, want %q", mergeRef, m.Tree)
+		}
+		f.plain(f.dir, "gc", "--quiet", "--prune=now")
+		f.do(f.abort())
+		if now := f.all(); now != before || f.ref() != "" {
+			t.Fatalf("after abort: ref=%q\n%s\nwant:\n%s", f.ref(), now, before)
+		}
+		f.open(false)
+	})
+
+	t.Run("killed after record write", func(t *testing.T) {
+		f, _, _, move := setup(t)
+		f.killed("recorded", func() { f.do(f.end(move)) })
+		f.plain(f.dir, "gc", "--quiet", "--prune=now")
+		f.do(f.resume())
+		f.completed(move.Commit)
+	})
+}
+
+// A non-ErrIndexLocked failure in stage() must not persist Aborting=true, so a
+// later retry succeeds without a false EditedError.
+func TestAbortStageFailureLeavesAbortingFalse(t *testing.T) {
+	f := heldMerge(t)
+	before := f.all()
+	f.held()
+	gitDir := f.output(f.dir, "rev-parse", "--absolute-git-dir")
+	f.shim("update-index", "if [ \"$GIT_INDEX_FILE\" = '"+filepath.Join(gitDir, "index")+"' ]; then exit 1; fi")
+	wantLease := f.setLease(time.Now().Add(time.Minute))
+	if err := f.abort(); err == nil {
+		t.Fatal("expected abort failure from stage()")
+	}
+	rec := f.record(f.handle)
+	if rec.Merge.Aborting {
+		t.Fatal("Aborting was persisted as true after stage() failure")
+	}
+	if !rec.LeaseEnd.Equal(wantLease) {
+		t.Fatalf("LeaseEnd = %v, want %v", rec.LeaseEnd, wantLease)
+	}
+	// Edit a conflicted file and retry with real git: must not hit EditedError.
+	bin, err := exec.LookPath("git")
+	f.do(err)
+	f.git, err = gitcmd.New(bin)
+	f.do(err)
+	f.put(f.dir, layout{"text": "retry edit\n"})
+	f.do(f.abort())
+	f.aborted(before)
+}
+
+func TestResolveInProgressRefused(t *testing.T) {
+	f, _ := toMove(t)
+	gitDir := f.output(f.dir, "rev-parse", "--absolute-git-dir")
+	f.do(os.Mkdir(filepath.Join(gitDir, "rebase-merge"), 0o700))
+
+	p := f.begin()
+	if _, _, err := p.Held(t.Context(), f.git); !errors.Is(err, errInProgress) {
+		t.Errorf("Held: %v, want %v", err, errInProgress)
+	}
+	if err := p.MoveHeld(t.Context(), f.git, f.target); !errors.Is(err, errInProgress) {
+		t.Errorf("MoveHeld: %v, want %v", err, errInProgress)
+	}
+	if err := p.Abort(t.Context(), f.git); !errors.Is(err, errInProgress) {
+		t.Errorf("Abort: %v, want %v", err, errInProgress)
+	}
+	p.Close()
+	f.open(true)
+}
+
+func TestAbortRefusedPreservesLease(t *testing.T) {
+	t.Run("index locked", func(t *testing.T) {
+		f := heldMerge(t)
+		f.held()
+		wantLease := f.setLease(time.Now().Add(time.Minute))
+		f.put(f.output(f.dir, "rev-parse", "--absolute-git-dir"), layout{"index.lock": "x"})
+		if err := f.abort(); !errors.Is(err, gitcmd.ErrIndexLocked) {
+			t.Fatalf("abort: %v, want ErrIndexLocked", err)
+		}
+		if got := f.record(f.handle).LeaseEnd; !got.Equal(wantLease) {
+			t.Fatalf("LeaseEnd = %v, want %v", got, wantLease)
+		}
+	})
+
+	t.Run("in the way", func(t *testing.T) {
+		theirs := layout{}
+		for name, content := range holdTheirs {
+			theirs[name] = content
+		}
+		theirs["ign"] = ""
+		base := layout{}
+		for name, content := range holdBase {
+			base[name] = content
+		}
+		base["ign"] = "tracked\n"
+		f := newMerge(t, base, holdOurs, theirs)
+		f.held()
+		f.plain(f.dir, "add", "--all")
+		f.put(f.dir, layout{"ign": "x\n"})
+		f.do(os.Remove(filepath.Join(f.dir, "ign")))
+		f.put(f.dir, layout{"ign": "mine\n"})
+		wantLease := f.setLease(time.Now().Add(time.Minute))
+		err := f.abort()
+		var blocked *InTheWayError
+		if !errors.As(err, &blocked) {
+			t.Fatalf("abort: %v, want InTheWayError", err)
+		}
+		if got := f.record(f.handle).LeaseEnd; !got.Equal(wantLease) {
+			t.Fatalf("LeaseEnd = %v, want %v", got, wantLease)
+		}
+	})
+
+	t.Run("in the way after staging", func(t *testing.T) {
+		theirs := layout{}
+		for name, content := range holdTheirs {
+			theirs[name] = content
+		}
+		theirs["ign"] = ""
+		base := layout{}
+		for name, content := range holdBase {
+			base[name] = content
+		}
+		base["ign"] = "tracked\n"
+		f := newMerge(t, base, holdOurs, theirs)
+		f.held()
+		f.plain(f.dir, "add", "--all")
+		wantLease := f.setLease(time.Now().Add(time.Minute))
+		old := mergeStep
+		mergeStep = func(now string) {
+			if now == "abort-staged" {
+				f.put(f.dir, layout{"ign": "mine\n"})
+			}
+		}
+		err := f.abort()
+		mergeStep = old
+		var blocked *InTheWayError
+		if !errors.As(err, &blocked) {
+			t.Fatalf("abort: %v, want InTheWayError", err)
+		}
+		rec := f.record(f.handle)
+		if rec.Merge.Aborting {
+			t.Fatal("Aborting remained true after untouched InTheWayError")
+		}
+		if !rec.LeaseEnd.Equal(wantLease) {
+			t.Fatalf("LeaseEnd = %v, want %v", rec.LeaseEnd, wantLease)
+		}
+	})
 }

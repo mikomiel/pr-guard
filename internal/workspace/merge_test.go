@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/gitcmd"
@@ -313,7 +314,7 @@ func TestMergeStoppedGit(t *testing.T) {
 func TestMergeLockBeforeHead(t *testing.T) {
 	f := newMerge(t, mergeBase, ourSide, theirSide)
 	lock := filepath.Join(f.output(f.dir, "rev-parse", "--absolute-git-dir"), "index.lock")
-	f.shim("update-ref", ": >'"+lock+"'; exit 1")
+	f.shim("update-ref HEAD", ": >'"+lock+"'; exit 1")
 	if _, _, err := f.merge(t.Context()); err == nil || errors.Is(err, gitcmd.ErrIndexLocked) {
 		t.Errorf("error %v", err)
 	}
@@ -358,7 +359,11 @@ func TestMergeUnpushed(t *testing.T) {
 	m.Send = true
 	old := mergeStep
 	defer func() { mergeStep = old }()
-	mergeStep = func(string) { panic("kill") }
+	mergeStep = func(now string) {
+		if now == "recorded" {
+			panic("kill")
+		}
+	}
 	func() {
 		defer func() { recover() }()
 		f.do(p.Merge(t.Context(), f.git, m))
@@ -555,6 +560,19 @@ func TestMergePathNotUTF8(t *testing.T) {
 	f.open(false)
 }
 
+func TestMergePathUnsafe(t *testing.T) {
+	for _, name := range []string{"a\u200B", "a\x1bb"} {
+		t.Run(strings.ReplaceAll(strings.ReplaceAll(name, "\u200B", "zwsp"), "\x1b", "esc"), func(t *testing.T) {
+			f := newMerge(t, layout{name: "one\n"}, layout{name: "ours\n"}, layout{name: "theirs\n"})
+			before := f.all()
+			if _, _, err := f.merge(t.Context()); !errors.Is(err, errMergeUnsafePath) || f.all() != before {
+				t.Errorf("error %v", err)
+			}
+			f.open(false)
+		})
+	}
+}
+
 // HEAD can be the result of a refresh or of a later publication, but not a commit
 // that pr-guard did not make.
 func TestMergeOtherHead(t *testing.T) {
@@ -598,7 +616,7 @@ func TestMergeKeepsLock(t *testing.T) {
 	bin, err := exec.LookPath("git")
 	f.do(err)
 	shim := filepath.Join(filepath.Dir(f.state), "shim")
-	f.do(os.WriteFile(shim, []byte("#!/bin/sh\ncase \"$*\" in *' read-tree '*|*' update-ref '*) "+
+	f.do(os.WriteFile(shim, []byte("#!/bin/sh\ncase \"$*\" in *' read-tree '*|*' update-ref HEAD '*) "+
 		"ls -l /proc/$$/fd | grep -c '/workspaces/"+f.handle+"' >>'"+f.marker+"';; esac\nexec '"+bin+"' \"$@\"\n"), 0o700))
 	f.git, err = gitcmd.New(shim)
 	f.do(err)
@@ -628,5 +646,119 @@ func TestMergeDamagedRecord(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 		records.Close()
+	}
+}
+
+func (f *mergeFixture) setLease(end time.Time) time.Time {
+	f.t.Helper()
+	records, err := store.Open(f.state, recordKind)
+	f.do(err)
+	defer records.Close()
+	rec := f.record(f.handle)
+	rec.LeaseEnd = end.UTC()
+	lock, err := records.Lock(f.handle)
+	f.do(err)
+	f.do(lock.Write(recordVersion, rec))
+	f.do(lock.Close())
+	return rec.LeaseEnd
+}
+
+func TestMergeInProgress(t *testing.T) {
+	f := newMerge(t, mergeBase, ourSide, theirSide)
+	gitDir := f.output(f.dir, "rev-parse", "--absolute-git-dir")
+	f.do(os.Mkdir(filepath.Join(gitDir, "rebase-merge"), 0o700))
+
+	p := f.begin()
+	defer p.Close()
+	if _, err := p.PlanMerge(t.Context(), f.git, f.head, f.head, f.target, mergeEnv); !errors.Is(err, errInProgress) {
+		t.Fatalf("PlanMerge: %v, want %v", err, errInProgress)
+	}
+	// Even a no-op plan (m.Commit == head) is refused in Merge/move().
+	if err := p.Merge(t.Context(), f.git, Merging{Head: f.head, Commit: f.head, Base: f.target}); !errors.Is(err, errInProgress) {
+		t.Fatalf("Merge: %v, want %v", err, errInProgress)
+	}
+	p.Close()
+	f.open(false)
+	if ref := f.output(f.dir, "for-each-ref", "refs/pr-guard/merge", "refs/pr-guard/commit"); ref != "" {
+		t.Fatalf("merge ref left: %q", ref)
+	}
+}
+
+func TestMergePinsNonWaitingRef(t *testing.T) {
+	for _, step := range []string{"recorded", "applied"} {
+		t.Run(step, func(t *testing.T) {
+			f := newMerge(t, mergeBase, ourSide, theirSide)
+			p := f.begin()
+			defer p.Close()
+			m, err := p.PlanMerge(t.Context(), f.git, f.head, f.head, f.target, mergeEnv)
+			f.do(err)
+			if m.Waiting() {
+				t.Fatal("expected clean merge")
+			}
+			var seen string
+			old := mergeStep
+			mergeStep = func(now string) {
+				if now == step {
+					seen = f.output(f.dir, "for-each-ref", "--format=%(objectname)", "refs/pr-guard/commit/"+f.handle)
+				}
+			}
+			err = p.Merge(t.Context(), f.git, m)
+			mergeStep = old
+			f.do(err)
+			if seen != m.Commit {
+				t.Fatalf("at %s: commit ref = %q, want %q", step, seen, m.Commit)
+			}
+			if ref := f.output(f.dir, "for-each-ref", "refs/pr-guard/merge", "refs/pr-guard/commit"); ref != "" {
+				t.Fatalf("merge ref left after completion: %q", ref)
+			}
+		})
+	}
+
+	t.Run("dropped on refusal", func(t *testing.T) {
+		f := newMerge(t, mergeBase, ourSide, theirSide)
+		p := f.begin()
+		defer p.Close()
+		m, err := p.PlanMerge(t.Context(), f.git, f.head, f.head, f.target, mergeEnv)
+		f.do(err)
+		f.put(f.dir, layout{"c": "mine\n"})
+		var seen string
+		old := mergeStep
+		mergeStep = func(now string) {
+			if now == "recorded" {
+				seen = f.output(f.dir, "for-each-ref", "--format=%(objectname)", "refs/pr-guard/commit/"+f.handle)
+			}
+		}
+		err = p.Merge(t.Context(), f.git, m)
+		mergeStep = old
+		var blocked *InTheWayError
+		if !errors.As(err, &blocked) {
+			t.Fatalf("Merge: %v, want InTheWayError", err)
+		}
+		if seen != m.Commit {
+			t.Fatalf("at recorded: commit ref = %q, want %q", seen, m.Commit)
+		}
+		if ref := f.output(f.dir, "for-each-ref", "refs/pr-guard/merge", "refs/pr-guard/commit"); ref != "" {
+			t.Fatalf("merge ref left after refusal: %q", ref)
+		}
+	})
+}
+
+func TestMergeRefusedPreservesLease(t *testing.T) {
+	f := newMerge(t, mergeBase, ourSide, theirSide)
+	p := f.begin()
+	m, err := p.PlanMerge(t.Context(), f.git, f.head, f.head, f.target, mergeEnv)
+	f.do(err)
+	p.Close()
+	wantLease := f.setLease(time.Now().Add(time.Minute))
+	f.put(f.dir, layout{"c": "mine\n"})
+	p = f.begin()
+	err = p.Merge(t.Context(), f.git, m)
+	p.Close()
+	var blocked *InTheWayError
+	if !errors.As(err, &blocked) {
+		t.Fatalf("Merge: %v, want InTheWayError", err)
+	}
+	if got := f.record(f.handle).LeaseEnd; !got.Equal(wantLease) {
+		t.Fatalf("LeaseEnd = %v, want %v", got, wantLease)
 	}
 }

@@ -145,6 +145,7 @@ func TestForgeErrors(t *testing.T) {
 		refused(head+kind+at+token+entry+"repository="+value, "key repository in entry 1 of repositories is not owner/name")
 	}
 	for _, value := range []string{`"marker"`, `[]`, `[7]`, `[""]`, `[" marker"]`, `["marker "]`, `["marker\t"]`, `["\uFFFD"]`,
+		`["a\u200B"]`, `["a\u001bb"]`, `["a\u202Eb"]`, `["` + strings.Repeat("a", 501) + `"]`,
 		`["marker", "marker"]`, checks(51)} {
 		refused(head+kind+at+token+entry+repo+"required_checks="+value,
 			"key required_checks in entry 1 of repositories must be a list of 1 to 50 different check names without space at the start or end")

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mikomiel/pr-guard/internal/checks"
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/forge"
@@ -175,6 +176,93 @@ func TestSameShownName(t *testing.T) {
 	cfg, read := runForge(t, http.StatusOK, nil, failedJob("a?", "log"), failedJob("a\uFFFD", "log"))
 	if got := checksOf(t, cfg)["a?"]; got != (contract.Check{Conclusion: "failure"}) || len(*read) != 0 {
 		t.Errorf("%+v %q", got, *read)
+	}
+}
+
+type fakeJobReader struct {
+	forge.Reader
+	jobs map[int64]forge.Job
+	read []string
+}
+
+func (r *fakeJobReader) Jobs(context.Context, string, int64, string) func(forge.Status) (forge.Job, bool, error) {
+	return func(s forge.Status) (forge.Job, bool, error) {
+		j, ok := r.jobs[s.ID]
+		return j, ok, nil
+	}
+}
+
+func (r *fakeJobReader) Log(_ context.Context, _ string, j forge.Job, _ int) (string, error) {
+	r.read = append(r.read, strconv.FormatInt(j.Run, 10))
+	return "log-" + strconv.FormatInt(j.Run, 10), nil
+}
+
+func TestAddRunsInvisibleCollisionAndRawRequired(t *testing.T) {
+	// Collision across "a?", zero-width, and bidi names leaves none proven,
+	// while clean "a" remains distinct and keeps its run and excerpt.
+	entries := []forge.Status{
+		{ID: 1, Name: "a?", Conclusion: contract.ConclusionFailure},
+		{ID: 2, Name: "a\u200B", Conclusion: contract.ConclusionFailure},
+		{ID: 3, Name: "a\u202E", Conclusion: contract.ConclusionFailure},
+		{ID: 4, Name: "a", Conclusion: contract.ConclusionFailure},
+	}
+	list, _ := checks.Decide(entries, nil)
+	reader := &fakeJobReader{jobs: map[int64]forge.Job{
+		1: {Run: 1, Attempt: 1, Conclusion: contract.ConclusionFailure, Ran: true},
+		2: {Run: 2, Attempt: 1, Conclusion: contract.ConclusionFailure, Ran: true},
+		3: {Run: 3, Attempt: 1, Conclusion: contract.ConclusionFailure, Ran: true},
+		4: {Run: 4, Attempt: 1, Conclusion: contract.ConclusionFailure, Ran: true},
+	}}
+	addRuns(t.Context(), reader, config.Repository{Repository: "o/r"}, contract.Revision{PullRequest: 1, Head: head}, entries, list, "")
+	cleanFound := false
+	for _, c := range list {
+		if c.Name == "a" {
+			cleanFound = true
+			if c.RunID != 4 || c.Attempt != 1 || c.Excerpt != "log-4" {
+				t.Fatalf("clean check lost run/excerpt: %+v", c)
+			}
+			continue
+		}
+		if c.RunID != 0 || c.Excerpt != "" {
+			t.Fatalf("ambiguous check got run/excerpt: %+v", c)
+		}
+	}
+	if !cleanFound || !slices.Equal(reader.read, []string{"4"}) {
+		t.Fatalf("unexpected cleanFound=%v logs read: %v", cleanFound, reader.read)
+	}
+
+	// Non-colliding raw required name prioritizes its excerpt over non-required checks.
+	rawReq := "req\u200B"
+	entries = []forge.Status{{ID: 10, Name: rawReq, Conclusion: contract.ConclusionFailure}}
+	jobs := map[int64]forge.Job{10: {Run: 10, Attempt: 1, Conclusion: contract.ConclusionFailure, Ran: true}}
+	for i := int64(1); i <= 5; i++ {
+		name := "other-" + strconv.FormatInt(i, 10)
+		entries = append(entries, forge.Status{ID: i, Name: name, Conclusion: contract.ConclusionFailure})
+		jobs[i] = forge.Job{Run: i, Attempt: 1, Conclusion: contract.ConclusionFailure, Ran: true}
+	}
+	list, _ = checks.Decide(entries, []string{rawReq})
+	reader = &fakeJobReader{jobs: jobs}
+	addRuns(t.Context(), reader, config.Repository{Repository: "o/r", RequiredChecks: []string{rawReq}},
+		contract.Revision{PullRequest: 1, Head: head}, entries, list, "")
+	if len(reader.read) != 5 || reader.read[0] != "10" {
+		t.Fatalf("raw required check not prioritized: %v", reader.read)
+	}
+
+	// Missing required check "a?" colliding with a shown invisible status leaves neither proven.
+	entries = []forge.Status{{ID: 7, Name: "a\u200B", Conclusion: contract.ConclusionPending}}
+	list, _ = checks.Decide(entries, []string{"a?"})
+	if len(list) != 2 || list[0].Name != "a?" || list[1].Name != "a?" {
+		t.Fatalf("expected colliding synthetic and real checks, got %+v", list)
+	}
+	reader = &fakeJobReader{jobs: map[int64]forge.Job{
+		7: {Run: 7, Attempt: 1, Conclusion: contract.ConclusionPending},
+	}}
+	addRuns(t.Context(), reader, config.Repository{Repository: "o/r", RequiredChecks: []string{"a?"}},
+		contract.Revision{PullRequest: 1, Head: head}, entries, list, "")
+	for _, c := range list {
+		if c.RunID != 0 || c.Attempt != 0 {
+			t.Fatalf("synthetic collision check got run/attempt: %+v", c)
+		}
 	}
 }
 
