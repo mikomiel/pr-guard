@@ -88,12 +88,15 @@ func TestConflictOnForgejo(t *testing.T) {
 // Without a proven conflict, the answer is as before.
 func TestNoConflictOnForgejo(t *testing.T) {
 	for name, change := range map[string]func(*holding){
-		"no conflict":       nil,
-		"another principal": func(f *holding) { f.replace(`principal = "agent"`, `principal = "other"`) },
-		"no workspace":      func(f *holding) { f.replace(f.fixture.state, f.fixture.state+"-new") },
-		"another branch":    func(f *holding) { f.pulls[0].base = "other" },
-		"draft":             func(f *holding) { f.draft = true },
-		"no fetch":          func(f *holding) { f.refuseFetch = true },
+		"no conflict":  nil,
+		"no state_dir": func(f *holding) { f.replace(`state_dir = "`+f.fixture.state+"\"\n", "") },
+		"missing pull ref": func(f *holding) {
+			f.replace(`state_dir = "`+f.fixture.state+`"`, `state_dir = "`+t.TempDir()+`"`)
+			f.replace(`principal = "agent"`, `principal = "other"`)
+		},
+		"another branch": func(f *holding) { f.pulls[0].base = "other" },
+		"draft":          func(f *holding) { f.draft = true },
+		"no fetch":       func(f *holding) { f.refuseFetch = true },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newConflicting(t, change != nil)
@@ -106,11 +109,62 @@ func TestNoConflictOnForgejo(t *testing.T) {
 			}
 			f.noStep()
 			failed := "pr-guard: backend: cannot plan the merge of the target branch\n"
-			if name != "no fetch" {
+			if name != "no fetch" && name != "missing pull ref" {
 				failed = ""
 			}
 			if told.String() != failed {
 				t.Errorf("told %q, want %q", told.String(), failed)
+			}
+		})
+	}
+}
+
+func TestCrossHostConflictOnForgejo(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		both  bool
+		setup func(*holding, *testing.T)
+	}{
+		{
+			name: "another principal",
+			both: true,
+			setup: func(f *holding, _ *testing.T) {
+				f.replace(`principal = "agent"`, `principal = "other"`)
+			},
+		},
+		{
+			name: "fresh state_dir",
+			both: true,
+			setup: func(f *holding, t *testing.T) {
+				f.replace(`state_dir = "`+f.fixture.state+`"`, `state_dir = "`+t.TempDir()+`"`)
+				f.replace(`principal = "agent"`+"\n", "")
+			},
+		},
+		{
+			name: "no conflict cross-host",
+			both: false,
+			setup: func(f *holding, t *testing.T) {
+				f.replace(`state_dir = "`+f.fixture.state+`"`, `state_dir = "`+t.TempDir()+`"`)
+				f.replace(`principal = "agent"`+"\n", "")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newConflicting(t, tc.both)
+			f.git("-C", "owner/name.git", "update-ref", "refs/pull/1/head", f.head)
+			var told bytes.Buffer
+			old := diagnostics
+			t.Cleanup(func() { diagnostics = old })
+			diagnostics = &told
+			tc.setup(f, t)
+			if tc.both {
+				want(t, f.state(), `"next_step":"refresh"`)
+				want(t, f.ask("one", "wait_event", `{"pull_request":1,"after":0,"timeout_ms":60000,"until":"settled"}`), `"event":"settled"`)
+			} else {
+				f.noStep()
+			}
+			if told.Len() != 0 {
+				t.Errorf("told %q, want empty", told.String())
 			}
 		})
 	}
@@ -127,7 +181,7 @@ func TestConflictPlans(t *testing.T) {
 	// ask returns the answer and the number of requests for it.
 	ask := func(cfg *config.Config) (bool, int64) {
 		before := f.requests.Load()
-		found := planConflict(t.Context(), cfg, cfg.Repositories[0], f.head, f.handle, token)
+		found := planConflict(t.Context(), cfg, cfg.Repositories[0], 1, f.head, f.handle, token)
 		return found, f.requests.Load() - before
 	}
 	found, first := ask(cfg)

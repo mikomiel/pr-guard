@@ -126,8 +126,12 @@ func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, rep
 	// Until it ends, every other step would be refused. The forge can have seen no
 	// conflict, or not say it.
 	if cfg.StateDir != "" {
-		handle, holds := workspace.OfPull(cfg.StateDir, cfg.Principal, repository.Alias, pull.Number)
-		if holds || handle != "" && plannable(cfg, repository, pull) && planConflict(ctx, cfg, repository, pull.Head, handle, token) {
+		var handle string
+		var holds bool
+		if cfg.Principal != "" {
+			handle, holds = workspace.OfPull(cfg.StateDir, cfg.Principal, repository.Alias, pull.Number)
+		}
+		if holds || plannable(cfg, repository, pull) && planConflict(ctx, cfg, repository, pull.Number, pull.Head, handle, token) {
 			pull.Conflict = forge.ConflictFound
 		}
 	}
