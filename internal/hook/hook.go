@@ -123,6 +123,16 @@ func (r *Runner) run(ctx context.Context, c Check, fill func(string, *request) e
 	return res, nil
 }
 
+// openOrCreateRoot validates an existing directory without syncing its parent,
+// and falls back to store.OpenRoot only when the directory does not exist yet.
+func openOrCreateRoot(path string) (*os.Root, error) {
+	root, err := store.OpenExistingRoot(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return store.OpenRoot(path)
+	}
+	return root, err
+}
+
 // start runs one command of the operator in a new private directory and returns
 // its stdout, of at most limit bytes. prepare writes the files of the directory
 // and returns what the command gets on stdin.
@@ -130,12 +140,12 @@ func (r *Runner) start(ctx context.Context, c Check, limit int, prepare func(dir
 	if len(c.Args) == 0 || !filepath.IsAbs(c.Args[0]) || !filepath.IsAbs(r.Dir) || filepath.Clean(r.Dir) != r.Dir || c.Limit <= 0 {
 		return nil, errors.New("it needs an absolute program, an absolute directory and a time limit")
 	}
-	state, err := store.OpenRoot(filepath.Dir(r.Dir))
+	state, err := openOrCreateRoot(filepath.Dir(r.Dir))
 	if err != nil {
 		return nil, err
 	}
 	state.Close()
-	checksRoot, err := store.OpenRoot(r.Dir)
+	checksRoot, err := openOrCreateRoot(r.Dir)
 	if err != nil {
 		return nil, err
 	}
