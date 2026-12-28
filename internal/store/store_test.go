@@ -506,14 +506,16 @@ func TestOpenWithTraverseOnlyParent(t *testing.T) {
 		}
 	}
 
-	t.Run("real 0711 parent", func(t *testing.T) {
+	t.Run("real traverse-only parent", func(t *testing.T) {
 		parent := filepath.Join(t.TempDir(), "parent")
 		if err := os.Mkdir(parent, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		state := filepath.Join(parent, "state")
 		seedState(t, state)
-		if err := os.Chmod(parent, 0o711); err != nil {
+		// Mode 0111 denies read/write even to the owning non-root user while
+		// allowing traversal, mirroring a root-owned 0711 parent directory.
+		if err := os.Chmod(parent, 0o111); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { os.Chmod(parent, 0o700) })
