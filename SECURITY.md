@@ -26,8 +26,10 @@ names of credential files and what the `secret_scan` refuses. Neither is a proof
 an archive holds no secret. What a person restores from it was written by the agent.
 
 `retire` deletes the ignored files that the setting `recreatable` lists, without an
-archive. It decides by name and does not read them. An agent can put its only copy of
-something there.
+archive. It decides by name and does not read them, except that it opens regular `.pem`
+files of at most 2 MiB (without following links) to verify that they hold only public
+X.509 certificates or public keys (names matching `.env.*` stay refused without reading).
+An agent can put its only copy of something there.
 
 Before the built-in backend retires a workspace, it looks for programs that use the
 files, before it moves the directory and again right after the move, before it writes an

@@ -3,9 +3,17 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +21,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // newRecreatable has workspaces that ignore more. list is the setting.
@@ -261,5 +270,163 @@ func BenchmarkUncovered(b *testing.B) {
 		if found, err := uncovered(b.Context(), root, []string{"m"}, []string{"m/"}); err != nil || found != nil {
 			b.Fatal(found, err)
 		}
+	}
+}
+
+// syntheticPEM generates an in-memory self-signed X.509 certificate, its public
+// key, and its private key in PEM form.
+func syntheticPEM(t *testing.T) (certPEM, pubPEM, privPEM []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "Example Root CA"},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(24 * time.Hour),
+		IsCA:         true,
+		KeyUsage:     x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	pubPEM = pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})
+	privPEM = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privDER})
+	return certPEM, pubPEM, privPEM
+}
+
+func TestRetireAndCleanRecreatablePublicCA(t *testing.T) {
+	certPEM, pubPEM, privPEM := syntheticPEM(t)
+	bundle := append([]byte("# Issuer: CN=Example Root CA\nExample Root CA\n===============\n"), certPEM...)
+	bundle = append(bundle, '\n')
+	bundle = append(bundle, certPEM...)
+
+	// Allowed: valid CA bundle and valid public key PEM inside recreatable dir.
+	for name, content := range map[string][]byte{
+		"node_modules/.venv/lib/python/site-packages/certifi/cacert.pem": bundle,
+		"node_modules/pub/key.pem":                                       pubPEM,
+	} {
+		t.Run("retire/"+name, func(t *testing.T) {
+			f := newRecreatable(t, "node_modules")
+			handle, dir := f.lane()
+			full := filepath.Join(dir, name)
+			f.do(os.MkdirAll(filepath.Dir(full), 0o700))
+			f.do(os.WriteFile(full, content, 0o600))
+			got, err := f.retire(handle, nil)
+			f.gone(handle, got, err)
+		})
+	}
+
+	// Also allowed through Clean.
+	t.Run("clean/cacert", func(t *testing.T) {
+		f := newRecreatable(t, "node_modules")
+		handle, dir := f.lane()
+		f.landMerge(dir, "work.txt", "work\n")
+		full := filepath.Join(dir, "node_modules/certifi/cacert.pem")
+		f.do(os.MkdirAll(filepath.Dir(full), 0o700))
+		f.do(os.WriteFile(full, bundle, 0o600))
+		f.releaseLease(handle)
+		res, err := f.clean(f.cleanHooks(nil, nil))
+		if err != nil || len(res.Removed) != 1 || res.Removed[0].Handle != handle || len(res.Kept) != 0 {
+			t.Fatalf("clean: %+v, err=%v", res, err)
+		}
+	})
+
+	// Refused: private keys, mixed cert+private key, symlinks, oversized,
+	// truncated/garbage PEM, other credential extensions, and nested .git.
+	oversized := append(bytes.Repeat([]byte("# comment\n"), (maxPublicPEMBytes/10)+10), certPEM...)
+	truncated := certPEM[:len(certPEM)-30]
+	garbage := append(append([]byte{}, certPEM...), []byte("not pem data\n")...)
+	mixed := append(append([]byte{}, certPEM...), privPEM...)
+	headered := strings.Replace(string(certPEM), "-----BEGIN CERTIFICATE-----\n", "-----BEGIN CERTIFICATE-----\nProc-Type: 4,ENCRYPTED\n\n", 1)
+
+	badFiles := map[string][]byte{
+		"node_modules/priv.pem":            privPEM,
+		"node_modules/mixed.pem":           mixed,
+		"node_modules/truncated.pem":       truncated,
+		"node_modules/garbage.pem":         garbage,
+		"node_modules/headered.pem":        []byte(headered),
+		"node_modules/oversized.pem":       oversized,
+		"node_modules/empty.pem":           nil,
+		"node_modules/a.key":               pubPEM,
+		"node_modules/a.p12":               []byte("x"),
+		"node_modules/a.pfx":               []byte("x"),
+		"node_modules/.env":                []byte("A=B\n"),
+		"node_modules/.env.production.pem": certPEM,
+		"node_modules/.ENV.PROD.PEM":       certPEM,
+	}
+	for name, content := range badFiles {
+		t.Run("refused/"+name, func(t *testing.T) {
+			f := newRecreatable(t, "node_modules")
+			handle, dir := f.lane()
+			before := f.record(handle)
+			full := filepath.Join(dir, name)
+			f.do(os.MkdirAll(filepath.Dir(full), 0o700))
+			f.do(os.WriteFile(full, content, 0o600))
+			_, err := f.retire(handle, nil)
+			f.whole(handle, before, err, fmt.Sprintf(`credential file, move or delete it %q`, name))
+		})
+	}
+
+	t.Run("refused/symlink", func(t *testing.T) {
+		f := newRecreatable(t, "node_modules")
+		handle, dir := f.lane()
+		before := f.record(handle)
+		target := filepath.Join(f.outside, "cacert.pem")
+		f.do(os.WriteFile(target, bundle, 0o600))
+		f.do(os.MkdirAll(filepath.Join(dir, "node_modules"), 0o700))
+		f.do(os.Symlink(target, filepath.Join(dir, "node_modules/cacert.pem")))
+		_, err := f.retire(handle, nil)
+		f.whole(handle, before, err, `credential file, move or delete it "node_modules/cacert.pem"`)
+	})
+
+	t.Run("refused/nested_git", func(t *testing.T) {
+		f := newRecreatable(t, "node_modules")
+		handle, dir := f.lane()
+		before := f.record(handle)
+		f.put(dir, "node_modules/pkg/.git/HEAD")
+		_, err := f.retire(handle, nil)
+		f.whole(handle, before, err, `nested repository, move or delete it "node_modules/pkg/.git"`)
+	})
+}
+
+func TestIsPublicPEMBundle(t *testing.T) {
+	certPEM, pubPEM, privPEM := syntheticPEM(t)
+	cases := map[string]struct {
+		raw  []byte
+		want bool
+	}{
+		"cert":            {certPEM, true},
+		"pubkey":          {pubPEM, true},
+		"comments":        {append([]byte("# header\n\n"), certPEM...), true},
+		"label_underline": {append([]byte("Example Root CA\n===============\n"), certPEM...), true},
+		"lone_label":      {append([]byte("Example Root CA\n"), certPEM...), false},
+		"short_underline": {append([]byte("Example Root CA\n==\n"), certPEM...), false},
+		"private_comment": {append([]byte("# PRIVATE note\n"), certPEM...), false},
+		"private_key":     {privPEM, false},
+		"empty":           {nil, false},
+		"only_comments":   {[]byte("# nothing here\n"), false},
+		"invalid_utf8":    {append([]byte{0xff}, certPEM...), false},
+		"nested_begin":    {[]byte("-----BEGIN CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n"), false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := isPublicPEMBundle(tc.raw); got != tc.want {
+				t.Errorf("%s: got %v, want %v", name, got, tc.want)
+			}
+		})
 	}
 }
