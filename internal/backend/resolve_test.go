@@ -548,6 +548,38 @@ func TestResolveRemoteMoved(t *testing.T) {
 	f.unmoved(func() { f.complete(nil, `"reason":"requirements_not_met"`, "remote branch has commits") })
 }
 
+// When the workspace record has no publication entry, settle does not fetch the
+// PR branch; overtaken must fetch s.tip itself so it returns
+// requirements_not_met instead of backend_unavailable.
+func TestResolveOvertakenFetchesWithoutRecord(t *testing.T) {
+	f, _ := conflicting(t)
+	f.refresh(`"state":"resolving"`)
+	records, err := store.Open(f.state, "workspaces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer records.Close()
+	var rec map[string]any
+	if err := records.Read(f.handle, 1, &rec); err != nil {
+		t.Fatal(err)
+	}
+	delete(rec, "publication")
+	lock, err := records.Lock(f.handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.Write(1, rec); err != nil {
+		lock.Close()
+		t.Fatal(err)
+	}
+	lock.Close()
+	f.put(filepath.Join(f.dir, "a.txt"), "both\n")
+	f.moveBranch(f.remote())
+	f.unmoved(func() {
+		f.complete(nil, `"outcome":"refused"`, `"reason":"requirements_not_met"`, "remote branch has commits")
+	})
+}
+
 // After a stop and after a lost push, refresh finishes what was begun.
 func TestResolveStopped(t *testing.T) {
 	for _, step := range []string{"merged", "pushed", "push lost"} {

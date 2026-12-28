@@ -43,6 +43,11 @@ func TestCommitRefused(t *testing.T) {
 			f.do(os.WriteFile(filepath.Join(f.repo.GitDir, name), []byte(f.run("rev-parse", "HEAD")), 0o600))
 		}
 	}
+	unfinishedDir := func(name string) func(*fixture) {
+		return func(f *fixture) {
+			f.do(os.Mkdir(filepath.Join(f.repo.GitDir, name), 0o700))
+		}
+	}
 	for name, test := range map[string]struct {
 		when, want string
 		act        func(*fixture) // At the step when.
@@ -51,6 +56,9 @@ func TestCommitRefused(t *testing.T) {
 		"a merge starts":        {"lock", "is not finished", unfinished("MERGE_HEAD")},
 		"a cherry-pick starts":  {"lock", "is not finished", unfinished("CHERRY_PICK_HEAD")},
 		"a revert starts":       {"lock", "is not finished", unfinished("REVERT_HEAD")},
+		"a rebase-merge starts": {"lock", "is not finished", unfinishedDir("rebase-merge")},
+		"a rebase-apply starts": {"lock", "is not finished", unfinishedDir("rebase-apply")},
+		"a sequencer starts":    {"lock", "is not finished", unfinishedDir("sequencer")},
 		"the branch changes": {"lock", ErrStale.Error(), func(f *fixture) {
 			f.run("checkout", "--quiet", "-b", "other")
 		}},

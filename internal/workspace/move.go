@@ -117,7 +117,7 @@ func (p *Publication) MoveHeld(ctx context.Context, git *gitcmd.Runner, target s
 		return hideMerge(ctx, err)
 	}
 	p.turn.entry.Merge.Next = &next
-	if err := p.turn.accept(); err != nil {
+	if err := p.turn.write(); err != nil {
 		return err
 	}
 	mergeStep("move-recorded")
@@ -164,7 +164,7 @@ func (p *Publication) carry(ctx context.Context, git *gitcmd.Runner, repo gitcmd
 		if !known || !f.unmerged[name] && f.index[name] != f.head[name] && f.index[name] != f.tree[name] &&
 			f.index[name] != edits.head[name] {
 			if first {
-				return p.drop(errMoveEdited)
+				return p.drop(ctx, git, errMoveEdited)
 			}
 			return EditedError(name)
 		}
@@ -182,7 +182,7 @@ func (p *Publication) carry(ctx context.Context, git *gitcmd.Runner, repo gitcmd
 		err = p.stage(ctx, git, repo, files, "")
 	}
 	if err != nil && first { // Nothing has changed.
-		return p.drop(err)
+		return p.drop(ctx, git, err)
 	}
 	if err == nil {
 		mergeStep("move-indexed")
@@ -193,7 +193,7 @@ func (p *Publication) carry(ctx context.Context, git *gitcmd.Runner, repo gitcmd
 	// The index gets the entries of the hold, so an edit is one for each reader.
 	m.Stages = entries(edits.paths, edits.head) + m.Stages
 	if errors.As(err, new(*InTheWayError)) && !begun && p.stage(ctx, git, repo, m, "") == nil {
-		return p.drop(err) // Only the stages were gone.
+		return p.drop(ctx, git, err) // Only the stages were gone.
 	}
 	if err != nil {
 		return err

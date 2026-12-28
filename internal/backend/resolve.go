@@ -88,6 +88,10 @@ func (p *publisher) overtaken(ctx context.Context, s settled, m workspace.Mergin
 	if s.tip == contract.TipAbsent || s.tip == m.Head {
 		return nil
 	}
+	if err := p.delivery.Fetch(ctx, s.tip); err != nil {
+		res := refuse("cannot compare the workspace with the remote branch")
+		return &res
+	}
 	below, err := p.delivery.Below(ctx, s.tip, m.Head)
 	res := unmet("The remote branch has commits that the held merge does not have. " +
 		"Call resolve with abort, then refresh again.")
