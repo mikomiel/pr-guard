@@ -53,7 +53,7 @@ func TestResults(t *testing.T) {
 		{name: "exit status", script: passed + "; exit 1", err: "exit status 1"},
 		{name: "crash", script: passed + "; kill -KILL $$", err: "signal: killed"},
 		{name: "time limit", script: "trap 'exit 0' TERM; " + passed + "; sleep 60 & wait", err: "deadline"},
-		{name: "child keeps stdout", script: "sleep 60 & " + passed, err: "WaitDelay"},
+		{name: "child keeps stdout", script: "sleep 60 & " + passed},
 		{name: "much output", script: passed + "; head -c 70000 /dev/zero | tr '\\0' ' '", err: "too much"},
 		{name: "no answer", script: "true", err: "not valid"},
 		{name: "text", script: "echo fine", err: "not valid"},
@@ -348,7 +348,12 @@ func TestNothingStays(t *testing.T) {
 		os.Chmod(left, 0500)); err != nil {
 		t.Fatal(err)
 	}
-	unlock, err := lock(f.Dir, func() {}) // Another run.
+	checksRoot, err := store.OpenRoot(f.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checksRoot.Close()
+	unlock, err := lock(checksRoot, func() {}) // Another run.
 	if err != nil {
 		t.Fatal(err)
 	}

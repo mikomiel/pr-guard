@@ -115,6 +115,9 @@ func Serve(cfg *config.Config, in io.Reader, out io.Writer, watch func() (contex
 			return err
 		}
 	}
+	if reads[req.Operation] != nil && errors.Is(ctx.Err(), context.Canceled) {
+		return ctx.Err()
+	}
 	res.Version = req.Version
 	if json.NewEncoder(out).Encode(res) != nil {
 		return errors.New("output failed")

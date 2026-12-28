@@ -69,6 +69,9 @@ func runBackend(args []string, in io.Reader, out, stderr io.Writer) int {
 		return signal.NotifyContext(context.Background(), stopSignals()...)
 	}
 	if err := backend.Serve(cfg, in, out, watch); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return 130
+		}
 		fmt.Fprintln(stderr, "pr-guard:", err)
 		return 4
 	}

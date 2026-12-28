@@ -74,7 +74,7 @@ func (r Refreshed) valid() bool {
 	}
 	seen := make(map[string]bool)
 	for _, path := range r.Paths {
-		if seen[path] || !validPath(path) {
+		if seen[path] || !IsPath(path) {
 			return false
 		}
 		seen[path] = true

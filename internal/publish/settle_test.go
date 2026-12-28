@@ -306,6 +306,15 @@ func TestSettleAfterCutFetch(t *testing.T) {
 
 func (f *journal) publishRef(id string) { f.t.Helper(); f.pushFixture.publish(id, "topic") }
 
+func TestFetchMissingCommitAfterBranchMoved(t *testing.T) {
+	f := newJournal(t)
+	f.publishRef(f.base)
+	missing := f.commit("only-seed", "x\n")
+	if err := f.d.Fetch(t.Context(), missing); err == nil {
+		t.Fatalf("Fetch(%s) succeeded when topic does not contain commit", missing)
+	}
+}
+
 func TestSettleWorkspace(t *testing.T) {
 	// A newer commit of the user on top is Unpushed, one that drops it is Unproven.
 	f := committedOnly(t)

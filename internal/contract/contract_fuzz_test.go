@@ -178,7 +178,7 @@ func FuzzPublish(f *testing.F) {
 		paths := []any{}
 		seen := map[string]bool{}
 		for _, path := range req.Paths {
-			if !validPath(path) || strings.ContainsRune(path, utf8.RuneError) || seen[path] {
+			if !IsPath(path) || seen[path] {
 				t.Fatalf("unchecked path: %+v", req)
 			}
 			seen[path] = true

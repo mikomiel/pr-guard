@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mikomiel/pr-guard/internal/gitcmd"
 )
@@ -176,5 +177,24 @@ func TestMoveIndexLocked(t *testing.T) {
 		}
 		f.do(map[bool]func() error{false: f.moveHeld, true: f.resume}[later]())
 		f.moved(before)
+	}
+}
+
+func TestMoveRefusedPreservesLease(t *testing.T) {
+	f, _ := toMove(t)
+	wantLease := f.setLease(time.Now().Add(time.Minute))
+	old := mergeStep
+	mergeStep = func(step string) {
+		if step == "move-recorded" {
+			f.put(f.dir, layout{"text": "newer\n"})
+		}
+	}
+	err := f.moveHeld()
+	mergeStep = old
+	if err == nil || !strings.Contains(err.Error(), "have changed during the refresh") {
+		t.Fatalf("moveHeld: %v", err)
+	}
+	if got := f.record(f.handle).LeaseEnd; !got.Equal(wantLease) {
+		t.Fatalf("LeaseEnd = %v, want %v", got, wantLease)
 	}
 }

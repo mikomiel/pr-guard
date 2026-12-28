@@ -3,9 +3,11 @@ package workspace
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -234,11 +236,33 @@ func lockOwned(records *store.Dir, principal, handle string) (*store.Lock, error
 	return lock, nil
 }
 
+// openWorkspaceRoot validates workspaceDir without creating it if it is absent.
+func openWorkspaceRoot(workspaceDir string) (*os.Root, error) {
+	if workspaceDir == "" {
+		return nil, nil
+	}
+	work, err := store.OpenExistingRoot(workspaceDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, unavailable(errWorkspaceDir)
+	}
+	return work, nil
+}
+
 // Occupy takes the lock of a workspace for a program of the operator and returns
 // its directory. The holder and the lease do not matter, and no record changes.
 // While the lock is held, a claim and each write get store.ErrBusy. The caller
 // passes Lock.File to the program and closes the lock.
 func Occupy(stateDir, workspaceDir, principal, handle string) (*store.Lock, string, error) {
+	work, err := openWorkspaceRoot(workspaceDir)
+	if err != nil {
+		return nil, "", err
+	}
+	if work != nil {
+		defer work.Close()
+	}
 	records, err := store.Open(stateDir, recordKind)
 	if err != nil {
 		return nil, "", unavailable(err)
@@ -259,7 +283,7 @@ func Occupy(stateDir, workspaceDir, principal, handle string) (*store.Lock, stri
 		case entry.Removal != nil:
 			err = ErrUnprepared
 		default:
-			if path = location(workspaceDir, handle, entry); path == "" {
+			if path = locationRoot(work, workspaceDir, handle, entry); path == "" {
 				err = ErrNoDirectory
 			}
 		}
@@ -308,6 +332,13 @@ func Claim(stateDir, principal, label, handle string) (contract.Claimed, error) 
 // Lanes returns every workspace of the principal, or an error and none. label
 // is empty for a caller without a connection.
 func Lanes(stateDir, workspaceDir, principal, label string) ([]contract.Lane, error) {
+	work, err := openWorkspaceRoot(workspaceDir)
+	if err != nil {
+		return nil, err
+	}
+	if work != nil {
+		defer work.Close()
+	}
 	records, err := store.Open(stateDir, recordKind)
 	if err != nil {
 		return nil, unavailable(err)
@@ -341,7 +372,7 @@ func Lanes(stateDir, workspaceDir, principal, label string) ([]contract.Lane, er
 		}
 		lanes = append(lanes, contract.Lane{Handle: handle, Repository: entry.Repository, Base: entry.Base,
 			CreatedAt: entry.Created.UTC().Format(time.RFC3339), Holder: holder, Unresolved: entry.unresolved(),
-			Path: location(workspaceDir, handle, entry), PullRequest: entry.PullRequest, Head: entry.Head})
+			Path: locationRoot(work, workspaceDir, handle, entry), PullRequest: entry.PullRequest, Head: entry.Head})
 	}
 	return lanes, nil
 }
@@ -370,23 +401,50 @@ func current(records *store.Dir, handle string, entry record) (record, error) {
 // location returns the directory of a workspace only if it is still the
 // worktree that was made.
 func location(workspaceDir, handle string, entry record) string {
+	work, err := openWorkspaceRoot(workspaceDir)
+	if err != nil || work == nil {
+		return ""
+	}
+	defer work.Close()
+	return locationRoot(work, workspaceDir, handle, entry)
+}
+
+// locationRoot verifies name inside work and returns its absolute path only if
+// it is still the worktree that was made.
+func locationRoot(work *os.Root, workspaceDir, name string, entry record) string {
 	// An unfinished publication does not change which directory it is.
-	if workspaceDir == "" || entry.Unresolved && entry.Publication == nil || entry.Link == "" || entry.Inode == 0 {
+	if work == nil || workspaceDir == "" || entry.Unresolved && entry.Publication == nil || entry.Link == "" || entry.Inode == 0 {
 		return ""
 	}
-	path := filepath.Join(workspaceDir, handle)
-	if info, err := os.Lstat(path); err != nil || !info.IsDir() || inode(info) != entry.Inode {
+	if info, err := work.Lstat(name); err != nil || !info.IsDir() || inode(info) != entry.Inode {
 		return ""
 	}
-	file := filepath.Join(path, ".git")
+	dir, err := work.OpenRoot(name)
+	if err != nil {
+		return ""
+	}
+	defer dir.Close()
+	if info, err := dir.Stat("."); err != nil || !info.IsDir() || inode(info) != entry.Inode {
+		return ""
+	}
+	finfo, err := dir.Lstat(".git")
 	// The size bounds the read: the agent can write any file here.
-	if info, err := os.Lstat(file); err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(entry.Link)) {
+	if err != nil || !finfo.Mode().IsRegular() || finfo.Size() != int64(len(entry.Link)) {
 		return ""
 	}
-	if content, err := os.ReadFile(file); err != nil || string(content) != entry.Link {
+	// Without O_NONBLOCK, a FIFO that replaced .git would block.
+	f, err := dir.OpenFile(".git", os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
 		return ""
 	}
-	return path
+	defer f.Close()
+	if now, err := f.Stat(); err != nil || !now.Mode().IsRegular() || !os.SameFile(finfo, now) || now.Size() != int64(len(entry.Link)) {
+		return ""
+	}
+	if content, err := io.ReadAll(io.LimitReader(f, int64(len(entry.Link))+1)); err != nil || string(content) != entry.Link {
+		return ""
+	}
+	return filepath.Join(workspaceDir, name)
 }
 
 // Release removes the label as the holder of every workspace of the principal,
