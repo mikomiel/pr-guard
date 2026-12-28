@@ -897,8 +897,9 @@ permission to merge.
   without a limit.
 - On Forgejo, pr-guard reads this only when the limit has passed: the job of the
   result must be `waiting` or `blocked`. A result without a [run](#runs-and-log-excerpts)
-  of this pull request does not say it. If the run cannot be read, a step that would
-  be `wait` is left out.
+  of this pull request does not say it. If the run cannot be read, a step that depends
+  on whether that check started (such as `wait`, or `release_hold` with an unanswered
+  prior-head change request) is left out.
 - On GitHub, a check run or a workflow run that is `queued`, `requested` or
   `pending` has not started. A commit status does not say it. An app can keep its
   check run `queued` while it works.
