@@ -277,7 +277,8 @@ func TestWaitSettledFinalPollContextDone(t *testing.T) {
 		"canceled": "canceled",
 	} {
 		t.Run(name, func(t *testing.T) {
-			var cancel context.CancelFunc
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			f := &waitForge{head: head, state: "open", required: "pending", code: map[string]int{}}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, "/reviews") {
@@ -291,13 +292,11 @@ func TestWaitSettledFinalPollContextDone(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			cfg, _ := load(t, strings.Replace(forgeFile(server.URL, "%TOKEN%"), `"test", "build"`, `"test"`, 1))
-			ctx := t.Context()
 			if kind == "deadline" {
-				ctx, cancel = context.WithTimeout(ctx, 50*time.Millisecond)
-			} else {
-				ctx, cancel = context.WithCancel(ctx)
+				var stop context.CancelFunc
+				ctx, stop = context.WithTimeout(ctx, 50*time.Millisecond)
+				defer stop()
 			}
-			defer cancel()
 			reader, token, err := connect(ctx, cfg)
 			if err != nil {
 				t.Fatal(err)
