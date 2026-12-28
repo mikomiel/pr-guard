@@ -24,15 +24,18 @@ const (
 var runLimit = time.Minute
 
 // markQueued sets Queued on each pending required entry whose job waits to
-// start. It reads nothing for a reader that has no jobs: its entries say it.
+// start and returns the IDs of pending entries whose run lookup failed. It
+// reads nothing for a reader that has no jobs: its entries say it.
 func markQueued(ctx context.Context, reader forge.Reader, repository config.Repository, rev contract.Revision,
-	entries []forge.Status) error {
+	entries []forge.Status) (map[int64]bool, error) {
 	jobReader, ok := reader.(forge.JobReader)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	jobOf := jobReader.Jobs(ctx, repository.Repository, rev.PullRequest, rev.Head)
 	newest := checks.Newest(entries)
+	var unresolved map[int64]bool
+	var firstErr error
 	for _, name := range repository.RequiredChecks {
 		entry, found := newest[name]
 		if !found || entry.Conclusion != contract.ConclusionPending {
@@ -40,13 +43,23 @@ func markQueued(ctx context.Context, reader forge.Reader, repository config.Repo
 		}
 		job, proven, err := jobOf(entry)
 		if err != nil {
-			return err
+			if stopPolling(err) {
+				return nil, err
+			}
+			if unresolved == nil {
+				unresolved = map[int64]bool{}
+			}
+			unresolved[entry.ID] = true
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		if proven && job.Queued {
 			entries[slices.IndexFunc(entries, func(e forge.Status) bool { return e.ID == entry.ID })].Queued = true
 		}
 	}
-	return nil
+	return unresolved, firstErr
 }
 
 // uniqueShown returns the newest status entry of each unambiguous shown check

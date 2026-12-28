@@ -126,8 +126,12 @@ func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, rep
 	// Until it ends, every other step would be refused. The forge can have seen no
 	// conflict, or not say it.
 	if cfg.StateDir != "" {
-		handle, holds := workspace.OfPull(cfg.StateDir, cfg.Principal, repository.Alias, pull.Number)
-		if holds || handle != "" && plannable(cfg, repository, pull) && planConflict(ctx, cfg, repository, pull.Head, handle, token) {
+		var handle string
+		var holds bool
+		if cfg.Principal != "" {
+			handle, holds = workspace.OfPull(cfg.StateDir, cfg.Principal, repository.Alias, pull.Number)
+		}
+		if holds || plannable(cfg, repository, pull) && planConflict(ctx, cfg, repository, pull.Number, pull.Head, handle, token) {
 			pull.Conflict = forge.ConflictFound
 		}
 	}
@@ -162,9 +166,10 @@ func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, rep
 		}
 		return state, reviewsErr
 	}
+	var unresolved map[int64]bool
 	var unread error
 	if nextstep.Late(pull, repository, now) {
-		unread = markQueued(ctx, reader, repository, rev, statuses)
+		unresolved, unread = markQueued(ctx, reader, repository, rev, statuses)
 		if stopPolling(unread) {
 			return state, unread
 		}
@@ -174,8 +179,10 @@ func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, rep
 		return state, err
 	}
 	state.NextStep = nextstep.Decide(pull, statuses, reviews, held, repository, now)
-	// What was not read can turn wait into ask_maintainer, and no other step.
-	if err == nil && state.NextStep == contract.NextWait {
+	// What was not read can change any step that depends on whether an
+	// unresolved late pending required check has started (such as wait, or
+	// release_hold with an unanswered prior-head change request).
+	if err == nil && unread != nil && queuedChangesStep(pull, statuses, unresolved, reviews, held, repository, now, state.NextStep) {
 		err = unread
 	}
 	run := unreadRequired(statuses, repository)
@@ -193,6 +200,17 @@ func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, rep
 	}
 	// Also a step that stays is not final then.
 	return state, errors.Join(err, run)
+}
+
+func queuedChangesStep(pull forge.Pull, statuses []forge.Status, unresolved map[int64]bool,
+	reviews []forge.Review, held bool, repository config.Repository, now time.Time, step string) bool {
+	alt := slices.Clone(statuses)
+	for i := range alt {
+		if unresolved[alt[i].ID] {
+			alt[i].Queued = true
+		}
+	}
+	return nextstep.Decide(pull, alt, reviews, held, repository, now) != step
 }
 
 // unreadRequired is why a result of a required check is not final, or nil.

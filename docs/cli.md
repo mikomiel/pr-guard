@@ -833,8 +833,13 @@ backend process, and the cursor is all that the next one needs.
 - The wait is refused with `backend_unavailable` if the last read of the pull request
   failed, or without `until` if the last read of the results or their runs did. With
   `until`, a last read of only the reviews, results or runs that failed gives `timeout`.
-  It is refused at once after a rate limit, or if the forge does not permit a read of
-  the pull request, its reviews, its results or their runs.
+  It is refused at once after a rate limit, an oversized reply (`ErrTooLarge`, unless
+  a `next_step` such as `refresh` from a conflict is established independently without
+  the oversized read, in which case `until` can still report `settled`), or if the
+  forge does not permit a read of the pull request, its reviews, its results or their
+  runs. For a command-backed `forge.token`, an HTTP `401` refreshes the token once per
+  error streak (up to 3 refreshes per wait) before refusing; HTTP `403`, rate limits,
+  and static file tokens are never retried.
 
 ### Review findings
 
@@ -876,7 +881,7 @@ permission to merge.
 | --- | --- |
 | `refresh` | A workspace of the `principal` for the pull request [holds a merge](#refresh): `refresh` returns it, and [`resolve`](#resolve) ends it. Or the pull request has a conflict: on GitHub `mergeable` is `false`, on Forgejo pr-guard [found it itself](#conflicts-on-forgejo). |
 | `fix_checks` | A required check failed. |
-| `address_review` | A review asks for changes, is not dismissed, and its author did not approve or ask for changes later, also not in a review that is dismissed now. A comment does not replace it. A review of the current head is answered only by a review of that head. After a push it still counts, unless a review of its author was requested again. |
+| `address_review` | A review asks for changes, is not dismissed, and its author did not approve or ask for changes later, also not in a review that is dismissed now. A comment does not replace it. A review of the current head is answered only by a review of that head. After a push without a new review request, it waits while required checks or `waiting_checks` are running on the current head, then returns `address_review` once those checks finish (unless a required check failed). |
 | `release_hold` | Nothing above, and the `principal` has a [hold](#holds) on the pull request. |
 | `wait` | A required check runs, is pending or has no entry, and is not late (see below), a name in [`waiting_checks`](#configuration-file) is pending, or a review is requested. |
 | `ask_maintainer` | Nothing of the above. For example, all required checks passed, or one is canceled, skipped, missing or not started for too long, or has a state that pr-guard does not know. |
@@ -894,8 +899,9 @@ permission to merge.
   without a limit.
 - On Forgejo, pr-guard reads this only when the limit has passed: the job of the
   result must be `waiting` or `blocked`. A result without a [run](#runs-and-log-excerpts)
-  of this pull request does not say it. If the run cannot be read, a step that would
-  be `wait` is left out.
+  of this pull request does not say it. If the run cannot be read, a step that depends
+  on whether that check started (such as `wait`, or `release_hold` with an unanswered
+  prior-head change request) is left out.
 - On GitHub, a check run or a workflow run that is `queued`, `requested` or
   `pending` has not started. A commit status does not say it. An app can keep its
   check run `queued` while it works.
@@ -928,12 +934,15 @@ Forgejo can still use the conflict state and the time of the earlier head.
 Forgejo does not say why a pull request cannot be merged. So pr-guard plans the merge of
 the target branch itself, as [`refresh`](#refresh) does, and gives `refresh` only if that
 merge has a conflict. It does this for an open pull request into `target_branch` that is
-not a draft and for which the `principal` has a workspace. **For every other pull
-request, a conflict gives no `next_step`**, and `wait_event` with `until` does not end on
-it.
+not a draft whenever `state_dir` is configured: it fetches the workspace branch when the
+`principal` has a local workspace, or `refs/pull/<number>/head` (initializing the bare
+clone in `state_dir` if absent) when no local workspace exists on this host. **Without
+`state_dir` (or for another pull request), a conflict gives no `next_step`**, and
+`wait_event` with `until` does not end on it.
 
-- The plan needs Git and the clone in `state_dir`. It takes no lock and changes no
-  workspace. It adds only Git objects to the clone.
+- The plan needs Git and `state_dir`. When the clone already exists, it takes no lock
+  and changes no workspace, adding only Git objects to the clone. When the clone does
+  not exist yet, it initializes the bare clone in `state_dir` first.
 - It takes 30 seconds at most, less in a short wait. If it fails, the `next_step` stays
   absent. The reason is not in the reply.
 - `wait_event` reads the target branch each time. It fetches and plans again only for
@@ -948,6 +957,9 @@ commit statuses. For GitHub, also read [its rules](#results-on-github).
 - Only the required checks decide `status`. Each one matches by its exact name, and
   its newest entry counts (for GitHub, see below). A required name without an entry is `pending`. Without any
   required check, `status` is never `success`: it stays `pending`, so do not wait for it.
+- Because `skipped` does not count as `success`, mutually exclusive or conditional CI
+  profiles should report one required summary check rather than listing each branch of
+  the matrix directly.
 - A required name must belong to one workflow job only. Workflows that share the name
   write one result, and the last one to report can hide a failure.
 - A failure with the description exactly "Has been cancelled" counts as `canceled`.
@@ -981,7 +993,9 @@ tries of one job. A check has both only if all of this holds, and neither otherw
 - Forgejo Actions wrote the result, and the result names the run and the job.
 - The run is of this pull request and this head.
 - The job has the name of the check, and its current attempt has the same
-  `conclusion`.
+  `conclusion`. On Forgejo, attempt 1 of a canceled Actions job also matches a
+  `failure` commit status even if its description text differs from "Has been
+  cancelled" (keeping `conclusion` as `failure`). Attempt 2 or later stays strict.
 
 So a result from another program or from a `push` run has no `run`. A run that a
 closing started under `pull_request_target` has none either. Forgejo writes no new

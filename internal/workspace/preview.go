@@ -78,13 +78,11 @@ type View struct {
 // Look finds the workspace of a handle. It waits for no write: a preview is a
 // read. Only Report proves and reads its directory.
 func Look(stateDir, workspaceDir, principal, handle string) (*View, error) {
-	work, err := openWorkspaceRoot(workspaceDir)
-	if err != nil {
-		return nil, err
-	}
-	if work != nil {
-		work.Close()
-	}
+	return LookIn(stateDir, Roots{Default: workspaceDir}, principal, handle)
+}
+
+// LookIn is like Look using per-repository workspace roots.
+func LookIn(stateDir string, roots Roots, principal, handle string) (*View, error) {
 	records, err := store.Open(stateDir, recordKind)
 	if err != nil {
 		return nil, unavailable(err)
@@ -93,6 +91,17 @@ func Look(stateDir, workspaceDir, principal, handle string) (*View, error) {
 	entry, err := owned(records, principal, handle)
 	if err != nil {
 		return nil, err
+	}
+	dir := roots.Dir(entry.Repository)
+	if dir == "" && roots.Any() {
+		return nil, unavailable(errWorkspaceDir)
+	}
+	work, err := openWorkspaceRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	if work != nil {
+		work.Close()
 	}
 	entry, err = current(records, handle, entry)
 	switch {
@@ -108,7 +117,7 @@ func Look(stateDir, workspaceDir, principal, handle string) (*View, error) {
 		}
 		return nil, store.ErrBusy // current saw that it still runs.
 	}
-	return newView(stateDir, workspaceDir, principal, handle, entry), nil
+	return newView(stateDir, dir, principal, handle, entry), nil
 }
 
 // newView builds a View from a record already read and checked by the caller.

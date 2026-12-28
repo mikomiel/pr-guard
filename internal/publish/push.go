@@ -415,12 +415,22 @@ func (d Delivery) confirm(ctx context.Context) (string, error) {
 // The fetch gets the objects and writes no ref. After it, Settle with this tip
 // asks the server for nothing, so the caller can read before it takes a lock.
 func (d Delivery) Fetch(ctx context.Context, commit string) error {
+	return d.FetchRef(ctx, d.ref(), commit)
+}
+
+// FetchRef gets the history of commit from ref into the clone. It fetches only
+// if the clone does not already have all of its history. The fetch gets the
+// objects and writes no ref.
+func (d Delivery) FetchRef(ctx context.Context, ref, commit string) error {
+	if !strings.HasPrefix(ref, "refs/") {
+		return errors.New("invalid fetch ref")
+	}
 	// A fetch that was cut off can leave commit without its parents or files.
 	// Like the check of fetch itself, this walks to the refs of the clone.
 	whole := gitcmd.Command{Args: []string{"rev-list", "--quiet", "--objects", commit, "--not", "--all"}}
 	if _, err := d.git(ctx, whole); err != nil {
 		if _, err := d.remote(ctx, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
-			d.Remote.URL, d.ref()); err != nil {
+			d.Remote.URL, ref); err != nil {
 			return err
 		}
 		if _, err := d.git(ctx, whole); err != nil {

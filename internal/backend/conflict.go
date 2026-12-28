@@ -3,6 +3,8 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/config"
@@ -12,6 +14,7 @@ import (
 	"github.com/mikomiel/pr-guard/internal/hook"
 	"github.com/mikomiel/pr-guard/internal/publish"
 	"github.com/mikomiel/pr-guard/internal/secret"
+	"github.com/mikomiel/pr-guard/internal/store"
 	"github.com/mikomiel/pr-guard/internal/workspace"
 )
 
@@ -37,10 +40,11 @@ func plannable(cfg *config.Config, repository config.Repository, pull forge.Pull
 }
 
 // planConflict reports whether the merge of the target branch into head has a
-// conflict, planned as refresh does it. handle is a workspace of the pull request.
-// It is part of a read: it takes no lock and changes no ref, record or file of a
-// workspace. false also means that it cannot say.
-func planConflict(ctx context.Context, cfg *config.Config, repository config.Repository, head, handle string,
+// conflict, planned as refresh does it. handle is a workspace of the pull request,
+// or empty when probing cross-host through refs/pull/<number>/head. It changes
+// no ref, record or file of a workspace, and only initializes the bare clone in
+// state_dir when absent. false also means that it cannot say.
+func planConflict(ctx context.Context, cfg *config.Config, repository config.Repository, number int64, head, handle string,
 	token secret.Token) bool {
 	if time.Since(lastPlan.failed) < planPause {
 		return false
@@ -52,7 +56,7 @@ func planConflict(ctx context.Context, cfg *config.Config, repository config.Rep
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	if err := plan(ctx, cfg, repository, head, handle, token); err != nil {
+	if err := plan(ctx, cfg, repository, number, head, handle, token); err != nil {
 		tell("cannot plan the merge of the target branch")
 		lastPlan.failed = time.Now()
 		return false
@@ -62,7 +66,7 @@ func planConflict(ctx context.Context, cfg *config.Config, repository config.Rep
 
 // plan brings lastPlan up to date. It asks the forge for the target branch each
 // time, and fetches only commits that the clone does not have.
-func plan(ctx context.Context, cfg *config.Config, repository config.Repository, head, handle string, token secret.Token) error {
+func plan(ctx context.Context, cfg *config.Config, repository config.Repository, number int64, head, handle string, token secret.Token) error {
 	git, err := newGit()
 	if err != nil {
 		return err
@@ -70,19 +74,42 @@ func plan(ctx context.Context, cfg *config.Config, repository config.Repository,
 	clone := workspace.Clone(cfg.StateDir, repository.Alias)
 	remote := workspace.Remote{Alias: repository.Alias, URL: workspace.CloneURL(cfg.Forge.URL, repository.Repository),
 		Branch: repository.TargetBranch, Token: token}
-	target, _, err := remote.Tip(ctx, git, clone, repository.TargetBranch, tipLimit)
-	switch {
+	clones, err := store.Open(cfg.StateDir, "clones")
+	if err != nil {
+		return err
+	}
+	clones.Close()
+	var target string
+	switch root, err := store.OpenExistingRoot(clone.Dir); {
+	case errors.Is(err, fs.ErrNotExist):
+		if clone, target, err = workspace.FetchTarget(ctx, git, cfg.StateDir, remote); err != nil {
+			return err
+		}
+		if lastPlan.head == head && lastPlan.target == target {
+			return nil
+		}
 	case err != nil:
 		return err
-	case target == contract.TipAbsent:
-		return errNoTarget
-	case lastPlan.head == head && lastPlan.target == target:
-		return nil
+	default:
+		root.Close()
+		if target, _, err = remote.Tip(ctx, git, clone, repository.TargetBranch, tipLimit); err != nil {
+			return err
+		}
+		switch {
+		case target == contract.TipAbsent:
+			return errNoTarget
+		case lastPlan.head == head && lastPlan.target == target:
+			return nil
+		}
+		if err := fetchRef(ctx, git, clone, remote, "refs/heads/"+repository.TargetBranch, target); err != nil {
+			return err
+		}
 	}
-	if err := fetchCommit(ctx, git, clone, remote, repository.TargetBranch, target); err != nil {
-		return err
+	headRef := fmt.Sprintf("refs/pull/%d/head", number)
+	if handle != "" {
+		headRef = "refs/heads/" + workspace.Branch(handle)
 	}
-	if err := fetchCommit(ctx, git, clone, remote, workspace.Branch(handle), head); err != nil {
+	if err := fetchRef(ctx, git, clone, remote, headRef, head); err != nil {
 		return err
 	}
 	conflict, err := workspace.Conflicts(ctx, git, clone, head, target)
@@ -92,8 +119,8 @@ func plan(ctx context.Context, cfg *config.Config, repository config.Repository,
 	return err
 }
 
-// fetchCommit gets a commit of a branch into the clone without a ref. So it needs
-// no lock of the clone, unlike workspace.FetchTarget.
-func fetchCommit(ctx context.Context, git *gitcmd.Runner, clone gitcmd.Repo, remote workspace.Remote, branch, commit string) error {
-	return publish.Delivery{Hooks: hook.Runner{Git: git, Repo: clone.Dir}, Remote: remote, Branch: branch}.Fetch(ctx, commit)
+// fetchRef gets a commit of ref into the clone without writing a local ref.
+// So it needs no lock of the clone, unlike workspace.FetchTarget.
+func fetchRef(ctx context.Context, git *gitcmd.Runner, clone gitcmd.Repo, remote workspace.Remote, ref, commit string) error {
+	return publish.Delivery{Hooks: hook.Runner{Git: git, Repo: clone.Dir}, Remote: remote}.FetchRef(ctx, ref, commit)
 }
