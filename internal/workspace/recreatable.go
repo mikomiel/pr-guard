@@ -145,9 +145,11 @@ const maxPublicPEMBytes = 2 << 20
 
 // publicPEM reports whether name inside root is a regular .pem file of at most
 // maxPublicPEMBytes containing only valid public X.509 CERTIFICATE or PUBLIC KEY
-// PEM blocks. Symlinks, special files, and private material always return false.
+// PEM blocks. Names matched as credentials by another rule (such as .env.*),
+// symlinks, special files, and private material always return false.
 func publicPEM(root *os.Root, name string) (bool, error) {
-	if !strings.EqualFold(path.Ext(path.Base(name)), ".pem") {
+	base := strings.ToLower(path.Base(name))
+	if strings.HasPrefix(base, ".env.") || path.Ext(base) != ".pem" {
 		return false, nil
 	}
 	info, err := root.Lstat(name)

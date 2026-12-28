@@ -354,17 +354,19 @@ func TestRetireAndCleanRecreatablePublicCA(t *testing.T) {
 	headered := strings.Replace(string(certPEM), "-----BEGIN CERTIFICATE-----\n", "-----BEGIN CERTIFICATE-----\nProc-Type: 4,ENCRYPTED\n\n", 1)
 
 	badFiles := map[string][]byte{
-		"node_modules/priv.pem":      privPEM,
-		"node_modules/mixed.pem":     mixed,
-		"node_modules/truncated.pem": truncated,
-		"node_modules/garbage.pem":   garbage,
-		"node_modules/headered.pem":  []byte(headered),
-		"node_modules/oversized.pem": oversized,
-		"node_modules/empty.pem":     nil,
-		"node_modules/a.key":         pubPEM,
-		"node_modules/a.p12":         []byte("x"),
-		"node_modules/a.pfx":         []byte("x"),
-		"node_modules/.env":          []byte("A=B\n"),
+		"node_modules/priv.pem":            privPEM,
+		"node_modules/mixed.pem":           mixed,
+		"node_modules/truncated.pem":       truncated,
+		"node_modules/garbage.pem":         garbage,
+		"node_modules/headered.pem":        []byte(headered),
+		"node_modules/oversized.pem":       oversized,
+		"node_modules/empty.pem":           nil,
+		"node_modules/a.key":               pubPEM,
+		"node_modules/a.p12":               []byte("x"),
+		"node_modules/a.pfx":               []byte("x"),
+		"node_modules/.env":                []byte("A=B\n"),
+		"node_modules/.env.production.pem": certPEM,
+		"node_modules/.ENV.PROD.PEM":       certPEM,
 	}
 	for name, content := range badFiles {
 		t.Run("refused/"+name, func(t *testing.T) {
