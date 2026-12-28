@@ -3,10 +3,12 @@
 package workspace
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -157,4 +159,72 @@ func TestPreviewPublished(t *testing.T) {
 	report("on the publication", commit("by hand"))
 	git("reset", "--quiet", "--soft", view.Base)
 	report("beside the publication", commit("beside it"))
+}
+
+func TestWorkspaceRootValidationAndFIFO(t *testing.T) {
+	t.Run("missing workspace_dir on Lanes is not created", func(t *testing.T) {
+		f := newCreate(t)
+		top := filepath.Join(filepath.Dir(f.state), "never-created")
+		missingParent := filepath.Join(filepath.Dir(f.state), "missing-parent")
+		for _, tc := range []struct{ dir, check string }{
+			{top, top},
+			{filepath.Join(missingParent, "work"), missingParent},
+		} {
+			lanes, err := Lanes(f.state, tc.dir, f.setup.Principal, testLabel)
+			if err != nil || len(lanes) != 0 {
+				t.Fatalf("lanes %s: %+v, %v", tc.dir, lanes, err)
+			}
+			if _, err := os.Lstat(tc.check); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("missing workspace_dir %s was created: %v", tc.check, err)
+			}
+		}
+	})
+
+	for _, kind := range []string{"symlink", "writable"} {
+		t.Run(kind, func(t *testing.T) {
+			f, view, _ := lane(t)
+			badDir := f.setup.WorkspaceDir
+			if kind == "symlink" {
+				moved := badDir + "-real"
+				f.do(os.Rename(badDir, moved))
+				f.do(os.Symlink(moved, badDir))
+			} else {
+				f.do(os.Chmod(badDir, 0o777))
+			}
+			if _, err := Look(f.state, badDir, f.setup.Principal, view.Handle); !errors.Is(err, errWorkspaceDir) {
+				t.Errorf("Look: %v", err)
+			}
+			if _, _, err := Occupy(f.state, badDir, f.setup.Principal, view.Handle); !errors.Is(err, errWorkspaceDir) {
+				t.Errorf("Occupy: %v", err)
+			}
+			if _, err := BeginPublication(f.state, badDir, f.setup.Principal, testLabel, view.Handle); !errors.Is(err, errWorkspaceDir) {
+				t.Errorf("BeginPublication: %v", err)
+			}
+			if _, err := BeginRefresh(f.state, badDir, f.setup.Principal, testLabel, view.Handle); !errors.Is(err, errWorkspaceDir) {
+				t.Errorf("BeginRefresh: %v", err)
+			}
+			if _, err := Lanes(f.state, badDir, f.setup.Principal, testLabel); !errors.Is(err, errWorkspaceDir) {
+				t.Errorf("Lanes: %v", err)
+			}
+			if _, err := view.Worktree(); err != errMoved {
+				t.Errorf("Worktree: %v", err)
+			}
+		})
+	}
+
+	t.Run("fifo gitfile does not block", func(t *testing.T) {
+		f, view, dir := lane(t)
+		gitFile := filepath.Join(dir, ".git")
+		f.do(os.Remove(gitFile))
+		f.do(syscall.Mkfifo(gitFile, 0o600))
+		if got := location(f.setup.WorkspaceDir, view.Handle, view.entry); got != "" {
+			t.Fatalf("location: %q", got)
+		}
+		if _, err := view.Worktree(); err != errMoved {
+			t.Fatalf("Worktree: %v", err)
+		}
+		if _, _, err := Occupy(f.state, f.setup.WorkspaceDir, f.setup.Principal, view.Handle); err != ErrNoDirectory {
+			t.Fatalf("Occupy: %v", err)
+		}
+	})
 }

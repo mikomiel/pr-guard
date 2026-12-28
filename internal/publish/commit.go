@@ -144,10 +144,8 @@ func (w writer) lockIndex() (_ *indexLock, err error) {
 			l.close()
 		}
 	}()
-	for _, name := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"} {
-		if _, err := os.Lstat(filepath.Join(w.repo.GitDir, name)); !errors.Is(err, fs.ErrNotExist) {
-			return nil, refuse("a merge, cherry-pick or revert is not finished")
-		}
+	if inProgress, stateErr := gitcmd.InProgress(w.repo.GitDir); inProgress || stateErr != nil {
+		return nil, refuse("a merge, rebase, cherry-pick or revert is not finished")
 	}
 	// Git refuses the index of the workspace while the lock exists, so it works
 	// on a copy.

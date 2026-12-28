@@ -44,6 +44,10 @@ const errTooLarge = LocalError("the work of the workspace is larger than an arch
 var (
 	errArchive  = errors.New("cannot write the archive of the workspace")
 	archiveName = regexp.MustCompile(`^archive-[a-z2-7]{26}\.(tar|tmp)$`)
+
+	// Tests lower these.
+	archiveScanMaxFiles = hook.MaxScanFiles
+	archiveScanMaxBytes = int64(hook.MaxScanBytes)
 )
 
 // work is what an archive saves.
@@ -69,20 +73,37 @@ type manifest struct {
 	Created    time.Time `json:"created"`
 }
 
+type bufferedFile struct {
+	header  *tar.Header
+	content []byte // nil for symlinks
+}
+
+type preparedArchive struct {
+	files   map[string]File
+	present []string
+	index   string
+	staged  map[string][]hook.File
+	heads   []string
+	commits []string
+}
+
 type saver struct {
 	work
-	ctx   context.Context
-	git   *gitcmd.Runner
-	limit int64
-	tar   *tar.Writer
-	keep  bool        // There is a scan.
-	scan  []hook.File // What is in no commit.
+	ctx       context.Context
+	git       *gitcmd.Runner
+	limit     int64
+	tar       *tar.Writer
+	keep      bool        // There is a scan.
+	scan      []hook.File // What is in no commit.
+	scanFiles int
+	scanBytes int64
+	buffered  []bufferedFile
 }
 
 // saveArchive writes an archive below stateDir and returns its name. The archive
 // is complete or absent. A process that is killed can leave a ".tmp" file. scan
 // is nil if the operator wants none. It sees the bytes that the archive got, and
-// after its error there is no archive.
+// after its error there is no archive or ".tmp" file.
 //
 // The archive has what State names, and State names no ignored file. So the caller
 // refuses a workspace with ignored files that it cannot create again, as Retire
@@ -94,6 +115,28 @@ func saveArchive(ctx context.Context, git *gitcmd.Runner, stateDir string, limit
 		return "", hide(err)
 	}
 	defer dir.Close()
+	s := &saver{work: w, ctx: ctx, git: git, limit: limit, keep: scan != nil}
+	p, err := s.prepare()
+	if err != nil {
+		return "", hide(err)
+	}
+	var stagedBytes map[string][]byte
+	if scan != nil {
+		stagedBytes, err = s.collectStaged(p.staged)
+		if err != nil {
+			return "", hide(err)
+		}
+		for _, name := range p.present {
+			if err := s.file(name, p.files[name]); err != nil {
+				return "", hide(err)
+			}
+		}
+		if len(s.scan)+len(p.commits) > 0 {
+			if err := scan(ctx, s.scan, p.commits); err != nil {
+				return "", err // It is the caller's.
+			}
+		}
+	}
 	name := "archive-" + strings.ToLower(rand.Text())
 	temp := name + ".tmp"
 	file, err := dir.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -102,17 +145,37 @@ func saveArchive(ctx context.Context, git *gitcmd.Runner, stateDir string, limit
 	}
 	defer dir.Remove(temp) // It is gone after the rename.
 	defer file.Close()
-	s := &saver{work: w, ctx: ctx, git: git, limit: limit, tar: tar.NewWriter(&limited{file, limit}), keep: scan != nil}
-	commits, err := s.write()
-	if err != nil {
+	s.tar = tar.NewWriter(&limited{file, limit})
+	for _, d := range []string{"objects/", "files/"} {
+		if err := s.tar.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: d, Mode: 0o700}); err != nil {
+			return "", hide(err)
+		}
+	}
+	if err := s.objects(p.heads, p.staged, stagedBytes); err != nil {
+		return "", hide(err)
+	}
+	if scan == nil {
+		for _, name := range p.present {
+			if err := s.file(name, p.files[name]); err != nil {
+				return "", hide(err)
+			}
+		}
+	} else {
+		for _, bf := range s.buffered {
+			if err := s.tar.WriteHeader(bf.header); err != nil {
+				return "", hide(err)
+			}
+			if bf.header.Typeflag != tar.TypeSymlink {
+				if _, err := s.tar.Write(bf.content); err != nil {
+					return "", hide(err)
+				}
+			}
+		}
+	}
+	if err := s.writeTail(p); err != nil {
 		return "", hide(err)
 	}
 	step("written")
-	if scan != nil && len(s.scan)+len(commits) > 0 {
-		if err := scan(ctx, s.scan, commits); err != nil {
-			return "", err // It is the caller's.
-		}
-	}
 	if err := errors.Join(s.tar.Close(), file.Sync(), file.Close()); err != nil {
 		return "", hide(err)
 	}
@@ -145,10 +208,11 @@ func shown(ctx context.Context, generic, err error) error {
 	return Hide(ctx, generic, err)
 }
 
-// write adds all parts and returns the commits that the archive holds.
-func (s *saver) write() ([]string, error) {
+// prepare runs metadata and credential checks and returns what the archive holds.
+func (s *saver) prepare() (preparedArchive, error) {
+	var none preparedArchive
 	if outside := s.outside(); len(outside) > 0 {
-		return nil, blocked("a nested repository keeps a part of itself elsewhere, which no archive would have, "+
+		return none, blocked("a nested repository keeps a part of itself elsewhere, which no archive would have, "+
 			"move or remove it", outside)
 	}
 	files := map[string]File{}
@@ -162,7 +226,7 @@ func (s *saver) write() ([]string, error) {
 	}
 	slices.Sort(present)
 	if secrets := credentials(present); len(secrets) > 0 {
-		return nil, blocked("a file with the name of a credential file is not archived, move or delete it", secrets)
+		return none, blocked("a file with the name of a credential file is not archived, move or delete it", secrets)
 	}
 
 	// An index entry with the version of the target or of the remote branch
@@ -174,7 +238,7 @@ func (s *saver) write() ([]string, error) {
 		}
 		out, err := s.run(nil, 0, "ls-tree", "-r", "-z", "--full-tree", rev)
 		if err != nil {
-			return nil, err
+			return none, err
 		}
 		for _, record := range fields(out) {
 			info, name, _ := strings.Cut(record, "\t") // mode type id
@@ -186,7 +250,7 @@ func (s *saver) write() ([]string, error) {
 	// first removes each changed path and then adds what the index had.
 	out, err := s.run(nil, 0, "ls-files", "--stage", "-z")
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 	var index strings.Builder
 	staged := map[string][]hook.File{} // By object.
@@ -207,7 +271,7 @@ func (s *saver) write() ([]string, error) {
 	}
 
 	if secrets := credentials(added); len(secrets) > 0 {
-		return nil, blocked("the index has a file with the name of a credential file, which is not archived, "+
+		return none, blocked("the index has a file with the name of a credential file, which is not archived, "+
 			"take it out with git restore --staged", secrets)
 	}
 
@@ -215,7 +279,7 @@ func (s *saver) write() ([]string, error) {
 	local := append(slices.Clone(heads), "--not", s.Base)
 	out, err = s.run(nil, 0, append([]string{"rev-list"}, local...)...)
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 	commits := strings.Fields(string(out))
 	if s.Published != "" {
@@ -226,7 +290,7 @@ func (s *saver) write() ([]string, error) {
 	log := []string{"log", "--diff-filter=d", "--no-renames", "--diff-merges=combined", "--root", "--full-history"}
 	out, err = s.run(nil, 0, slices.Concat(log, []string{"-z", "--format=", "--name-only"}, local)...)
 	if err != nil {
-		return nil, err
+		return none, err
 	}
 	// Git starts the first name of each commit with a line end.
 	var logged []string
@@ -237,31 +301,103 @@ func (s *saver) write() ([]string, error) {
 		out, err = s.run(nil, 0, slices.Concat(log, []string{"--name-only", "--format=%H"}, local,
 			[]string{"--", ":(literal)" + secrets[0]})...)
 		if err != nil {
-			return nil, err
+			return none, err
 		}
 		id, _, _ := strings.Cut(string(out), "\n")
-		return nil, blocked(fmt.Sprintf("the commit %.64s, which is only here, has a file with the name of a "+
+		return none, blocked(fmt.Sprintf("the commit %.64s, which is only here, has a file with the name of a "+
 			"credential file, which is not archived, ask the operator", id), secrets)
 	}
+	return preparedArchive{files: files, present: present, index: index.String(), staged: staged, heads: heads, commits: commits}, nil
+}
 
-	for _, dir := range []string{"objects/", "files/"} {
-		if err := s.tar.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: dir, Mode: 0o700}); err != nil {
-			return nil, err
-		}
+func (s *saver) reserveScan(size int64) error {
+	if size < 0 || s.scanFiles >= archiveScanMaxFiles || size > archiveScanMaxBytes-s.scanBytes {
+		return errTooLarge
 	}
-	if err := s.objects(heads, staged); err != nil {
-		return nil, err
+	s.scanFiles++
+	s.scanBytes += size
+	return nil
+}
+
+// collectStaged reads staged blobs into s.scan before any archive temp file exists,
+// enforcing s.limit, archiveScanMaxFiles and archiveScanMaxBytes before buffering.
+func (s *saver) collectStaged(staged map[string][]hook.File) (map[string][]byte, error) {
+	ids := slices.Sorted(maps.Keys(staged))
+	if len(ids) == 0 {
+		return nil, nil
 	}
-	for _, name := range present {
-		if err := s.file(name, files[name]); err != nil {
-			return nil, err
-		}
-	}
-	// The restore removes these with "rm", which follows links. So only paths of
-	// HEAD are listed: the checkout creates them, and none is below a link.
-	out, err = s.run(nil, 0, "ls-tree", "-r", "-z", "--name-only", "--full-tree", s.State.Head)
+	out, err := s.run([]byte(strings.Join(ids, "\n")+"\n"), 0, "cat-file", "--batch-check")
 	if err != nil {
 		return nil, err
+	}
+	preloaded := map[string][]byte{}
+	var chunk strings.Builder
+	var total, size int64
+	flush := func() error {
+		if chunk.Len() == 0 {
+			return nil
+		}
+		batch, err := s.run([]byte(chunk.String()), int(size)+3*chunk.Len(), "cat-file", "--batch")
+		for err == nil && len(batch) > 0 {
+			header, rest, _ := bytes.Cut(batch, []byte{'\n'})
+			info := strings.Fields(string(header)) // id type size
+			if len(info) != 3 {
+				return io.ErrUnexpectedEOF
+			}
+			n, bad := strconv.Atoi(info[2])
+			if bad != nil || n >= len(rest) {
+				return io.ErrUnexpectedEOF
+			}
+			data := bytes.Clone(rest[:n])
+			preloaded[info[0]] = data
+			for _, file := range staged[info[0]] {
+				file.Content = data
+				s.scan = append(s.scan, file)
+			}
+			batch = rest[n+1:]
+		}
+		chunk.Reset()
+		size = 0
+		return err
+	}
+	for line := range strings.Lines(string(out)) {
+		info := strings.Fields(line)
+		switch {
+		case len(info) == 2 && info[0] == emptyBlob:
+			continue
+		case len(info) != 3:
+			return nil, errors.New("an object is missing")
+		}
+		n, err := strconv.ParseInt(info[2], 10, 64)
+		if err != nil || n > s.limit-total {
+			return nil, errTooLarge
+		}
+		total += n
+		for range staged[info[0]] {
+			if err := s.reserveScan(n); err != nil {
+				return nil, err
+			}
+		}
+		if chunk.Len() > 0 && size+n > 8<<20 {
+			if err := flush(); err != nil {
+				return nil, err
+			}
+		}
+		chunk.WriteString(info[0] + "\n")
+		size += n
+	}
+	if err := flush(); err != nil {
+		return nil, err
+	}
+	return preloaded, nil
+}
+
+func (s *saver) writeTail(p preparedArchive) error {
+	// The restore removes these with "rm", which follows links. So only paths of
+	// HEAD are listed: the checkout creates them, and none is below a link.
+	out, err := s.run(nil, 0, "ls-tree", "-r", "-z", "--name-only", "--full-tree", s.State.Head)
+	if err != nil {
+		return err
 	}
 	var gone strings.Builder
 	for _, name := range fields(out) {
@@ -271,20 +407,20 @@ func (s *saver) write() ([]string, error) {
 	}
 	raw, err := json.Marshal(manifest{s.Repository, s.Handle, s.State.Snapshot, s.Base, s.State.Head, s.Commits, time.Now().UTC()})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	for _, part := range [][2]string{{"head", s.State.Head + "\n"}, {"index", index.String()},
+	for _, part := range [][2]string{{"head", s.State.Head + "\n"}, {"index", p.index},
 		{"deleted", gone.String()}, {"manifest.json", string(raw)}} {
 		if err := s.add(part[0], 0o600, []byte(part[1])); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return commits, nil
+	return nil
 }
 
 // objects adds, as loose objects, what heads have and Base does not, and what
 // the index names.
-func (s *saver) objects(heads []string, staged map[string][]hook.File) error {
+func (s *saver) objects(heads []string, staged map[string][]hook.File, preloaded map[string][]byte) error {
 	out, err := s.run(nil, 0, slices.Concat([]string{"rev-list", "--objects"}, heads, []string{"--not", s.Base})...)
 	if err != nil {
 		return err
@@ -322,12 +458,6 @@ func (s *saver) objects(heads []string, staged map[string][]hook.File) error {
 			if bad != nil || n >= len(rest) {
 				return io.ErrUnexpectedEOF
 			}
-			for _, file := range staged[info[0]] {
-				if s.keep {
-					file.Content = bytes.Clone(rest[:n])
-					s.scan = append(s.scan, file)
-				}
-			}
 			err, out = s.object(info[0], info[1], rest[:n]), rest[n+1:]
 		}
 		chunk.Reset()
@@ -351,7 +481,13 @@ func (s *saver) objects(heads []string, staged map[string][]hook.File) error {
 			return errTooLarge
 		}
 		total += n
-		if size+n > 8<<20 {
+		if raw, ok := preloaded[info[0]]; ok && info[1] == "blob" {
+			if err := s.object(info[0], "blob", raw); err != nil {
+				return err
+			}
+			continue
+		}
+		if chunk.Len() > 0 && size+n > 8<<20 {
 			if err := flush(); err != nil {
 				return err
 			}
@@ -404,8 +540,15 @@ func (s *saver) file(name string, want File) error {
 		if header.Linkname, err = root.Readlink(name); err != nil {
 			return errChanged
 		}
+		if s.keep {
+			if err := s.reserveScan(int64(len(header.Linkname))); err != nil {
+				return err
+			}
+		}
 		io.WriteString(io.MultiWriter(sum, &content), header.Linkname)
-		err = s.tar.WriteHeader(header)
+		if s.tar != nil {
+			err = s.tar.WriteHeader(header)
+		}
 	} else {
 		// Without O_NONBLOCK, a pipe that replaced the file would block.
 		f, openErr := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
@@ -422,21 +565,41 @@ func (s *saver) file(name string, want File) error {
 		if header.Size = info.Size(); header.Size > s.limit {
 			return errTooLarge
 		}
-		if err = s.tar.WriteHeader(header); err == nil {
-			out := []io.Writer{s.tar, sum}
-			if s.keep {
-				out = append(out, &content)
+		if s.keep {
+			if err := s.reserveScan(header.Size); err != nil {
+				return err
 			}
+		}
+		out := []io.Writer{sum}
+		if s.keep {
+			out = append(out, &content)
+		}
+		if s.tar != nil {
+			if err = s.tar.WriteHeader(header); err == nil {
+				out = append(out, s.tar)
+			}
+		}
+		if err == nil {
 			_, err = io.CopyN(io.MultiWriter(out...), f, header.Size)
 		}
 	}
 	if errors.Is(err, io.EOF) || err == nil && [sha256.Size]byte(sum.Sum(nil)) != want.Sum {
 		return errChanged
 	}
-	if s.keep {
-		s.scan = append(s.scan, hook.File{Path: name, Mode: want.Mode, Content: content.Bytes()})
+	if err != nil {
+		return err
 	}
-	return err
+	if s.keep {
+		data := content.Bytes()
+		s.scan = append(s.scan, hook.File{Path: name, Mode: want.Mode, Content: data})
+		if s.tar == nil {
+			if want.Mode == "120000" {
+				data = nil
+			}
+			s.buffered = append(s.buffered, bufferedFile{header: header, content: data})
+		}
+	}
+	return nil
 }
 
 // run runs Git. max is the output limit, zero for that of gitcmd.

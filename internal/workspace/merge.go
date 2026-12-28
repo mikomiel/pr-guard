@@ -19,6 +19,7 @@ import (
 // *InTheWayError.
 var (
 	ErrMergeUnresolved = Refusal("an interrupted merge cannot be finished safely, ask the operator")
+	errInProgress      = Refusal("a Git merge, rebase, cherry-pick or revert is in progress in the workspace")
 	errUnmerged        = Refusal("the index of the workspace has a conflict that pr-guard did not make")
 	errMergePath       = Refusal("a file in conflict has a path that is not UTF-8")
 	errMergeUnsafePath = Refusal("a file in conflict has a path with control or invisible characters")
@@ -85,6 +86,10 @@ func (m Merging) result() string {
 // during a move the trees of both merges.
 func (p *Publication) mergeRef() string { return "refs/pr-guard/merge/" + p.View.Handle }
 
+// commitRef keeps a non-waiting merge commit from a "git gc" without replacing
+// the held merge's ref before the new record is durable.
+func (p *Publication) commitRef() string { return "refs/pr-guard/commit/" + p.View.Handle }
+
 // PlanMerge computes the merge of target into start, a commit that has head,
 // the commit of the workspace. It changes nothing in the workspace. The result
 // is target if start is in its history, start if it has target already, and
@@ -137,6 +142,9 @@ func (p *Publication) blocked(ctx context.Context, git *gitcmd.Runner, m Merging
 	repo, err := p.View.Worktree()
 	if err != nil {
 		return err
+	}
+	if inProgress, err := gitcmd.InProgress(repo.GitDir); inProgress || err != nil {
+		return errInProgress
 	}
 	f, err := readMove(ctx, git, repo, m)
 	if err != nil {
@@ -278,6 +286,14 @@ func mergeTree(ctx context.Context, git *gitcmd.Runner, bare gitcmd.Repo, ours, 
 // Merging returns the move that was interrupted, or nil.
 func (p *Publication) Merging() *Merging { return p.turn.entry.Merge }
 
+// write persists the record without renewing the lease of the holder.
+func (t *turn) write() error {
+	if t.lock.Write(recordVersion, t.entry) != nil {
+		return ErrUncertain
+	}
+	return nil
+}
+
 // Merge moves the workspace as planned: the files and the index, then HEAD, and
 // Base becomes the base of the workspace. A merge with conflicts moves only the
 // files and the index and is then held. It pushes nothing. After an
@@ -288,13 +304,16 @@ func (p *Publication) Merge(ctx context.Context, git *gitcmd.Runner, m Merging) 
 	if held := p.turn.entry.Merge; held != nil && !(held.Waiting() && !m.Waiting() && m.Tree == held.Tree) {
 		return ErrPending
 	}
-	if m.Waiting() {
-		if _, err := git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", p.mergeRef(), m.Tree}}); err != nil {
-			return hideMerge(ctx, err)
-		}
+	ref := p.mergeRef()
+	if !m.Waiting() {
+		ref = p.commitRef()
 	}
+	if _, err := git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", ref, m.result()}}); err != nil {
+		return hideMerge(ctx, err)
+	}
+	mergeStep("pinned")
 	p.turn.entry.Merge = &m
-	if err := p.turn.accept(); err != nil {
+	if err := p.turn.write(); err != nil {
 		return err
 	}
 	mergeStep("recorded")
@@ -313,14 +332,20 @@ func (p *Publication) move(ctx context.Context, git *gitcmd.Runner, first bool) 
 	repo, err := p.View.Worktree()
 	if err != nil {
 		if first {
-			err = p.drop(err)
+			err = p.drop(ctx, git, err)
 		}
 		return err
+	}
+	if inProgress, err := gitcmd.InProgress(repo.GitDir); inProgress || err != nil {
+		if first {
+			return p.drop(ctx, git, errInProgress)
+		}
+		return errInProgress
 	}
 	out, err := listingRun(ctx, git, repo)("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		if first {
-			err = p.drop(err) // An index.lock stops this read too.
+			err = p.drop(ctx, git, err) // An index.lock stops this read too.
 		}
 		return hideMerge(ctx, err)
 	}
@@ -331,7 +356,7 @@ func (p *Publication) move(ctx context.Context, git *gitcmd.Runner, first bool) 
 			return hideMerge(ctx, err)
 		}
 	case first:
-		return p.drop(errHeadMoved)
+		return p.drop(ctx, git, errHeadMoved)
 	case m.Held:
 		return ErrOtherHead
 	default:
@@ -345,28 +370,36 @@ func (p *Publication) move(ctx context.Context, git *gitcmd.Runner, first bool) 
 	if err := p.turn.accept(); err != nil {
 		return err
 	}
-	if m.Conflicts != nil {
-		p.dropRef(ctx, git)
-	}
+	p.dropRef(ctx, git)
 	return nil
 }
 
-// dropRef lets gc remove the tree of an ended merge, which nothing needs any
+// dropRef lets gc remove the objects of an ended merge, which nothing needs any
 // more. A ref that stays does no harm.
 func (p *Publication) dropRef(ctx context.Context, git *gitcmd.Runner) {
 	git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", "-d", p.mergeRef()}})
+	git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", "-d", p.commitRef()}})
 }
 
 // drop takes out the record of a move that has written nothing, for cause. A
 // held merge stays held.
-func (p *Publication) drop(cause error) error {
+func (p *Publication) drop(ctx context.Context, git *gitcmd.Runner, cause error) error {
 	if held := p.turn.entry.Merge; held.Held {
+		hadNext := held.Next != nil
 		held.Commit, held.Send, held.Next = "", false, nil
+		if err := p.turn.write(); err != nil {
+			return err
+		}
+		git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", "-d", p.commitRef()}})
+		if hadNext {
+			git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", p.mergeRef(), held.Tree}})
+		}
 	} else {
 		p.turn.entry.Merge = nil
-	}
-	if err := p.turn.accept(); err != nil {
-		return err
+		if err := p.turn.write(); err != nil {
+			return err
+		}
+		p.dropRef(ctx, git)
 	}
 	return cause
 }
@@ -382,7 +415,7 @@ func (p *Publication) advance(ctx context.Context, git *gitcmd.Runner, repo gitc
 		_, err := git.Run(ctx, gitcmd.Command{Repo: repo, Keep: p.Lock(), Args: []string{"read-tree", m.Commit}})
 		switch {
 		case errors.Is(err, gitcmd.ErrIndexLocked) && first: // Nothing has changed.
-			return p.drop(err)
+			return p.drop(ctx, git, err)
 		case err != nil:
 			return err
 		}
@@ -405,7 +438,7 @@ func (p *Publication) advance(ctx context.Context, git *gitcmd.Runner, repo gitc
 		if first {
 			// The workspace can have changed since PlanMerge.
 			if err := p.blocked(ctx, git, m); err != nil {
-				return p.drop(err)
+				return p.drop(ctx, git, err)
 			}
 		} else if before, err := f.all(f.head, f.same); err != nil || !before {
 			// Only this proves that Git wrote nothing. A file that it removed or
@@ -415,13 +448,13 @@ func (p *Publication) advance(ctx context.Context, git *gitcmd.Runner, repo gitc
 		err := Apply(ctx, git, Move{Repo: repo, From: m.Head, To: m.result(), Keep: p.Lock()})
 		var blocked *InTheWayError
 		if errors.As(err, &blocked) {
-			return p.drop(err)
+			return p.drop(ctx, git, err)
 		}
 		// Another program has the lock, or Git was stopped and left it. Git writes
 		// the files before the index, so the files show whether it wrote something.
 		if errors.Is(err, gitcmd.ErrIndexLocked) {
 			if before, failed := f.all(f.head, f.disk); failed == nil && before {
-				return p.drop(err)
+				return p.drop(ctx, git, err)
 			}
 			return errMerge
 		}
