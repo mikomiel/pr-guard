@@ -65,7 +65,6 @@ func waitEvent(ctx context.Context, cfg *config.Config, req request) (contract.R
 // tried again, and is never an event.
 func await(ctx context.Context, cfg *config.Config, reader forge.Reader, repository config.Repository, token secret.Token,
 	args waitArguments, end time.Time) contract.Response {
-	const maxTokenRefreshes = 3
 	// Only a JobReader can name the run and the attempt of a result. Without
 	// one there is no ci_completed, and so no cursor.
 	jobReader, hasJobs := reader.(forge.JobReader)
@@ -79,7 +78,6 @@ func await(ctx context.Context, cfg *config.Config, reader forge.Reader, reposit
 	event := func(name string) contract.Response {
 		return contract.Response{Outcome: contract.OK, Data: contract.Event{Revision: rev, Cursor: args.After, Event: name}}
 	}
-	refreshed, totalRefreshes := false, 0
 	for {
 		last := !time.Now().Before(end)
 		pull, lost := reader.Pull(ctx, repository.Repository, args.PullRequest)
@@ -101,32 +99,10 @@ func await(ctx context.Context, cfg *config.Config, reader forge.Reader, reposit
 				lost = err
 			}
 		}
-		if errors.Is(err, forge.ErrNotPermitted) {
-			if len(cfg.Forge.Token.Command) > 0 && !refreshed && totalRefreshes < maxTokenRefreshes {
-				nextReader, nextToken, cerr := connect(ctx, cfg)
-				if cerr == nil && nextToken.Reveal() != token.Reveal() {
-					reader, token = nextReader, nextToken
-					jobReader, hasJobs = reader.(forge.JobReader)
-					if !hasJobs && args.Until == "" {
-						return unavailable
-					}
-					if !hasJobs && args.After > 0 {
-						return unknownCursor
-					}
-					refreshed = true
-					totalRefreshes++
-					continue
-				}
-			}
-			return unavailable
-		}
 		// More requests would not help, a rate limit asks for none, and an
 		// oversized reply cannot recover on a retry.
-		if errors.Is(err, forge.ErrRateLimited) || errors.Is(err, forge.ErrTooLarge) {
+		if errors.Is(err, forge.ErrNotPermitted) || errors.Is(err, forge.ErrRateLimited) || errors.Is(err, forge.ErrTooLarge) {
 			return unavailable
-		}
-		if lost == nil && err == nil {
-			refreshed = false
 		}
 		switch {
 		case settled:

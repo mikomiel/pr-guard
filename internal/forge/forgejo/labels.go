@@ -88,56 +88,77 @@ func (c *Client) History(ctx context.Context, repo string, number int64, name st
 			ID int64 `json:"id"`
 		} `json:"user"`
 	}
+	type timelineSnap struct {
+		id      int64
+		kind    string
+		body    string
+		labelID int64
+		userID  int64
+	}
 	timeline := issue.JoinPath("timeline")
-	readTimelinePage := func(page int) ([]*timelineRow, []int64, int64, error) {
+	readTimelinePage := func(page int) ([]timelineSnap, int64, error) {
 		timeline.RawQuery = fmt.Sprintf("page=%d&limit=%d", page, pageSize)
 		var raw *[]*timelineRow
 		header, err := c.get(ctx, what, timeline, &raw)
 		if err != nil {
-			return nil, nil, 0, err
+			return nil, 0, err
 		}
 		count, err := strconv.ParseUint(header.Get("X-Total-Count"), 10, 63)
 		if err != nil {
-			return nil, nil, 0, invalid
+			return nil, 0, invalid
 		}
 		if count > maxRows {
-			return nil, nil, 0, fmt.Errorf("read %s: %w", what, forge.ErrTooLarge)
+			return nil, 0, fmt.Errorf("read %s: %w", what, forge.ErrTooLarge)
 		}
 		// Forgejo answers null for an empty timeline, and a null row for an
 		// entry that it could not load.
 		if raw == nil {
 			if page == 1 && count != 0 {
-				return nil, nil, 0, invalid
+				return nil, 0, invalid
 			}
-			return nil, nil, int64(count), nil
+			return nil, int64(count), nil
 		}
 		if int64(len(*raw)) > int64(count) {
-			return nil, nil, 0, invalid
+			return nil, 0, invalid
 		}
 		seen := map[int64]bool{}
-		ids := make([]int64, len(*raw))
+		snaps := make([]timelineSnap, len(*raw))
 		for i, row := range *raw {
 			if row == nil || row.ID <= 0 || seen[row.ID] || row.Type == "" {
-				return nil, nil, 0, invalid
+				return nil, 0, invalid
 			}
 			seen[row.ID] = true
-			ids[i] = row.ID
+			snap := timelineSnap{id: row.ID, kind: row.Type}
+			if row.Type == "comment" || row.Type == "label" {
+				if row.Body == nil || row.User == nil || row.User.ID == 0 {
+					return nil, 0, invalid
+				}
+				snap.body, snap.userID = *row.Body, row.User.ID
+				if row.Type == "label" {
+					// The body is "1" for an added label and empty for a removed one.
+					if row.Label == nil || row.Label.ID <= 0 || snap.body != "1" && snap.body != "" {
+						return nil, 0, invalid
+					}
+					snap.labelID = row.Label.ID
+				}
+			}
+			snaps[i] = snap
 		}
-		return *raw, ids, int64(count), nil
+		return snaps, int64(count), nil
 	}
 next:
 	for range maxReads {
-		all := []*timelineRow{}
-		var pageIDs [][]int64
+		all := []timelineSnap{}
+		var pageSnaps [][]timelineSnap
 		seen := map[int64]bool{}
 		isGlobal := false
 		var globalTotal int64
 		for n := 1; ; n++ {
-			rows, ids, count, err := readTimelinePage(n)
+			snaps, count, err := readTimelinePage(n)
 			if err != nil {
 				return none, err
 			}
-			if len(rows) == 0 {
+			if len(snaps) == 0 {
 				switch {
 				case n == 1 && count == 0:
 					break
@@ -154,7 +175,7 @@ next:
 				}
 				break
 			}
-			if count > int64(len(rows)) {
+			if count > int64(len(snaps)) {
 				if isGlobal && count != globalTotal {
 					continue next
 				}
@@ -165,17 +186,17 @@ next:
 			} else if isGlobal && count != globalTotal {
 				continue next
 			}
-			if len(all)+len(rows) > maxRows {
+			if len(all)+len(snaps) > maxRows {
 				return none, fmt.Errorf("read %s: %w", what, forge.ErrTooLarge)
 			}
-			for _, id := range ids {
-				if seen[id] {
+			for _, s := range snaps {
+				if seen[s.id] {
 					continue next
 				}
-				seen[id] = true
+				seen[s.id] = true
 			}
-			pageIDs = append(pageIDs, ids)
-			all = append(all, rows...)
+			pageSnaps = append(pageSnaps, snaps)
+			all = append(all, snaps...)
 			if isGlobal {
 				if int64(len(all)) == globalTotal {
 					break
@@ -185,37 +206,28 @@ next:
 				}
 			}
 		}
-		recheckPages := len(pageIDs)
+		recheckPages := len(pageSnaps)
 		if isGlobal {
-			recheckPages = len(pageIDs) - 1
+			recheckPages = len(pageSnaps) - 1
 		}
 		for p := 1; p <= recheckPages; p++ {
-			rows, ids, count, err := readTimelinePage(p)
+			snaps, count, err := readTimelinePage(p)
 			if err != nil {
 				return none, err
 			}
-			if isGlobal && count != globalTotal || !isGlobal && count != int64(len(rows)) || !slices.Equal(ids, pageIDs[p-1]) {
+			if isGlobal && count != globalTotal || !isGlobal && count != int64(len(snaps)) || !slices.Equal(snaps, pageSnaps[p-1]) {
 				continue next
 			}
 		}
 		history := forge.History{Unusable: found.replaces() || !removable(name)}
-		for _, row := range all {
-			if row.Type != "comment" && row.Type != "label" {
-				continue
-			}
-			if row.Body == nil || row.User == nil || row.User.ID == 0 {
-				return none, invalid
-			}
-			if row.Type == "comment" {
-				history.Comments = append(history.Comments, forge.Comment{ID: row.ID, User: row.User.ID, Body: *row.Body})
-				continue
-			}
-			// The body is "1" for an added label and empty for a removed one.
-			if row.Label == nil || row.Label.ID <= 0 || *row.Body != "1" && *row.Body != "" {
-				return none, invalid
-			}
-			if row.Label.ID == found.ID {
-				history.Events = append(history.Events, forge.LabelEvent{ID: row.ID, User: row.User.ID, Added: *row.Body == "1"})
+		for _, s := range all {
+			switch s.kind {
+			case "comment":
+				history.Comments = append(history.Comments, forge.Comment{ID: s.id, User: s.userID, Body: s.body})
+			case "label":
+				if s.labelID == found.ID {
+					history.Events = append(history.Events, forge.LabelEvent{ID: s.id, User: s.userID, Added: s.body == "1"})
+				}
 			}
 		}
 		slices.SortFunc(history.Events, func(a, b forge.LabelEvent) int { return cmp.Compare(a.ID, b.ID) })

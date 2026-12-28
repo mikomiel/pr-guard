@@ -10,8 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -378,98 +376,6 @@ func TestWaitOversizedReplyFailsFast(t *testing.T) {
 			defer f.Unlock()
 			if f.n != 1 {
 				t.Errorf("%d polls, want 1", f.n)
-			}
-		})
-	}
-}
-
-// Command-backed tokens are re-read once after ErrNotPermitted when a new token
-// is returned, allowing long waits to survive token expiration.
-func TestWaitRefreshesCommandToken(t *testing.T) {
-	shortPolls(t, time.Millisecond)
-	for name, tc := range map[string]struct {
-		tokens    []string
-		wantCode  func(tok string, poll int) int
-		wantReply string
-		wantPolls int
-	}{
-		"refreshes_on_401": {
-			tokens: []string{"tok-1", "tok-2"},
-			wantCode: func(tok string, poll int) int {
-				if poll >= 2 && tok == "tok-1" {
-					return http.StatusUnauthorized
-				}
-				return http.StatusOK
-			},
-			wantReply: eventReply(head, "settled", 0),
-			wantPolls: 3,
-		},
-		"same_token_stops": {
-			tokens: []string{"tok-1", "tok-1"},
-			wantCode: func(string, int) int {
-				return http.StatusForbidden
-			},
-			wantReply: refused,
-			wantPolls: 1,
-		},
-		"persistent_403_retries_once": {
-			tokens: []string{"tok-1", "tok-2", "tok-3"},
-			wantCode: func(string, int) int {
-				return http.StatusForbidden
-			},
-			wantReply: refused,
-			wantPolls: 2,
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			idxFile := filepath.Join(dir, "idx")
-			if err := os.WriteFile(idxFile, []byte("0"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			script := filepath.Join(dir, "tok.sh")
-			body := "#!/bin/sh\nset -e\ni=$(cat \"" + idxFile + "\")\n"
-			for i, tok := range tc.tokens {
-				body += "if [ \"$i\" = \"" + strconv.Itoa(i) + "\" ]; then echo " + strconv.Itoa(i+1) + " > \"" + idxFile + "\"; echo " + tok + "; exit 0; fi\n"
-			}
-			body += "echo " + tc.tokens[len(tc.tokens)-1] + "\n"
-			if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			var mu sync.Mutex
-			polls := 0
-			f := &waitForge{head: head, state: "open", required: "pending", code: map[string]int{}}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasSuffix(r.URL.Path, "/pulls/7") {
-					mu.Lock()
-					polls++
-					p := polls
-					mu.Unlock()
-					tok := strings.TrimPrefix(r.Header.Get("Authorization"), "token ")
-					if code := tc.wantCode(tok, p); code != http.StatusOK {
-						w.WriteHeader(code)
-						return
-					}
-					if name == "refreshes_on_401" && tok == "tok-2" {
-						f.Lock()
-						f.required = "success"
-						f.Unlock()
-					}
-				}
-				f.serve(w, r)
-			}))
-			t.Cleanup(server.Close)
-			cfgText := "version = 1\n[forge]\nkind = \"forgejo\"\nurl = \"" + server.URL + "\"\n" +
-				"token = { command = [\"" + script + "\"] }\n" +
-				"[[repositories]]\nalias = \"sample\"\nrepository = \"owner/name\"\nrequired_checks = [\"test\"]\n"
-			cfg, _ := load(t, cfgText)
-			if got := waited(t, cfg, settle); got != tc.wantReply {
-				t.Errorf("got %s, want %s", got, tc.wantReply)
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if polls != tc.wantPolls {
-				t.Errorf("polls=%d, want %d", polls, tc.wantPolls)
 			}
 		})
 	}

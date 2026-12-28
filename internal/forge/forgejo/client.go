@@ -358,46 +358,62 @@ func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forg
 			ID int64 `json:"id"`
 		} `json:"user"` // null for a team
 	}
+	type reviewSnap struct {
+		id           int64
+		state        string
+		commit       string
+		author       int64
+		dismissed    bool
+		body         string
+		lineComments int64
+	}
 	path := c.base.JoinPath("api/v1/repos", parts[0], parts[1], "pulls", strconv.FormatInt(number, 10), "reviews")
 	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
-	readReviewPage := func(page int) ([]rawReview, []int64, int64, error) {
+	readReviewPage := func(page int) ([]reviewSnap, int64, error) {
 		path.RawQuery = fmt.Sprintf("page=%d&limit=%d", page, pageSize)
 		var reply *[]rawReview
 		header, err := c.get(ctx, what, path, &reply)
 		if err != nil {
-			return nil, nil, 0, err
+			return nil, 0, err
 		}
 		count, err := strconv.ParseUint(header.Get("X-Total-Count"), 10, 63)
 		if err != nil {
-			return nil, nil, 0, invalid
+			return nil, 0, invalid
 		}
 		if count > maxRows {
-			return nil, nil, 0, fmt.Errorf("read %s: %w", what, forge.ErrTooLarge)
+			return nil, 0, fmt.Errorf("read %s: %w", what, forge.ErrTooLarge)
 		}
 		if reply == nil {
-			return nil, nil, 0, invalid
+			return nil, 0, invalid
 		}
 		seen := map[int64]bool{}
-		ids := make([]int64, len(*reply))
+		snaps := make([]reviewSnap, len(*reply))
 		for i, row := range *reply {
-			_, known := reviewStates[row.State]
+			state, known := reviewStates[row.State]
 			if row.ID <= 0 || seen[row.ID] || !known || row.Commit == nil || row.Dismissed == nil || row.Body == nil ||
 				row.Comments == nil || *row.Comments < 0 {
-				return nil, nil, 0, invalid
+				return nil, 0, invalid
 			}
 			seen[row.ID] = true
-			ids[i] = row.ID
+			var author int64
+			if row.User != nil && row.User.ID > 0 { // A deleted user has -1.
+				author = row.User.ID
+			}
+			snaps[i] = reviewSnap{
+				id: row.ID, state: state, commit: *row.Commit, author: author,
+				dismissed: *row.Dismissed, body: *row.Body, lineComments: *row.Comments,
+			}
 		}
-		return *reply, ids, int64(count), nil
+		return snaps, int64(count), nil
 	}
 next:
 	for range maxReads {
-		all := []rawReview{}
-		var pageIDs [][]int64
+		all := []reviewSnap{}
+		var pageSnaps [][]reviewSnap
 		seen := map[int64]bool{}
 		var total int64
 		for n := 1; ; n++ {
-			rows, ids, count, err := readReviewPage(n)
+			snaps, count, err := readReviewPage(n)
 			if err != nil {
 				return nil, err
 			}
@@ -405,45 +421,39 @@ next:
 				continue next
 			}
 			total = count
-			for _, id := range ids {
-				if seen[id] {
+			for _, s := range snaps {
+				if seen[s.id] {
 					continue next
 				}
-				seen[id] = true
+				seen[s.id] = true
 			}
-			pageIDs = append(pageIDs, ids)
-			all = append(all, rows...)
+			pageSnaps = append(pageSnaps, snaps)
+			all = append(all, snaps...)
 			if int64(len(all)) == total {
 				break
 			}
-			if len(rows) == 0 || int64(len(all)) > total {
+			if len(snaps) == 0 || int64(len(all)) > total {
 				continue next
 			}
 		}
-		// Re-read earlier pages so a deletion on an earlier page paired with an
-		// append on the last page (leaving X-Total-Count unchanged) cannot shift
-		// a review past the reader unseen.
-		for p := 1; p < len(pageIDs); p++ {
-			_, ids, count, err := readReviewPage(p)
+		// Re-read earlier pages comparing full review snapshots so same-count
+		// replacements and in-place mutations (such as a dismissal) are retried.
+		for p := 1; p < len(pageSnaps); p++ {
+			snaps, count, err := readReviewPage(p)
 			if err != nil {
 				return nil, err
 			}
-			if count != total || !slices.Equal(ids, pageIDs[p-1]) {
+			if count != total || !slices.Equal(snaps, pageSnaps[p-1]) {
 				continue next
 			}
 		}
 		var out []forge.Review
-		for _, row := range all {
-			state := reviewStates[row.State]
-			if state == "" {
+		for _, s := range all {
+			if s.state == "" {
 				continue
 			}
-			var author int64
-			if row.User != nil && row.User.ID > 0 { // A deleted user has -1.
-				author = row.User.ID
-			}
-			out = append(out, forge.Review{ID: row.ID, State: state, Commit: *row.Commit, Author: author,
-				Dismissed: *row.Dismissed, Body: *row.Body, LineComments: *row.Comments})
+			out = append(out, forge.Review{ID: s.id, State: s.state, Commit: s.commit, Author: s.author,
+				Dismissed: s.dismissed, Body: s.body, LineComments: s.lineComments})
 		}
 		return out, nil
 	}

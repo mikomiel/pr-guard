@@ -488,6 +488,33 @@ func TestReviews(t *testing.T) {
 	}
 	_, err = c.Reviews(t.Context(), "o/r", 7)
 	check(t, err, forge.ErrUnavailable)
+	// In-place dismissal on page 1 between page reads is caught by the full
+	// snapshot comparison and retried.
+	var beforeDismiss, afterDismiss []string
+	for id := 1; id <= 55; id++ {
+		r := makeReview(id, "REQUEST_CHANGES")
+		beforeDismiss = append(beforeDismiss, r)
+		if id == 1 {
+			r = strings.Replace(r, `"dismissed":false`, `"dismissed":true`, 1)
+		}
+		afterDismiss = append(afterDismiss, r)
+	}
+	dCalls := 0
+	pageHook = func(page int, w http.ResponseWriter) bool {
+		dCalls++
+		w.Header().Set("X-Total-Count", "55")
+		src := afterDismiss
+		if dCalls == 1 {
+			src = beforeDismiss
+		}
+		from := (page - 1) * pageSize
+		io.WriteString(w, "["+strings.Join(src[from:min(from+pageSize, len(src))], ",")+"]")
+		return true
+	}
+	got, err = c.Reviews(t.Context(), "o/r", 7)
+	if err != nil || len(got) != 55 || !got[0].Dismissed || dCalls != 6 {
+		t.Errorf("dismissal_during_pagination: dCalls=%d len=%d dismissed=%v err=%v", dCalls, len(got), got[0].Dismissed, err)
+	}
 	// Oversized single page returns ErrTooLarge.
 	pageHook = func(_ int, w http.ResponseWriter) bool {
 		w.Header().Set("X-Total-Count", "1")
