@@ -118,12 +118,12 @@ func TestPreviewInputs(t *testing.T) {
 	}
 }
 
-func TestIsNameAndValidPathUnsafeRunes(t *testing.T) {
-	if !IsName(strings.Repeat("a", 500)) {
-		t.Fatal("500-rune name rejected")
+func TestCheckNameAndIsPathUnsafeRunes(t *testing.T) {
+	if !isCheckName(strings.Repeat("a", 500)) {
+		t.Fatal("500-rune check name rejected")
 	}
-	if !IsName(strings.Repeat("x", 226)) {
-		t.Fatal("226-rune name rejected")
+	if !isCheckName(strings.Repeat("x", 226)) {
+		t.Fatal("226-rune check name rejected")
 	}
 	bad := []string{
 		"a\x1bb",
@@ -137,14 +137,23 @@ func TestIsNameAndValidPathUnsafeRunes(t *testing.T) {
 		"a\xffb",
 	}
 	for _, s := range bad {
-		if IsName(s) {
-			t.Errorf("IsName accepted %q", s)
+		if isCheckName(s) {
+			t.Errorf("isCheckName accepted %q", s)
 		}
-		if validPath(s) {
-			t.Errorf("validPath accepted %q", s)
+		if IsPath(s) {
+			t.Errorf("IsPath accepted %q", s)
 		}
 	}
-	if IsName(strings.Repeat("a", 501)) {
-		t.Error("501-rune name accepted")
+	if isCheckName(strings.Repeat("a", 501)) {
+		t.Error("501-rune check name accepted")
+	}
+	if !IsName("topic/\u200B") || !IsName(strings.Repeat("a", 501)) {
+		t.Error("IsName rejected valid non-check name")
+	}
+	if !(Kept{Kind: KeptBranch, Name: "topic/\u200B"}).valid() || !(Kept{Kind: KeptBranch, Name: strings.Repeat("a", 501)}).valid() {
+		t.Error("KeptBranch rejected valid branch ref")
+	}
+	if !isLocation("/tmp/dir\uFE0F/work-1") {
+		t.Error("isLocation rejected valid workspace path")
 	}
 }

@@ -173,7 +173,12 @@ func isUnsafeNameRune(r rune) bool {
 // IsName reports whether a client can show and compare the name of a check.
 // Invalid UTF-8 also counts as the replacement rune.
 func IsName(name string) bool {
-	return name != "" && utf8.ValidString(name) && utf8.RuneCountInString(name) <= maxName &&
+	return name != "" && !strings.ContainsRune(name, utf8.RuneError)
+}
+
+// isCheckName reports whether a check name from a forge is safe to show.
+func isCheckName(name string) bool {
+	return IsName(name) && utf8.ValidString(name) && utf8.RuneCountInString(name) <= maxName &&
 		!strings.ContainsFunc(name, isUnsafeNameRune)
 }
 
@@ -243,7 +248,7 @@ func (l Lane) valid(repositories []string) bool {
 
 func (c Check) valid() bool {
 	none := c.RunID == 0 && c.Attempt == 0
-	return IsName(c.Name) && slices.Contains(conclusions, c.Conclusion) && (none || isRun(c.RunID, c.Attempt)) &&
+	return isCheckName(c.Name) && slices.Contains(conclusions, c.Conclusion) && (none || isRun(c.RunID, c.Attempt)) &&
 		(c.Excerpt == "" || (c.Conclusion == ConclusionFailure || c.Conclusion == ConclusionCanceled) && isText(c.Excerpt, maxExcerpt))
 }
 
