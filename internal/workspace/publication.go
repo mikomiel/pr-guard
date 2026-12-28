@@ -17,24 +17,27 @@ type Publication struct {
 // BeginPublication checks what every write checks, in the order of the contract.
 // An unfinished publication does not stop it, any other unfinished write does.
 func BeginPublication(stateDir, workspaceDir, principal, label, handle string) (*Publication, error) {
-	return begun(stateDir, workspaceDir, principal, label, handle, false)
+	return BeginPublicationIn(stateDir, Roots{Default: workspaceDir}, principal, label, handle)
+}
+
+// BeginPublicationIn is like BeginPublication using per-repository workspace roots.
+func BeginPublicationIn(stateDir string, roots Roots, principal, label, handle string) (*Publication, error) {
+	return begunIn(stateDir, roots, principal, label, handle, false)
 }
 
 // BeginRefresh is BeginPublication for a refresh, which also finishes an
 // interrupted merge.
 func BeginRefresh(stateDir, workspaceDir, principal, label, handle string) (*Publication, error) {
-	return begun(stateDir, workspaceDir, principal, label, handle, true)
+	return BeginRefreshIn(stateDir, Roots{Default: workspaceDir}, principal, label, handle)
 }
 
-func begun(stateDir, workspaceDir, principal, label, handle string, refresh bool) (_ *Publication, err error) {
+// BeginRefreshIn is like BeginRefresh using per-repository workspace roots.
+func BeginRefreshIn(stateDir string, roots Roots, principal, label, handle string) (*Publication, error) {
+	return begunIn(stateDir, roots, principal, label, handle, true)
+}
+
+func begunIn(stateDir string, roots Roots, principal, label, handle string, refresh bool) (_ *Publication, err error) {
 	restrictUmask()
-	work, err := openWorkspaceRoot(workspaceDir)
-	if err != nil {
-		return nil, err
-	}
-	if work != nil {
-		work.Close()
-	}
 	records, err := store.Open(stateDir, recordKind)
 	if err != nil {
 		return nil, unavailable(err)
@@ -49,10 +52,21 @@ func begun(stateDir, workspaceDir, principal, label, handle string, refresh bool
 		return nil, err
 	}
 	entry := p.turn.entry
+	dir := roots.Dir(entry.Repository)
+	if dir == "" && roots.Any() {
+		return nil, unavailable(errWorkspaceDir)
+	}
+	work, err := openWorkspaceRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	if work != nil {
+		work.Close()
+	}
 	if entry.Inode == 0 || entry.Removal != nil || entry.Unresolved && entry.Publication == nil || entry.Merge != nil && !refresh {
 		return nil, entry.pending()
 	}
-	p.View = newView(stateDir, workspaceDir, principal, handle, entry)
+	p.View = newView(stateDir, dir, principal, handle, entry)
 	return p, nil
 }
 
@@ -60,7 +74,12 @@ func begun(stateDir, workspaceDir, principal, label, handle string, refresh bool
 // record, such as a hold. Every unfinished write stops it, also a publication.
 // The caller uses View, Accept, Lock and Close.
 func BeginForgeWrite(stateDir, workspaceDir, principal, label, handle string) (*Publication, error) {
-	p, err := BeginPublication(stateDir, workspaceDir, principal, label, handle)
+	return BeginForgeWriteIn(stateDir, Roots{Default: workspaceDir}, principal, label, handle)
+}
+
+// BeginForgeWriteIn is like BeginForgeWrite using per-repository workspace roots.
+func BeginForgeWriteIn(stateDir string, roots Roots, principal, label, handle string) (*Publication, error) {
+	p, err := BeginPublicationIn(stateDir, roots, principal, label, handle)
 	if err == nil && p.turn.entry.unresolved() {
 		p.Close()
 		return nil, p.turn.entry.pending()

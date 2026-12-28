@@ -41,9 +41,22 @@ const errCleanupIncomplete = "the removal did not finish cleanly; run cleanup ag
 // be proven safe to remove stay and are returned with their reasons. Only a
 // cancellation of ctx or an unreadable state or workspace root stops the sweep.
 func Clean(ctx context.Context, git *gitcmd.Runner, stateDir, workspaceDir, principal string, hooks CleanHooks) (CleanResult, error) {
+	return CleanIn(ctx, git, stateDir, Roots{Default: workspaceDir}, principal, hooks)
+}
+
+type cleanRoot struct {
+	work *os.Root
+	info fs.FileInfo
+}
+
+// CleanIn is like Clean using per-repository workspace roots.
+func CleanIn(ctx context.Context, git *gitcmd.Runner, stateDir string, roots Roots, principal string, hooks CleanHooks) (CleanResult, error) {
 	res := CleanResult{Removed: []contract.Retired{}, Kept: []Kept{}}
 	if !contract.IsAlias(principal) {
 		return res, ErrUnavailable
+	}
+	if !roots.Any() {
+		return res, unavailable(errWorkspaceDir)
 	}
 	restrictUmask()
 	records, err := store.Open(stateDir, recordKind)
@@ -51,14 +64,48 @@ func Clean(ctx context.Context, git *gitcmd.Runner, stateDir, workspaceDir, prin
 		return res, unavailable(err)
 	}
 	defer records.Close()
-	work, err := store.OpenRoot(workspaceDir)
-	if err != nil {
-		return res, unavailable(errWorkspaceDir)
+	opened := map[string]cleanRoot{}
+	defer func() {
+		for _, cr := range opened {
+			cr.work.Close()
+		}
+	}()
+	for _, dir := range roots.uniqueDirs() {
+		work, err := openWorkspaceRoot(dir)
+		if err != nil {
+			return res, err
+		}
+		if work == nil {
+			continue
+		}
+		info, err := work.Stat(".")
+		if err != nil {
+			work.Close()
+			return res, unavailable(errWorkspaceDir)
+		}
+		opened[dir] = cleanRoot{work: work, info: info}
 	}
-	defer work.Close()
-	dirInfo, err := work.Stat(".")
-	if err != nil {
-		return res, unavailable(errWorkspaceDir)
+	openCleanRoot := func(dir string) (cleanRoot, error) {
+		if cr, ok := opened[dir]; ok {
+			return cr, nil
+		}
+		work, err := store.OpenRoot(dir)
+		if err != nil {
+			return cleanRoot{}, unavailable(errWorkspaceDir)
+		}
+		info, err := work.Stat(".")
+		if err != nil {
+			work.Close()
+			return cleanRoot{}, unavailable(errWorkspaceDir)
+		}
+		cr := cleanRoot{work: work, info: info}
+		opened[dir] = cr
+		return cr, nil
+	}
+	if roots.Default != "" {
+		if _, err := openCleanRoot(roots.Default); err != nil {
+			return res, err
+		}
 	}
 	names, err := records.Names()
 	if err != nil {
@@ -68,7 +115,7 @@ func Clean(ctx context.Context, git *gitcmd.Runner, stateDir, workspaceDir, prin
 		if ctx.Err() != nil {
 			return res, ctx.Err()
 		}
-		removed, kept, gone, err := cleanOne(ctx, git, records, work, dirInfo, stateDir, workspaceDir, principal, handle, hooks)
+		removed, kept, gone, err := cleanOne(ctx, git, records, roots, openCleanRoot, stateDir, principal, handle, hooks)
 		switch {
 		case err != nil:
 			return res, err
@@ -83,8 +130,8 @@ func Clean(ctx context.Context, git *gitcmd.Runner, stateDir, workspaceDir, prin
 	return res, nil
 }
 
-func cleanOne(ctx context.Context, git *gitcmd.Runner, records *store.Dir, work *os.Root, dirInfo fs.FileInfo,
-	stateDir, workspaceDir, principal, handle string, hooks CleanHooks) (*contract.Retired, *Kept, bool, error) {
+func cleanOne(ctx context.Context, git *gitcmd.Runner, records *store.Dir, roots Roots,
+	openCleanRoot func(string) (cleanRoot, error), stateDir, principal, handle string, hooks CleanHooks) (*contract.Retired, *Kept, bool, error) {
 	keep := func(repo, reason string, failed bool) (*contract.Retired, *Kept, bool, error) {
 		return nil, &Kept{Handle: handle, Repository: repo, Reason: reason, Failed: failed}, false, nil
 	}
@@ -118,6 +165,16 @@ func cleanOne(ctx context.Context, git *gitcmd.Runner, records *store.Dir, work 
 	case entry.Principal != principal:
 		return keep(entry.Repository, "belongs to another principal", false)
 	}
+
+	dir := roots.Dir(entry.Repository)
+	if dir == "" {
+		return keep(entry.Repository, "no workspace_dir configured for repository", true)
+	}
+	cr, err := openCleanRoot(dir)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	work, dirInfo, workspaceDir := cr.work, cr.info, dir
 
 	now := time.Now()
 	if entry.cut(now) && lock.Write(recordVersion, entry) != nil {
