@@ -20,24 +20,39 @@ require_reviewed_head = true
 # and runs a backend, its MCP server and tool inputs, and the tests of these parts.
 # The owner accepts automatic merge of internal/contract, which is program code.
 # internal/sandbox is test code: scripts/check_policy.py keeps it out of the program.
-# The packages of the planned built-in backend are not listed, so a person merges
-# them: internal/backend, checks, config, forge, gitcmd, hook, procgroup, publish, redact,
-# secret, store and workspace. So is cmd/pr-guard. Do not add them.
+# The trust-boundary packages and command line stay human-only: cmd/pr-guard/**,
+# internal/hook/**, internal/secret/**, internal/redact/**, internal/publish/**,
+# internal/config/**, internal/adapter/server.go, internal/adapter/program*.go,
+# internal/adapter/resolver*.go, scripts/**, .github/**, go.mod, go.sum,
+# AGENTS.md, LICENSE and release-please*.
 ordinary = [
     "README.md",
     "CHANGELOG.md",
     "docs/usage.md",
     "docs/usage/read-*.md",
     "docs/benchmarks.md",
+    "docs/change-path.md",
     "docs/cli.md",
     "docs/contract.md",
+    "docs/quick-start.md",
+    "docs/releases.md",
     "examples/backend/main.go",
     "cmd/pr-guard-bench/main.go",
     "cmd/pr-guard-bench/latency_*_bench.go",
-    "internal/contract/*.go",
-    "internal/sandbox/*.go",
-    "internal/sandbox/forge/*.go",
     "internal/adapter/backend.go",
     "internal/adapter/example_test.go",
+    "internal/backend/*.go",
+    "internal/checks/*.go",
+    "internal/contract/*.go",
+    "internal/forge/*.go",
+    "internal/forge/forgejo/*.go",
+    "internal/gitcmd/*.go",
+    "internal/hold/*.go",
+    "internal/nextstep/*.go",
+    "internal/procgroup/*.go",
+    "internal/sandbox/*.go",
+    "internal/sandbox/forge/*.go",
+    "internal/store/*.go",
+    "internal/workspace/*.go",
 ]
 dependency_update_exemption = false

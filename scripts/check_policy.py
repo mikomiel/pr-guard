@@ -16,15 +16,26 @@ assert rules.gate_context == "review" and not rules.dependency_update_exemption
 assert rules.required_checks == ("checks", "public-content", "dependency-review")
 assert set(rules.ordinary_paths) == {
     "README.md", "CHANGELOG.md", "docs/usage.md", "docs/usage/read-*.md", "docs/benchmarks.md",
-    "docs/cli.md", "docs/contract.md", "examples/backend/main.go",
+    "docs/change-path.md", "docs/cli.md", "docs/contract.md", "docs/quick-start.md",
+    "docs/releases.md", "examples/backend/main.go",
     "cmd/pr-guard-bench/main.go", "cmd/pr-guard-bench/latency_*_bench.go",
-    "internal/contract/*.go", "internal/sandbox/*.go", "internal/sandbox/forge/*.go",
     "internal/adapter/backend.go", "internal/adapter/example_test.go",
+    "internal/backend/*.go", "internal/checks/*.go", "internal/contract/*.go",
+    "internal/forge/*.go", "internal/forge/forgejo/*.go", "internal/gitcmd/*.go",
+    "internal/hold/*.go", "internal/nextstep/*.go", "internal/procgroup/*.go",
+    "internal/sandbox/*.go", "internal/sandbox/forge/*.go", "internal/store/*.go",
+    "internal/workspace/*.go",
 }
-for path in ("docs/usage/read-status.md", "docs/benchmarks.md", "cmd/pr-guard-bench/main.go",
+for path in ("docs/usage/read-status.md", "docs/benchmarks.md", "docs/change-path.md",
+             "docs/quick-start.md", "docs/releases.md", "cmd/pr-guard-bench/main.go",
              "cmd/pr-guard-bench/latency_status_bench.go", "internal/contract/contract.go",
              "internal/contract/contract_test.go", "internal/sandbox/sandbox.go",
-             "internal/sandbox/forge/forge.go", "internal/adapter/backend.go"):
+             "internal/sandbox/forge/forge.go", "internal/adapter/backend.go",
+             "internal/backend/backend.go", "internal/checks/checks.go",
+             "internal/forge/forge.go", "internal/forge/forgejo/forgejo.go",
+             "internal/gitcmd/gitcmd.go", "internal/hold/hold.go",
+             "internal/nextstep/nextstep.go", "internal/procgroup/procgroup_unix.go",
+             "internal/store/store.go", "internal/workspace/create.go"):
     assert policy.ordinary(path, rules), path
 for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/review.py",
              "scripts/check_policy.py", "go.mod", "go.sum", "AGENTS.md", "LICENSE", "SECURITY.md",
@@ -36,8 +47,9 @@ for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/re
              "internal/adapter/server.go", "internal/adapter/program.go", "internal/adapter/program_unix.go",
              "internal/adapter/program_test.go", "internal/adapter/new.go", "internal/adapter/AGENTS.md",
              "cmd/pr-guard/main.go", "cmd/pr-guard/backend.go", "cmd/pr-guard/main_test.go",
-             "internal/backend/backend.go", "internal/backend/backend_test.go", "internal/config/config.go",
-             "internal/store/store.go", "internal/contract/AGENTS.md", "internal/contract/testdata/fuzz/FuzzRead/1",
+             "internal/config/config.go", "internal/hook/hook.go", "internal/publish/publish.go",
+             "internal/redact/redact.go", "internal/secret/secret.go",
+             "internal/contract/AGENTS.md", "internal/contract/testdata/fuzz/FuzzRead/1",
              "internal/sandbox/AGENTS.md", "internal/sandbox/other/x.go",
              "docs/usage/AGENTS.md", "docs/usage/SECURITY.md", "docs/usage/CLAUDE.md", "docs/usage/LICENSE.md",
              "cmd/pr-guard-bench/security_bench.go", "cmd/pr-guard-bench/permissions_bench.go",
@@ -47,17 +59,23 @@ for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/re
              "docs/design/built-in-backend-trust.md", "unknown"):
     assert not policy.ordinary(path, rules), path
 
-# The built-in backend handles configuration, tokens, Git, commands, forge writes,
-# the check result and secret removal. A person merges all of it, and the command line.
+# The command line and the trust-boundary packages handle configuration, hooks,
+# tokens, forge writes and secret removal. A person merges all of them.
 # Only these code directories may appear in the list, also for a single file.
 assert {p.rsplit("/", 1)[0] for p in rules.ordinary_paths if p.startswith(("cmd", "internal", "*"))} == {
-    "cmd/pr-guard-bench", "internal/adapter", "internal/contract", "internal/sandbox", "internal/sandbox/forge"}
-for package in ("internal/backend", "internal/checks", "internal/config", "internal/forge",
-                "internal/forge/forgejo", "internal/gitcmd", "internal/hook", "internal/procgroup", "internal/publish",
-                "internal/redact", "internal/secret", "internal/store", "internal/workspace",
-                "cmd/pr-guard"):
+    "cmd/pr-guard-bench", "internal/adapter", "internal/backend", "internal/checks",
+    "internal/contract", "internal/forge", "internal/forge/forgejo", "internal/gitcmd",
+    "internal/hold", "internal/nextstep", "internal/procgroup", "internal/sandbox",
+    "internal/sandbox/forge", "internal/store", "internal/workspace"}
+for package in ("internal/config", "internal/hook", "internal/publish",
+                "internal/redact", "internal/secret", "cmd/pr-guard"):
     for name in ("x.go", "x_test.go", "testdata/x.json"):
         assert not policy.ordinary(f"{package}/{name}", rules), f"{package}/{name}"
+for package in ("internal/backend", "internal/checks", "internal/forge",
+                "internal/forge/forgejo", "internal/gitcmd", "internal/hold",
+                "internal/nextstep", "internal/procgroup", "internal/store",
+                "internal/workspace"):
+    assert not policy.ordinary(f"{package}/testdata/x.json", rules), f"{package}/testdata/x.json"
 
 # The sandbox can change without a person only while it is test code. Its own
 # import test is in the same directory, so check it here too.
