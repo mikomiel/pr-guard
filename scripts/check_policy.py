@@ -16,12 +16,14 @@ assert rules.gate_context == "review" and not rules.dependency_update_exemption
 assert rules.required_checks == ("checks", "public-content", "dependency-review")
 assert set(rules.ordinary_paths) == {
     "README.md", "CHANGELOG.md", "docs/usage.md", "docs/usage/read-*.md", "docs/benchmarks.md",
-    "docs/cli.md", "docs/contract.md", "examples/backend/main.go",
+    "docs/change-path.md", "docs/cli.md", "docs/contract.md", "docs/quick-start.md",
+    "docs/releases.md", "examples/backend/main.go",
     "cmd/pr-guard-bench/main.go", "cmd/pr-guard-bench/latency_*_bench.go",
-    "internal/contract/*.go", "internal/sandbox/*.go", "internal/sandbox/forge/*.go",
     "internal/adapter/backend.go", "internal/adapter/example_test.go",
+    "internal/contract/*.go", "internal/sandbox/*.go", "internal/sandbox/forge/*.go",
 }
-for path in ("docs/usage/read-status.md", "docs/benchmarks.md", "cmd/pr-guard-bench/main.go",
+for path in ("docs/usage/read-status.md", "docs/benchmarks.md", "docs/change-path.md",
+             "docs/quick-start.md", "docs/releases.md", "cmd/pr-guard-bench/main.go",
              "cmd/pr-guard-bench/latency_status_bench.go", "internal/contract/contract.go",
              "internal/contract/contract_test.go", "internal/sandbox/sandbox.go",
              "internal/sandbox/forge/forge.go", "internal/adapter/backend.go"):
@@ -38,6 +40,7 @@ for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/re
              "cmd/pr-guard/main.go", "cmd/pr-guard/backend.go", "cmd/pr-guard/main_test.go",
              "internal/backend/backend.go", "internal/backend/backend_test.go", "internal/config/config.go",
              "internal/store/store.go", "internal/contract/AGENTS.md", "internal/contract/testdata/fuzz/FuzzRead/1",
+             "internal/nextstep/nextstep.go", "internal/nextstep/nextstep_test.go",
              "internal/sandbox/AGENTS.md", "internal/sandbox/other/x.go",
              "docs/usage/AGENTS.md", "docs/usage/SECURITY.md", "docs/usage/CLAUDE.md", "docs/usage/LICENSE.md",
              "cmd/pr-guard-bench/security_bench.go", "cmd/pr-guard-bench/permissions_bench.go",
@@ -48,23 +51,28 @@ for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/re
     assert not policy.ordinary(path, rules), path
 
 # The built-in backend handles configuration, tokens, Git, commands, forge writes,
-# the check result and secret removal. A person merges all of it, and the command line.
+# holds (which invoke the scanner before commenting), next-step logic, the check
+# result and secret removal. A person merges all of it, and the command line.
 # Only these code directories may appear in the list, also for a single file.
 assert {p.rsplit("/", 1)[0] for p in rules.ordinary_paths if p.startswith(("cmd", "internal", "*"))} == {
-    "cmd/pr-guard-bench", "internal/adapter", "internal/contract", "internal/sandbox", "internal/sandbox/forge"}
+    "cmd/pr-guard-bench", "internal/adapter", "internal/contract",
+    "internal/sandbox", "internal/sandbox/forge"}
 for package in ("internal/backend", "internal/checks", "internal/config", "internal/forge",
-                "internal/forge/forgejo", "internal/gitcmd", "internal/hook", "internal/procgroup", "internal/publish",
-                "internal/redact", "internal/secret", "internal/store", "internal/workspace",
-                "cmd/pr-guard"):
+                "internal/forge/forgejo", "internal/gitcmd", "internal/hold", "internal/hook",
+                "internal/nextstep", "internal/procgroup", "internal/publish", "internal/redact",
+                "internal/secret", "internal/store", "internal/workspace", "cmd/pr-guard"):
     for name in ("x.go", "x_test.go", "testdata/x.json"):
         assert not policy.ordinary(f"{package}/{name}", rules), f"{package}/{name}"
 
-# The sandbox can change without a person only while it is test code. Its own
-# import test is in the same directory, so check it here too.
-program = [path for root in ("cmd", "internal/adapter", "internal/backend", "internal/config", "internal/contract", "internal/store") for path in Path(root).rglob("*.go")
-           if not path.name.endswith("_test.go")]
+# The sandbox can change without a person only while it is test code. Check every
+# production Go file under cmd/ and internal/ (excluding internal/sandbox itself).
+program = [
+    path for root in ("cmd", "internal") for path in Path(root).rglob("*.go")
+    if not path.name.endswith("_test.go") and path.parts[:2] != ("internal", "sandbox")
+]
 assert Path("internal/adapter/server.go") in program and Path("internal/backend/backend.go") in program
 assert Path("internal/config/config.go") in program
+assert Path("internal/hold/hold.go") in program and Path("internal/nextstep/nextstep.go") in program
 for path in program:
     assert "internal/sandbox" not in path.read_text(), path
 
