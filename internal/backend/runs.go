@@ -72,6 +72,13 @@ func addRuns(ctx context.Context, reader forge.Reader, repository config.Reposit
 		}
 		newest[shown] = entry
 	}
+	seen := map[string]bool{}
+	for _, check := range list {
+		if seen[check.Name] { // Also catches synthetic pending required checks colliding with shown names.
+			delete(newest, check.Name)
+		}
+		seen[check.Name] = true
+	}
 	jobOf := jobReader.Jobs(ctx, repository.Repository, rev.PullRequest, rev.Head)
 	type failed struct {
 		check int

@@ -174,8 +174,8 @@ func (h Holds) Held(ctx context.Context, owner string, number int64) (bool, erro
 		return false, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	defer t.records.Close()
-	mine := func(e entry) bool { return e.Owner == owner && e.Confirmed }
-	if !slices.ContainsFunc(t.record.Holds, mine) {
+	hasOwner := func(e entry) bool { return e.Owner == owner }
+	if !slices.ContainsFunc(t.record.Holds, hasOwner) {
 		return false, nil
 	}
 	history, err := t.look(ctx)
@@ -183,7 +183,16 @@ func (h Holds) Held(ctx context.Context, owner string, number int64) (bool, erro
 		return false, err
 	}
 	t.prune(history)
-	return history.Present && slices.ContainsFunc(t.record.Holds, mine), nil
+	if !history.Present {
+		return false, nil
+	}
+	if slices.ContainsFunc(t.record.Holds, func(e entry) bool { return e.Owner == owner && e.Confirmed }) {
+		return true, nil
+	}
+	if slices.ContainsFunc(t.record.Holds, hasOwner) && t.ours(history) != 0 {
+		return false, ErrUnavailable
+	}
+	return false, nil
 }
 
 func (t *turn) close() {

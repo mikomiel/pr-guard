@@ -686,4 +686,20 @@ func TestHoldHardening(t *testing.T) {
 		s.f.label(person, true)
 		s.held("alice", false, nil)
 	})
+
+	t.Run("unconfirmed hold with unreadable history", func(t *testing.T) {
+		s := newSetup(t)
+		s.f.fault["add"] = "request"
+		s.place("alice", ErrUncertain)
+		s.f.fault["history"] = "fail"
+		s.held("alice", false, ErrUnavailable)
+	})
+
+	t.Run("unconfirmed hold after lost add reply", func(t *testing.T) {
+		s := newSetup(t)
+		s.f.fault["add"] = "reply"
+		s.f.before["add"] = func() { s.f.fault["history"] = "fail" }
+		s.place("alice", ErrUncertain)
+		s.held("alice", false, ErrUnavailable)
+	})
 }

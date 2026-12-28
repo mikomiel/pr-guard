@@ -236,6 +236,23 @@ func TestAddRunsInvisibleCollisionAndRawRequired(t *testing.T) {
 	if len(reader.read) != 5 || reader.read[0] != "10" {
 		t.Fatalf("raw required check not prioritized: %v", reader.read)
 	}
+
+	// Missing required check colliding with a shown invisible status leaves neither proven.
+	entries = []forge.Status{{ID: 7, Name: "a\u200B", Conclusion: contract.ConclusionPending}}
+	list, _ = checks.Decide(entries, []string{"a"})
+	if len(list) != 2 || list[0].Name != "a" || list[1].Name != "a" {
+		t.Fatalf("expected colliding synthetic and real checks, got %+v", list)
+	}
+	reader = &fakeJobReader{jobs: map[int64]forge.Job{
+		7: {Run: 7, Attempt: 1, Conclusion: contract.ConclusionPending},
+	}}
+	addRuns(t.Context(), reader, config.Repository{Repository: "o/r", RequiredChecks: []string{"a"}},
+		contract.Revision{PullRequest: 1, Head: head}, entries, list, "")
+	for _, c := range list {
+		if c.RunID != 0 || c.Attempt != 0 {
+			t.Fatalf("synthetic collision check got run/attempt: %+v", c)
+		}
+	}
 }
 
 // Without the runs, the conclusions stay.
