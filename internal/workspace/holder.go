@@ -256,13 +256,11 @@ func openWorkspaceRoot(workspaceDir string) (*os.Root, error) {
 // While the lock is held, a claim and each write get store.ErrBusy. The caller
 // passes Lock.File to the program and closes the lock.
 func Occupy(stateDir, workspaceDir, principal, handle string) (*store.Lock, string, error) {
-	work, err := openWorkspaceRoot(workspaceDir)
-	if err != nil {
-		return nil, "", err
-	}
-	if work != nil {
-		defer work.Close()
-	}
+	return OccupyIn(stateDir, Roots{Default: workspaceDir}, principal, handle)
+}
+
+// OccupyIn is like Occupy using per-repository workspace roots.
+func OccupyIn(stateDir string, roots Roots, principal, handle string) (*store.Lock, string, error) {
 	records, err := store.Open(stateDir, recordKind)
 	if err != nil {
 		return nil, "", unavailable(err)
@@ -275,6 +273,19 @@ func Occupy(stateDir, workspaceDir, principal, handle string) (*store.Lock, stri
 	path := ""
 	entry, err := owned(records, principal, handle)
 	if err == nil {
+		dir := roots.Dir(entry.Repository)
+		if dir == "" && roots.Any() {
+			lock.Close()
+			return nil, "", unavailable(errWorkspaceDir)
+		}
+		work, werr := openWorkspaceRoot(dir)
+		if werr != nil {
+			lock.Close()
+			return nil, "", werr
+		}
+		if work != nil {
+			defer work.Close()
+		}
 		switch {
 		case entry.Merge != nil && entry.Merge.Conflicts != nil:
 			err = ErrHeldMerge
@@ -283,7 +294,7 @@ func Occupy(stateDir, workspaceDir, principal, handle string) (*store.Lock, stri
 		case entry.Removal != nil:
 			err = ErrUnprepared
 		default:
-			if path = locationRoot(work, workspaceDir, handle, entry); path == "" {
+			if path = locationRoot(work, dir, handle, entry); path == "" {
 				err = ErrNoDirectory
 			}
 		}
@@ -332,12 +343,25 @@ func Claim(stateDir, principal, label, handle string) (contract.Claimed, error) 
 // Lanes returns every workspace of the principal, or an error and none. label
 // is empty for a caller without a connection.
 func Lanes(stateDir, workspaceDir, principal, label string) ([]contract.Lane, error) {
-	work, err := openWorkspaceRoot(workspaceDir)
-	if err != nil {
-		return nil, err
-	}
-	if work != nil {
-		defer work.Close()
+	return LanesIn(stateDir, Roots{Default: workspaceDir}, principal, label)
+}
+
+// LanesIn is like Lanes using per-repository workspace roots.
+func LanesIn(stateDir string, roots Roots, principal, label string) ([]contract.Lane, error) {
+	opened := map[string]*os.Root{}
+	defer func() {
+		for _, work := range opened {
+			if work != nil {
+				work.Close()
+			}
+		}
+	}()
+	for _, dir := range roots.uniqueDirs() {
+		work, err := openWorkspaceRoot(dir)
+		if err != nil {
+			return nil, err
+		}
+		opened[dir] = work
 	}
 	records, err := store.Open(stateDir, recordKind)
 	if err != nil {
@@ -370,9 +394,10 @@ func Lanes(stateDir, workspaceDir, principal, label string) ([]contract.Lane, er
 		case entry.Holder != "" && entry.LeaseEnd.After(time.Now()):
 			holder = contract.HolderOther
 		}
+		dir := roots.Dir(entry.Repository)
 		lanes = append(lanes, contract.Lane{Handle: handle, Repository: entry.Repository, Base: entry.Base,
 			CreatedAt: entry.Created.UTC().Format(time.RFC3339), Holder: holder, Unresolved: entry.unresolved(),
-			Path: locationRoot(work, workspaceDir, handle, entry), PullRequest: entry.PullRequest, Head: entry.Head})
+			Path: locationRoot(opened[dir], dir, handle, entry), PullRequest: entry.PullRequest, Head: entry.Head})
 	}
 	return lanes, nil
 }
