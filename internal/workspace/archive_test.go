@@ -378,6 +378,9 @@ func TestArchiveScan(t *testing.T) {
 	var commits []string
 	refusal := errors.New("refused")
 	got, err := f.save(1<<20, func(_ context.Context, files []hook.File, ids []string) error {
+		if kept := f.kept(); len(kept) != 0 {
+			t.Errorf("archive file existed during scan: %v", kept)
+		}
 		for _, file := range files {
 			seen = append(seen, file.Mode+" "+file.Path+" "+string(file.Content))
 		}
@@ -392,6 +395,85 @@ func TestArchiveScan(t *testing.T) {
 	if kept := f.kept(); len(kept) != 0 {
 		t.Error("left", kept)
 	}
+}
+
+func TestArchiveScanLimitsAndRoundTrip(t *testing.T) {
+	oldFiles, oldBytes := archiveScanMaxFiles, archiveScanMaxBytes
+	t.Cleanup(func() { archiveScanMaxFiles, archiveScanMaxBytes = oldFiles, oldBytes })
+
+	for _, test := range []struct {
+		name     string
+		maxFiles int
+		maxBytes int64
+		setup    func(*archiveFixture)
+		wantErr  error
+	}{
+		{"worktree bytes", oldFiles, 5, func(f *archiveFixture) { f.write("n", "123456") }, errTooLarge},
+		{"worktree files", 1, oldBytes, func(f *archiveFixture) { f.write("n1", "a"); f.write("n2", "b") }, errTooLarge},
+		{"staged bytes", oldFiles, 5, func(f *archiveFixture) { f.write("s", "123456"); f.run("add", "s"); f.remove("s") }, errTooLarge},
+		{"staged files", 1, oldBytes, func(f *archiveFixture) {
+			f.write("s1", "a")
+			f.write("s2", "b")
+			f.run("add", "s1", "s2")
+			f.remove("s1")
+			f.remove("s2")
+		}, errTooLarge},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newArchive(t)
+			test.setup(f)
+			archiveScanMaxFiles, archiveScanMaxBytes = test.maxFiles, test.maxBytes
+			called := false
+			got, err := f.save(1<<20, func(context.Context, []hook.File, []string) error {
+				called = true
+				return nil
+			})
+			if got != "" || !errors.Is(err, test.wantErr) || called || len(f.kept()) != 0 {
+				t.Fatalf("got %q, err %v, called %v, kept %v", got, err, called, f.kept())
+			}
+		})
+	}
+
+	t.Run("round trip", func(t *testing.T) {
+		archiveScanMaxFiles, archiveScanMaxBytes = oldFiles, oldBytes
+		f := newArchive(t)
+		f.commit("c", "committed\n")
+		f.write("a", "staged\n")
+		f.run("add", "a")
+		f.write("a", "disk\n")
+		f.do(os.Symlink("target", f.path("link")))
+		want := f.work()
+		scanned := false
+		saved, err := f.save(64<<20, func(context.Context, []hook.File, []string) error {
+			if kept := f.kept(); len(kept) != 0 {
+				t.Errorf("archive file existed during scan: %v", kept)
+			}
+			scanned = true
+			return nil
+		})
+		f.do(err)
+		if !scanned {
+			t.Fatal("scan was not called")
+		}
+		file := filepath.Join(f.stateDir, "archives", saved+".tar")
+		out, err := filepath.EvalSymlinks(t.TempDir())
+		f.do(err)
+		sh := exec.CommandContext(t.Context(), "sh", "-c", restoreScript(t))
+		sh.Dir = out
+		sh.Env = append(sandbox.Git(t.Context(), out).Env, "REMOTE="+f.seed, "ARCHIVE="+file, "GIT_TEMPLATE_DIR=")
+		if msg, err := sh.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, msg)
+		}
+		restored, gitDir := filepath.Join(out, "restored"), filepath.Join(out, "git")
+		f.plain(restored, "remote", "remove", "origin")
+		f.do(os.Rename(filepath.Join(restored, ".git"), gitDir))
+		f.do(os.WriteFile(filepath.Join(restored, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o600))
+		got, err := Take(t.Context(), f.git, gitcmd.Repo{Dir: gitDir, GitDir: gitDir, WorkTree: restored}, "absent")
+		f.do(err)
+		if got.Snapshot != want.State.Snapshot || got.Head != want.State.Head || !slices.Equal(got.Changes, want.State.Changes) {
+			t.Fatalf("got %v, want %v", got.Changes, want.State.Changes)
+		}
+	})
 }
 
 func TestArchiveChanging(t *testing.T) {

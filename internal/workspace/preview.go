@@ -78,6 +78,13 @@ type View struct {
 // Look finds the workspace of a handle. It waits for no write: a preview is a
 // read. Only Report proves and reads its directory.
 func Look(stateDir, workspaceDir, principal, handle string) (*View, error) {
+	work, err := openWorkspaceRoot(workspaceDir)
+	if err != nil {
+		return nil, err
+	}
+	if work != nil {
+		work.Close()
+	}
 	records, err := store.Open(stateDir, recordKind)
 	if err != nil {
 		return nil, unavailable(err)

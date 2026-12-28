@@ -7,10 +7,10 @@ import (
 	"syscall"
 )
 
-// lock takes a shared lock on dir for one run. If no other run holds it, sweep
+// lock takes a shared lock on root for one run. If no other run holds it, sweep
 // runs first: what is there then comes from a run that was killed.
-func lock(dir string, sweep func()) (unlock func(), err error) {
-	f, err := os.Open(dir)
+func lock(root *os.Root, sweep func()) (unlock func(), err error) {
+	f, err := root.Open(".")
 	if err != nil {
 		return nil, err
 	}

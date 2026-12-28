@@ -348,7 +348,12 @@ func TestNothingStays(t *testing.T) {
 		os.Chmod(left, 0500)); err != nil {
 		t.Fatal(err)
 	}
-	unlock, err := lock(f.Dir, func() {}) // Another run.
+	checksRoot, err := store.OpenRoot(f.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checksRoot.Close()
+	unlock, err := lock(checksRoot, func() {}) // Another run.
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -84,6 +84,40 @@ func OpenRoot(path string) (*os.Root, error) {
 	return openDir(parent, filepath.Base(path))
 }
 
+// OpenExistingRoot opens an existing directory path with the checks of the
+// state directory, without creating it or syncing its parent. It returns
+// fs.ErrNotExist if path does not exist.
+func OpenExistingRoot(path string) (*os.Root, error) {
+	if err := checkSystem(); err != nil {
+		return nil, err
+	}
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, errPath
+	}
+	parent, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, errIO
+	}
+	defer parent.Close()
+	name := filepath.Base(path)
+	info, err := parent.Lstat(name)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, fs.ErrNotExist
+	case err != nil || !info.IsDir():
+		return nil, errUnsafe
+	}
+	root, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, errIO
+	}
+	if info, err := root.Stat("."); err != nil || !trusted(info) {
+		root.Close()
+		return nil, errUnsafe
+	}
+	return root, nil
+}
+
 func openDir(parent *os.Root, name string) (*os.Root, error) {
 	if err := parent.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return nil, errIO

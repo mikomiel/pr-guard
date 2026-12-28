@@ -121,6 +121,10 @@ func (h Holds) read(records *store.Dir, number int64) (*turn, error) {
 		records.Close()
 		return nil, err
 	}
+	if t.record.Until != nil && t.record.Since == nil {
+		records.Close()
+		return nil, errors.New("a record of a hold is damaged")
+	}
 	return t, nil
 }
 
@@ -170,8 +174,8 @@ func (h Holds) Held(ctx context.Context, owner string, number int64) (bool, erro
 		return false, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	defer t.records.Close()
-	mine := func(e entry) bool { return e.Owner == owner }
-	if !slices.ContainsFunc(t.record.Holds, mine) {
+	hasOwner := func(e entry) bool { return e.Owner == owner }
+	if !slices.ContainsFunc(t.record.Holds, hasOwner) {
 		return false, nil
 	}
 	history, err := t.look(ctx)
@@ -179,7 +183,16 @@ func (h Holds) Held(ctx context.Context, owner string, number int64) (bool, erro
 		return false, err
 	}
 	t.prune(history)
-	return history.Present && slices.ContainsFunc(t.record.Holds, mine), nil
+	if !history.Present {
+		return false, nil
+	}
+	if slices.ContainsFunc(t.record.Holds, func(e entry) bool { return e.Owner == owner && e.Confirmed }) {
+		return true, nil
+	}
+	if slices.ContainsFunc(t.record.Holds, hasOwner) && t.ours(history) != 0 {
+		return false, ErrUnavailable
+	}
+	return false, nil
 }
 
 func (t *turn) close() {
@@ -195,7 +208,7 @@ func (t *turn) look(ctx context.Context) (forge.History, error) {
 		return history, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	last, ok := lastEvent(history)
-	if ok && last.Added != history.Present {
+	if ok && last.Added != history.Present || !ok && history.Present && t.record.Since != nil {
 		return history, ErrUnavailable
 	}
 	for _, e := range t.record.Holds {
@@ -204,7 +217,7 @@ func (t *turn) look(ctx context.Context) (forge.History, error) {
 			return history, ErrUnavailable
 		}
 	}
-	if t.record.Until != nil && *t.record.Until == *t.record.Since {
+	if t.record.Until != nil && t.record.Since != nil && *t.record.Until == *t.record.Since {
 		t.record.Until = &last.ID
 	}
 	// The comment of the hold that asked for the label counts first. If it never

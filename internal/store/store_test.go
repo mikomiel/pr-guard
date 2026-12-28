@@ -452,3 +452,48 @@ func TestOpenWhileRemoved(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenExistingRoot(t *testing.T) {
+	base := t.TempDir()
+	missing := filepath.Join(base, "missing")
+	if root, err := OpenExistingRoot(missing); !errors.Is(err, fs.ErrNotExist) || root != nil {
+		t.Fatalf("missing: %v, %v", root, err)
+	}
+	if _, err := os.Lstat(missing); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing directory was created: %v", err)
+	}
+
+	dir := filepath.Join(base, "dir")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { fsync = (*os.File).Sync })
+	fsync = func(*os.File) error {
+		t.Fatal("OpenExistingRoot must not call fsync")
+		return nil
+	}
+	root, err := OpenExistingRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root.Close()
+
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenExistingRoot(link); !errors.Is(err, errUnsafe) {
+		t.Fatalf("symlink: %v", err)
+	}
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenExistingRoot(dir); !errors.Is(err, errUnsafe) {
+		t.Fatalf("writable: %v", err)
+	}
+	for _, bad := range []string{"", "relative", dir + "/"} {
+		if _, err := OpenExistingRoot(bad); !errors.Is(err, errPath) {
+			t.Fatalf("%q: %v", bad, err)
+		}
+	}
+}
