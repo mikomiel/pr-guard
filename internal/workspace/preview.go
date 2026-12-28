@@ -83,9 +83,12 @@ func Look(stateDir, workspaceDir, principal, handle string) (*View, error) {
 
 // LookIn is like Look using per-repository workspace roots.
 func LookIn(stateDir string, roots Roots, principal, handle string) (*View, error) {
-	records, err := store.Open(stateDir, recordKind)
+	records, empty, err := openExistingRecords(stateDir)
 	if err != nil {
 		return nil, unavailable(err)
+	}
+	if empty {
+		return nil, ErrUnknown
 	}
 	defer records.Close()
 	entry, err := owned(records, principal, handle)

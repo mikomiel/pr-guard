@@ -228,3 +228,55 @@ func TestWorkspaceRootValidationAndFIFO(t *testing.T) {
 		}
 	})
 }
+
+func TestReadOnlyOpsAvoidCreatingSubdir(t *testing.T) {
+	base := t.TempDir()
+	state := filepath.Join(base, "state")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(base, "work")
+	if handle, holds := OfPull(state, "agent", "sample", 1); handle != "" || holds {
+		t.Fatalf("OfPull: %q, %t", handle, holds)
+	}
+	if _, err := Repository(state, "agent", "work-missing"); !errors.Is(err, ErrUnknown) {
+		t.Fatalf("Repository: %v", err)
+	}
+	if lanes, err := Lanes(state, work, "agent", testLabel); err != nil || lanes != nil {
+		t.Fatalf("Lanes: %+v, %v", lanes, err)
+	}
+	if _, err := Look(state, work, "agent", "work-missing"); !errors.Is(err, ErrUnknown) {
+		t.Fatalf("Look: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(state, recordKind)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("workspaces subdir was created: %v", err)
+	}
+
+	target := filepath.Join(base, "real-state")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, makeBad := range map[string]func(string) error{
+		"writable": func(p string) error { return errors.Join(os.Mkdir(p, 0o700), os.Chmod(p, 0o777)) },
+		"symlink":  func(p string) error { return os.Symlink(target, p) },
+	} {
+		bad := filepath.Join(base, "bad-"+name)
+		if err := makeBad(bad); err != nil {
+			t.Fatal(name, err)
+		}
+		if _, err := Repository(bad, "agent", "work-missing"); !errors.Is(err, ErrUnavailable) {
+			t.Errorf("%s Repository: %v", name, err)
+		}
+		if _, err := Lanes(bad, work, "agent", testLabel); !errors.Is(err, ErrUnavailable) {
+			t.Errorf("%s Lanes: %v", name, err)
+		}
+		if _, err := Look(bad, work, "agent", "work-missing"); !errors.Is(err, ErrUnavailable) {
+			t.Errorf("%s Look: %v", name, err)
+		}
+	}
+
+	missingParent := filepath.Join(base, "no-parent", "state")
+	if _, err := Lanes(missingParent, work, "agent", testLabel); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("missing parent Lanes: %v", err)
+	}
+}

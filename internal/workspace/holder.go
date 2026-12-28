@@ -87,12 +87,29 @@ func (r record) pending() error {
 	return ErrPending
 }
 
+func openExistingRecords(stateDir string) (*store.Dir, bool, error) {
+	records, err := store.OpenExisting(stateDir, recordKind)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return records, false, err
+	}
+	root, rerr := store.OpenExistingRoot(stateDir)
+	if rerr == nil {
+		root.Close()
+		return nil, true, nil
+	}
+	if !errors.Is(rerr, fs.ErrNotExist) {
+		return nil, false, rerr
+	}
+	records, err = store.Open(stateDir, recordKind)
+	return records, false, err
+}
+
 // OfPull returns a workspace of the principal for this pull request, or "", and
 // whether it holds a merge with conflicts. One that does comes first, and one
 // that is being removed does not count. It takes no lock, and a record that it
 // cannot read says nothing: the workspace can be one of another pull request.
 func OfPull(stateDir, principal, repository string, number int64) (found string, holds bool) {
-	records, err := store.Open(stateDir, recordKind)
+	records, err := store.OpenExisting(stateDir, recordKind)
 	if err != nil {
 		return "", false
 	}
@@ -128,9 +145,12 @@ func owned(records *store.Dir, principal, handle string) (record, error) {
 
 // Repository returns the alias of the repository of a workspace of the principal.
 func Repository(stateDir, principal, handle string) (string, error) {
-	records, err := store.Open(stateDir, recordKind)
+	records, empty, err := openExistingRecords(stateDir)
 	if err != nil {
 		return "", unavailable(err)
+	}
+	if empty {
+		return "", ErrUnknown
 	}
 	defer records.Close()
 	entry, err := owned(records, principal, handle)
@@ -363,9 +383,12 @@ func LanesIn(stateDir string, roots Roots, principal, label string) ([]contract.
 		}
 		opened[dir] = work
 	}
-	records, err := store.Open(stateDir, recordKind)
+	records, empty, err := openExistingRecords(stateDir)
 	if err != nil {
 		return nil, unavailable(err)
+	}
+	if empty {
+		return nil, nil
 	}
 	defer records.Close()
 	names, err := records.Names()

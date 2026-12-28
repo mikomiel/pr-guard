@@ -165,7 +165,18 @@ func (h Holds) Held(ctx context.Context, owner string, number int64) (bool, erro
 	if h.Label == "" || h.StateDir == "" || owner == "" {
 		return false, nil
 	}
-	records, err := store.Open(h.StateDir, "holds")
+	records, err := store.OpenExisting(h.StateDir, "holds")
+	if errors.Is(err, fs.ErrNotExist) {
+		root, rerr := store.OpenExistingRoot(h.StateDir)
+		if rerr == nil {
+			root.Close()
+			return false, nil
+		}
+		if !errors.Is(rerr, fs.ErrNotExist) {
+			return false, fmt.Errorf("%w: %w", ErrUnavailable, rerr)
+		}
+		records, err = store.Open(h.StateDir, "holds")
+	}
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
