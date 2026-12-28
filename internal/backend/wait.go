@@ -170,16 +170,16 @@ func completed(ctx context.Context, reader forge.JobReader, repository config.Re
 	if err != nil {
 		return nil, err
 	}
-	newest := checks.Newest(entries)
+	rawNewest := checks.Newest(entries)
 	// An older result can take the place of this one on the next read, and a
 	// later event would move the cursor past it.
-	for _, entry := range newest {
+	for _, entry := range rawNewest {
 		if entry.Unread != nil {
 			return nil, entry.Unread
 		}
 	}
 	var ended []forge.Status
-	for _, entry := range newest {
+	for _, entry := range uniqueShown(rawNewest, repository.RequiredChecks) {
 		if entry.ID > after&maxEntry && entry.Conclusion != contract.ConclusionPending {
 			ended = append(ended, entry)
 		}

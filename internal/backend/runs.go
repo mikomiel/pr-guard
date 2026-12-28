@@ -49,6 +49,32 @@ func markQueued(ctx context.Context, reader forge.Reader, repository config.Repo
 	return nil
 }
 
+// uniqueShown returns the newest status entry of each unambiguous shown check
+// name, matching what ci_status can attribute to one run. Two distinct raw
+// names that share a shown name, or a shown name that collides with a missing
+// required check, are omitted so neither ci_status nor wait_event proves a run
+// for them.
+func uniqueShown(rawNewest map[string]forge.Status, required []string) map[string]forge.Status {
+	newest := map[string]forge.Status{}
+	ambiguous := map[string]bool{}
+	for rawName, entry := range rawNewest {
+		shown := checks.Shown(rawName)
+		if _, exists := newest[shown]; exists || ambiguous[shown] {
+			delete(newest, shown)
+			ambiguous[shown] = true
+			continue
+		}
+		newest[shown] = entry
+	}
+	for _, req := range required {
+		if _, found := rawNewest[req]; !found {
+			// A synthetic pending check in ci_status shares checks.Shown(req).
+			delete(newest, checks.Shown(req))
+		}
+	}
+	return newest
+}
+
 // addRuns sets run, attempt and excerpt of the checks whose job the reader can
 // prove. It changes no conclusion, and what it cannot read stays absent.
 func addRuns(ctx context.Context, reader forge.Reader, repository config.Repository, rev contract.Revision,
@@ -59,26 +85,7 @@ func addRuns(ctx context.Context, reader forge.Reader, repository config.Reposit
 	}
 	ctx, cancel := context.WithTimeout(ctx, runLimit)
 	defer cancel()
-	rawNewest := checks.Newest(entries)
-	newest := map[string]forge.Status{}
-	ambiguous := map[string]bool{}
-	for rawName, entry := range rawNewest {
-		shown := checks.Shown(rawName)
-		if _, exists := newest[shown]; exists || ambiguous[shown] {
-			// Two names look the same, so no entry is proven for either.
-			delete(newest, shown)
-			ambiguous[shown] = true
-			continue
-		}
-		newest[shown] = entry
-	}
-	seen := map[string]bool{}
-	for _, check := range list {
-		if seen[check.Name] { // Also catches synthetic pending required checks colliding with shown names.
-			delete(newest, check.Name)
-		}
-		seen[check.Name] = true
-	}
+	newest := uniqueShown(checks.Newest(entries), repository.RequiredChecks)
 	jobOf := jobReader.Jobs(ctx, repository.Repository, rev.PullRequest, rev.Head)
 	type failed struct {
 		check int
