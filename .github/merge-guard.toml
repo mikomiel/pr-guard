@@ -21,7 +21,7 @@ require_reviewed_head = true
 # The owner accepts automatic merge of internal/contract, which is program code.
 # internal/sandbox is test code: scripts/check_policy.py keeps it out of the program.
 # The backend trust-boundary packages and command line stay human-only:
-# cmd/pr-guard/**, internal/backend, checks, config, forge, gitcmd, hook,
+# cmd/pr-guard/**, internal/backend, checks, config, forge, gitcmd, hold, hook,
 # procgroup, publish, redact, secret, store, workspace, internal/adapter/server.go,
 # internal/adapter/program*.go, internal/adapter/resolver*.go, scripts/**,
 # .github/**, go.mod, go.sum, AGENTS.md, LICENSE and release-please*.
@@ -42,7 +42,6 @@ ordinary = [
     "internal/adapter/backend.go",
     "internal/adapter/example_test.go",
     "internal/contract/*.go",
-    "internal/hold/*.go",
     "internal/nextstep/*.go",
     "internal/sandbox/*.go",
     "internal/sandbox/forge/*.go",

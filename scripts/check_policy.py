@@ -20,15 +20,15 @@ assert set(rules.ordinary_paths) == {
     "docs/releases.md", "examples/backend/main.go",
     "cmd/pr-guard-bench/main.go", "cmd/pr-guard-bench/latency_*_bench.go",
     "internal/adapter/backend.go", "internal/adapter/example_test.go",
-    "internal/contract/*.go", "internal/hold/*.go", "internal/nextstep/*.go",
+    "internal/contract/*.go", "internal/nextstep/*.go",
     "internal/sandbox/*.go", "internal/sandbox/forge/*.go",
 }
 for path in ("docs/usage/read-status.md", "docs/benchmarks.md", "docs/change-path.md",
              "docs/quick-start.md", "docs/releases.md", "cmd/pr-guard-bench/main.go",
              "cmd/pr-guard-bench/latency_status_bench.go", "internal/contract/contract.go",
-             "internal/contract/contract_test.go", "internal/hold/hold.go",
-             "internal/nextstep/nextstep.go", "internal/sandbox/sandbox.go",
-             "internal/sandbox/forge/forge.go", "internal/adapter/backend.go"):
+             "internal/contract/contract_test.go", "internal/nextstep/nextstep.go",
+             "internal/sandbox/sandbox.go", "internal/sandbox/forge/forge.go",
+             "internal/adapter/backend.go"):
     assert policy.ordinary(path, rules), path
 for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/review.py",
              "scripts/check_policy.py", "go.mod", "go.sum", "AGENTS.md", "LICENSE", "SECURITY.md",
@@ -42,7 +42,7 @@ for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/re
              "cmd/pr-guard/main.go", "cmd/pr-guard/backend.go", "cmd/pr-guard/main_test.go",
              "internal/backend/backend.go", "internal/backend/backend_test.go", "internal/config/config.go",
              "internal/store/store.go", "internal/contract/AGENTS.md", "internal/contract/testdata/fuzz/FuzzRead/1",
-             "internal/hold/testdata/x.json", "internal/nextstep/testdata/x.json",
+             "internal/nextstep/testdata/x.json",
              "internal/sandbox/AGENTS.md", "internal/sandbox/other/x.go",
              "docs/usage/AGENTS.md", "docs/usage/SECURITY.md", "docs/usage/CLAUDE.md", "docs/usage/LICENSE.md",
              "cmd/pr-guard-bench/security_bench.go", "cmd/pr-guard-bench/permissions_bench.go",
@@ -53,15 +53,16 @@ for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/re
     assert not policy.ordinary(path, rules), path
 
 # The built-in backend handles configuration, tokens, Git, commands, forge writes,
-# the check result and secret removal. A person merges all of it, and the command line.
+# holds (which invoke the scanner before commenting), the check result and secret
+# removal. A person merges all of it, and the command line.
 # Only these code directories may appear in the list, also for a single file.
 assert {p.rsplit("/", 1)[0] for p in rules.ordinary_paths if p.startswith(("cmd", "internal", "*"))} == {
     "cmd/pr-guard-bench", "internal/adapter", "internal/contract",
-    "internal/hold", "internal/nextstep", "internal/sandbox", "internal/sandbox/forge"}
+    "internal/nextstep", "internal/sandbox", "internal/sandbox/forge"}
 for package in ("internal/backend", "internal/checks", "internal/config", "internal/forge",
-                "internal/forge/forgejo", "internal/gitcmd", "internal/hook", "internal/procgroup",
-                "internal/publish", "internal/redact", "internal/secret", "internal/store",
-                "internal/workspace", "cmd/pr-guard"):
+                "internal/forge/forgejo", "internal/gitcmd", "internal/hold", "internal/hook",
+                "internal/procgroup", "internal/publish", "internal/redact", "internal/secret",
+                "internal/store", "internal/workspace", "cmd/pr-guard"):
     for name in ("x.go", "x_test.go", "testdata/x.json"):
         assert not policy.ordinary(f"{package}/{name}", rules), f"{package}/{name}"
 
