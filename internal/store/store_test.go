@@ -252,90 +252,228 @@ func TestLockFileReplacedBeforeLock(t *testing.T) {
 	}
 }
 
-// Open syncs a parent directory only when creating a new entry inside it.
-func TestOpenSyncsOnlyOnCreate(t *testing.T) {
+// The process that created a directory can have died before it synced the entry.
+func TestOpenSyncsOldEntries(t *testing.T) {
+	recordSynced := func(state string, synced *[]string) func(*os.File) error {
+		return func(f *os.File) error {
+			info, err := f.Stat()
+			if err != nil {
+				return err
+			}
+			for _, dir := range []string{filepath.Dir(state), state} {
+				if other, err := os.Stat(dir); err == nil && os.SameFile(info, other) {
+					*synced = append(*synced, dir)
+				}
+			}
+			return nil
+		}
+	}
+
 	path := filepath.Join(t.TempDir(), "state")
+	open(t, path)
 	t.Cleanup(func() { fsync = (*os.File).Sync })
 	var synced []string
-	var calls int
+	fsync = recordSynced(path, &synced)
+	open(t, path)
+	if !slices.Equal(synced, []string{filepath.Dir(path), path}) {
+		t.Fatalf("reopen: %v", synced)
+	}
+	fsync = func(*os.File) error { return errIO }
+	if _, err := Open(path, "things"); !errors.Is(err, errIO) {
+		t.Fatalf("failing fsync: %v", err)
+	}
+
+	// Retry after a failed parent sync at the state_dir level must resync both.
+	fresh := filepath.Join(t.TempDir(), "state")
+	fsync = func(*os.File) error { return errIO }
+	if _, err := Open(fresh, "things"); !errors.Is(err, errIO) {
+		t.Fatalf("fresh state failed sync: %v", err)
+	}
+	if info, err := os.Stat(fresh); err != nil || !info.IsDir() {
+		t.Fatalf("expected unsynced state dir %s to exist: %v, %v", fresh, info, err)
+	}
+	synced = nil
+	fsync = recordSynced(fresh, &synced)
+	d, err := Open(fresh, "things")
+	if err != nil {
+		t.Fatalf("retry fresh state: %v", err)
+	}
+	d.Close()
+	if !slices.Equal(synced, []string{filepath.Dir(fresh), fresh}) {
+		t.Fatalf("retry fresh state synced=%v", synced)
+	}
+
+	// Retry after a failed parent sync at the kind subdir level must resync state.
+	stateInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	fsync = func(f *os.File) error {
-		calls++
-		info, err := f.Stat()
-		if err != nil {
-			return err
+		if info, err := f.Stat(); err == nil && os.SameFile(info, stateInfo) {
+			return errIO
 		}
-		for _, dir := range []string{filepath.Dir(path), path} {
-			if other, err := os.Stat(dir); err == nil && os.SameFile(info, other) {
-				synced = append(synced, dir)
-			}
-		}
+		return f.Sync()
+	}
+	if _, err := Open(path, "archives"); !errors.Is(err, errIO) {
+		t.Fatalf("archives failed sync: %v", err)
+	}
+	if info, err := os.Stat(filepath.Join(path, "archives")); err != nil || !info.IsDir() {
+		t.Fatalf("expected unsynced archives dir to exist: %v, %v", info, err)
+	}
+	synced = nil
+	fsync = recordSynced(path, &synced)
+	d, err = Open(path, "archives")
+	if err != nil {
+		t.Fatalf("retry archives: %v", err)
+	}
+	d.Close()
+	if !slices.Equal(synced, []string{filepath.Dir(path), path}) {
+		t.Fatalf("retry archives synced=%v", synced)
+	}
+}
+
+func TestOpenExisting(t *testing.T) {
+	base := t.TempDir()
+	missingState := filepath.Join(base, "missing")
+	if d, err := OpenExisting(missingState, "things"); !errors.Is(err, fs.ErrNotExist) || d != nil {
+		t.Fatalf("missing state: %v, %v", d, err)
+	}
+	if _, err := os.Lstat(missingState); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing state was created: %v", err)
+	}
+
+	state := filepath.Join(base, "state")
+	w := open(t, state)
+	l := lock(t, w, "one")
+	if err := l.Write(1, value{Text: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	w.Close()
+
+	missingKind := filepath.Join(state, "other")
+	if d, err := OpenExisting(state, "other"); !errors.Is(err, fs.ErrNotExist) || d != nil {
+		t.Fatalf("missing kind: %v, %v", d, err)
+	}
+	if _, err := os.Lstat(missingKind); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing kind was created: %v", err)
+	}
+
+	t.Cleanup(func() { fsync = (*os.File).Sync })
+	fsync = func(*os.File) error {
+		t.Fatal("OpenExisting must not call fsync")
 		return nil
 	}
-
-	d, err := Open(path, "things")
+	d, err := OpenExisting(state, "things")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("OpenExisting: %v", err)
+	}
+	var got value
+	if err := d.Read("one", 1, &got); err != nil || got.Text != "hello" {
+		d.Close()
+		t.Fatalf("Read: got=%+v err=%v", got, err)
 	}
 	d.Close()
-	if !slices.Equal(synced, []string{filepath.Dir(path), path}) || calls != 2 {
-		t.Fatalf("create: synced=%v calls=%d", synced, calls)
+
+	for _, badKind := range []string{"", "../x"} {
+		if _, err := OpenExisting(state, badKind); !errors.Is(err, errPath) {
+			t.Errorf("kind %q: %v", badKind, err)
+		}
+	}
+	for _, badPath := range []string{"", "relative", state + "/"} {
+		if _, err := OpenExisting(badPath, "things"); !errors.Is(err, errPath) {
+			t.Errorf("path %q: %v", badPath, err)
+		}
 	}
 
-	synced, calls = nil, 0
-	d, err = Open(path, "things")
-	if err != nil {
+	target := filepath.Join(base, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	d.Close()
-	root, err := OpenRoot(path)
-	if err != nil {
-		t.Fatal(err)
+	badMakers := map[string]func(string) error{
+		"symlink":        func(p string) error { return os.Symlink(target, p) },
+		"file":           func(p string) error { return os.WriteFile(p, nil, 0o600) },
+		"group-writable": func(p string) error { return errors.Join(os.Mkdir(p, 0o700), os.Chmod(p, 0o770)) },
+		"world-writable": func(p string) error { return errors.Join(os.Mkdir(p, 0o700), os.Chmod(p, 0o702)) },
 	}
-	root.Close()
-	if calls != 0 || len(synced) != 0 {
-		t.Fatalf("reopen existing: synced=%v calls=%d", synced, calls)
-	}
-
-	synced, calls = nil, 0
-	d, err = Open(path, "other")
-	if err != nil {
-		t.Fatal(err)
-	}
-	d.Close()
-	if !slices.Equal(synced, []string{path}) || calls != 1 {
-		t.Fatalf("new kind: synced=%v calls=%d", synced, calls)
-	}
-
-	fsync = func(*os.File) error { return errIO }
-	if _, err := Open(path, "failkind"); !errors.Is(err, errIO) {
-		t.Fatalf("new kind fsync failure: %v", err)
-	}
-	fresh := filepath.Join(t.TempDir(), "state")
-	if _, err := Open(fresh, "things"); !errors.Is(err, errIO) {
-		t.Fatalf("new state fsync failure: %v", err)
+	for name, makeBad := range badMakers {
+		badState := filepath.Join(base, "badstate-"+name)
+		if err := makeBad(badState); err != nil {
+			t.Fatal(name, err)
+		}
+		if _, err := OpenExisting(badState, "things"); !errors.Is(err, errUnsafe) {
+			t.Errorf("state %s: %v", name, err)
+		}
+		badKind := filepath.Join(state, "bad"+strings.ReplaceAll(name, "-", ""))
+		if err := makeBad(badKind); err != nil {
+			t.Fatal(name, err)
+		}
+		if _, err := OpenExisting(state, filepath.Base(badKind)); !errors.Is(err, errUnsafe) {
+			t.Errorf("kind %s: %v", name, err)
+		}
 	}
 }
 
 func TestOpenWithTraverseOnlyParent(t *testing.T) {
-	verifyRoundTrip := func(t *testing.T, state, parent string) {
+	seedState := func(t *testing.T, state string) {
 		t.Helper()
-		t.Cleanup(func() { fsync = (*os.File).Sync })
-		parentInfo, err := os.Stat(parent)
-		if err != nil {
+		d := open(t, state)
+		l := lock(t, d, "one")
+		if err := l.Write(1, value{Text: "things"}); err != nil {
 			t.Fatal(err)
 		}
-		fsync = func(f *os.File) error {
-			if info, err := f.Stat(); err == nil && os.SameFile(info, parentInfo) {
-				t.Error("must not fsync traverse-only parent")
-			}
-			return f.Sync()
+		l.Close()
+		d.Close()
+	}
+
+	verifyReadOnly := func(t *testing.T, state string) {
+		t.Helper()
+		t.Cleanup(func() { fsync = (*os.File).Sync })
+		fsync = func(*os.File) error {
+			t.Error("read-only open must not call fsync")
+			return errIO
 		}
 		root, err := OpenExistingRoot(state)
 		if err != nil {
 			t.Fatalf("OpenExistingRoot: %v", err)
 		}
 		root.Close()
-		root, err = OpenRoot(state)
+		d, err := OpenExisting(state, "things")
+		if err != nil {
+			t.Fatalf("OpenExisting: %v", err)
+		}
+		var got value
+		if err := d.Read("one", 1, &got); err != nil || got.Text != "things" {
+			d.Close()
+			t.Fatalf("OpenExisting Read: got=%+v err=%v", got, err)
+		}
+		d.Close()
+	}
+
+	verifyWritable := func(t *testing.T, state, parent string, checkNoParentSync bool) {
+		t.Helper()
+		t.Cleanup(func() { fsync = (*os.File).Sync })
+		parentInfo, err := os.Stat(parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stateInfo, err := os.Stat(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stateSynced bool
+		fsync = func(f *os.File) error {
+			if info, err := f.Stat(); err == nil {
+				if checkNoParentSync && os.SameFile(info, parentInfo) {
+					t.Error("must not fsync traverse-only parent")
+				}
+				if os.SameFile(info, stateInfo) {
+					stateSynced = true
+				}
+			}
+			return f.Sync()
+		}
+		root, err := OpenRoot(state)
 		if err != nil {
 			t.Fatalf("OpenRoot: %v", err)
 		}
@@ -363,6 +501,9 @@ func TestOpenWithTraverseOnlyParent(t *testing.T) {
 			}
 			d.Close()
 		}
+		if !stateSynced {
+			t.Error("expected writable Open to sync state dir for kind")
+		}
 	}
 
 	t.Run("real 0711 parent", func(t *testing.T) {
@@ -371,20 +512,19 @@ func TestOpenWithTraverseOnlyParent(t *testing.T) {
 			t.Fatal(err)
 		}
 		state := filepath.Join(parent, "state")
-		d := open(t, state)
-		d.Close()
+		seedState(t, state)
 		if err := os.Chmod(parent, 0o711); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { os.Chmod(parent, 0o700) })
-		verifyRoundTrip(t, state, parent)
+		verifyReadOnly(t, state)
+		verifyWritable(t, state, parent, os.Geteuid() != 0)
 	})
 
 	t.Run("permission fallback", func(t *testing.T) {
 		parent := t.TempDir()
 		state := filepath.Join(parent, "state")
-		d := open(t, state)
-		d.Close()
+		seedState(t, state)
 		t.Cleanup(func() { openParent = os.OpenRoot })
 		openParent = func(p string) (*os.Root, error) {
 			if p == parent || p == "/" {
@@ -393,17 +533,28 @@ func TestOpenWithTraverseOnlyParent(t *testing.T) {
 			return os.OpenRoot(p)
 		}
 
-		verifyRoundTrip(t, state, parent)
+		verifyReadOnly(t, state)
+		verifyWritable(t, state, parent, true)
 
 		missing := filepath.Join(parent, "missing")
 		if root, err := OpenExistingRoot(missing); !errors.Is(err, fs.ErrNotExist) || root != nil {
 			t.Fatalf("missing OpenExistingRoot: %v, %v", root, err)
+		}
+		if d, err := OpenExisting(missing, "things"); !errors.Is(err, fs.ErrNotExist) || d != nil {
+			t.Fatalf("missing OpenExisting: %v, %v", d, err)
 		}
 		if root, err := OpenRoot(missing); !errors.Is(err, errIO) || root != nil {
 			t.Fatalf("missing OpenRoot: %v, %v", root, err)
 		}
 		if dir, err := Open(missing, "things"); !errors.Is(err, errIO) || dir != nil {
 			t.Fatalf("missing Open: %v, %v", dir, err)
+		}
+		missingKind := filepath.Join(state, "absent")
+		if d, err := OpenExisting(state, "absent"); !errors.Is(err, fs.ErrNotExist) || d != nil {
+			t.Fatalf("missing kind OpenExisting: %v, %v", d, err)
+		}
+		if _, err := os.Lstat(missingKind); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("missing kind was created: %v", err)
 		}
 
 		target := filepath.Join(parent, "target")
@@ -427,6 +578,9 @@ func TestOpenWithTraverseOnlyParent(t *testing.T) {
 			if _, err := OpenExistingRoot(bad); !errors.Is(err, errUnsafe) {
 				t.Errorf("%s OpenExistingRoot: %v", name, err)
 			}
+			if _, err := OpenExisting(bad, "things"); !errors.Is(err, errUnsafe) {
+				t.Errorf("%s OpenExisting: %v", name, err)
+			}
 			if _, err := OpenRoot(bad); !errors.Is(err, errUnsafe) {
 				t.Errorf("%s OpenRoot: %v", name, err)
 			}
@@ -437,6 +591,9 @@ func TestOpenWithTraverseOnlyParent(t *testing.T) {
 
 		if _, err := OpenExistingRoot("/"); !errors.Is(err, errUnsafe) {
 			t.Errorf("root OpenExistingRoot: %v", err)
+		}
+		if _, err := OpenExisting("/", "things"); !errors.Is(err, errUnsafe) {
+			t.Errorf("root OpenExisting: %v", err)
 		}
 		if _, err := OpenRoot("/"); !errors.Is(err, errUnsafe) {
 			t.Errorf("root OpenRoot: %v", err)

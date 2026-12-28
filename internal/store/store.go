@@ -50,9 +50,11 @@ type envelope struct {
 }
 
 // Open opens the directory kind below the state directory path and creates both
-// if they are missing. It syncs a parent directory only when it creates a new
-// entry inside it, and works when the parent of path is traversable (for
-// example mode 0711) as long as path already exists. kind is a fixed name.
+// if they are missing. It syncs parent directory entries even when the
+// directories already exist so an interrupted creation is recovered before
+// callers rely on durability. When the parent of path is traversable-only (for
+// example mode 0711), Open still opens an existing state directory via
+// openExistingTraverse and syncs path itself for kind. kind is a fixed name.
 func Open(path, kind string) (*Dir, error) {
 	if !contract.IsAlias(kind) {
 		return nil, errPath
@@ -70,16 +72,48 @@ func Open(path, kind string) (*Dir, error) {
 	return &Dir{root}, nil
 }
 
+// OpenExisting opens an already-existing directory kind below path with the
+// checks of the state directory, without creating directories or syncing their
+// parents. It supports traversable-only (for example mode 0711) parents of path
+// and returns fs.ErrNotExist if path or kind does not exist.
+func OpenExisting(path, kind string) (*Dir, error) {
+	if !contract.IsAlias(kind) {
+		return nil, errPath
+	}
+	state, err := OpenExistingRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	defer state.Close()
+	root, err := openExistingInParent(state, kind)
+	if err != nil {
+		return nil, err
+	}
+	return &Dir{root}, nil
+}
+
 // OpenRoot opens the directory path with the checks of the state directory and
-// creates it if it is missing. It syncs the parent directory only when creating
-// path, and succeeds on an existing path whose parent is traversable (0711).
+// creates it if it is missing. It syncs the parent directory even for an
+// existing entry so an interrupted creation is recovered. When the parent
+// denies directory reads (for example mode 0711), OpenRoot falls back to
+// opening an existing path via openExistingTraverse and returns errIO if path
+// does not exist.
 func OpenRoot(path string) (*os.Root, error) {
-	root, err := OpenExistingRoot(path)
-	if err == nil || !errors.Is(err, fs.ErrNotExist) {
-		return root, err
+	if err := checkSystem(); err != nil {
+		return nil, err
+	}
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, errPath
 	}
 	parent, err := openParent(filepath.Dir(path))
-	if err != nil {
+	switch {
+	case errors.Is(err, fs.ErrPermission):
+		root, err := openExistingTraverse(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, errIO
+		}
+		return root, err
+	case err != nil:
 		return nil, errIO
 	}
 	defer parent.Close()
@@ -168,17 +202,14 @@ func openExistingTraverse(path string) (*os.Root, error) {
 }
 
 func openDir(parent *os.Root, name string) (*os.Root, error) {
-	root, err := openExistingInParent(parent, name)
-	if err == nil || !errors.Is(err, fs.ErrNotExist) {
-		return root, err
-	}
 	if err := parent.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return nil, errIO
 	}
+	// Sync also an old entry: the process that made it can have died first.
 	if err := syncDir(parent); err != nil {
 		return nil, err
 	}
-	root, err = openExistingInParent(parent, name)
+	root, err := openExistingInParent(parent, name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, errIO
 	}
