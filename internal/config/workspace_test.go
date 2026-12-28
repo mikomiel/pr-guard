@@ -1,6 +1,7 @@
 package config
 
 import (
+	"reflect"
 	"strconv"
 	"testing"
 )
@@ -39,5 +40,77 @@ func TestWorkspaceKeys(t *testing.T) {
 	for _, value := range []string{`7`, `"-a"`} {
 		refused(head+kind+at+token+entry+repo+"target_branch = "+value,
 			"key target_branch in entry 1 of repositories is not a Git branch name")
+	}
+}
+
+func TestPerRepositoryWorkspaceDir(t *testing.T) {
+	// Valid without [forge] and without top-level workspace_dir.
+	cfg, err := Load(write(t, "version = 1\nstate_dir = \"/synthetic/state\"\nprincipal = \"agent\"\n"+
+		"[[repositories]]\nalias = \"alpha\"\nworkspace_dir = \"/synthetic/work\"\n"+
+		"[[repositories]]\nalias = \"beta\"\nworkspace_dir = \"/synthetic/work-2\"\n"+
+		"[[repositories]]\nalias = \"shared\"\nworkspace_dir = \"/synthetic/work\"\n"))
+	if err != nil {
+		t.Fatalf("without forge: %v", err)
+	}
+	if !cfg.HasWorkspaceDir() || cfg.WorkspaceDirFor("alpha") != "/synthetic/work" ||
+		cfg.WorkspaceDirFor("beta") != "/synthetic/work-2" || cfg.WorkspaceDirFor("other") != "" {
+		t.Fatalf("unexpected lookup: %+v", cfg)
+	}
+	wantDirs := map[string]string{"alpha": "/synthetic/work", "beta": "/synthetic/work-2", "shared": "/synthetic/work"}
+	if !reflect.DeepEqual(cfg.WorkspaceDirs(), wantDirs) {
+		t.Fatalf("WorkspaceDirs=%v, want %v", cfg.WorkspaceDirs(), wantDirs)
+	}
+
+	// Mix of top-level default, override, repo matching top-level, and inherited default.
+	cfg, err = Load(write(t, "version = 1\nstate_dir = \"/synthetic/state\"\nworkspace_dir = \"/synthetic/def\"\n"+
+		"principal = \"agent\"\n[forge]\n"+kind+at+token+
+		"[[repositories]]\nalias = \"alpha\"\nrepository = \"owner/alpha\"\nworkspace_dir = \"/synthetic/a\"\n"+
+		"[[repositories]]\nalias = \"same\"\nrepository = \"owner/same\"\nworkspace_dir = \"/synthetic/def\"\n"+
+		"[[repositories]]\nalias = \"inherit\"\nrepository = \"owner/inherit\"\n"))
+	if err != nil {
+		t.Fatalf("mixed: %v", err)
+	}
+	if !cfg.HasWorkspaceDir() || cfg.WorkspaceDirFor("alpha") != "/synthetic/a" ||
+		cfg.WorkspaceDirFor("same") != "/synthetic/def" || cfg.WorkspaceDirFor("inherit") != "/synthetic/def" ||
+		cfg.WorkspaceDirFor("missing") != "/synthetic/def" {
+		t.Fatalf("unexpected mixed lookup: %+v", cfg)
+	}
+	wantMixed := map[string]string{"alpha": "/synthetic/a", "same": "/synthetic/def"}
+	if !reflect.DeepEqual(cfg.WorkspaceDirs(), wantMixed) {
+		t.Fatalf("WorkspaceDirs=%v, want %v", cfg.WorkspaceDirs(), wantMixed)
+	}
+
+	// Config with no workspace_dir at all.
+	cfg, err = Load(write(t, "version = 1\nstate_dir = \"/synthetic/state\"\n"))
+	if err != nil || cfg.HasWorkspaceDir() || cfg.WorkspaceDirs() != nil || cfg.WorkspaceDirFor("alpha") != "" {
+		t.Fatalf("empty workspace dirs: %+v, %v", cfg, err)
+	}
+
+	refused := func(content, want string) {
+		t.Helper()
+		if cfg, err := Load(write(t, content)); cfg != nil || err == nil || err.Error() != want {
+			t.Errorf("%q: %+v, %v (want %q)", content, cfg, err, want)
+		}
+	}
+	const repoBase = "version = 1\nstate_dir = \"/synthetic/state\"\n[[repositories]]\nalias = \"alpha\"\nworkspace_dir = "
+	for _, value := range []string{`7`, `""`, `"rel"`, `"/a/"`, `"/a/../b"`, `"/a\u0000"`} {
+		refused(repoBase+value,
+			"key workspace_dir in entry 1 of repositories must be an absolute path without . or .. parts and without a trailing separator")
+	}
+	for _, dir := range []string{"/synthetic/state", "/synthetic/state/work", "/synthetic", "/"} {
+		refused(repoBase+strconv.Quote(dir),
+			"key workspace_dir in entry 1 of repositories must not be equal to, inside or around state_dir")
+	}
+	const withTop = "version = 1\nworkspace_dir = \"/synthetic/work\"\n[[repositories]]\nalias = \"alpha\"\nworkspace_dir = "
+	for _, dir := range []string{"/synthetic/work/sub", "/synthetic", "/"} {
+		refused(withTop+strconv.Quote(dir),
+			"key workspace_dir in entry 1 of repositories must not be inside or around workspace_dir")
+	}
+	const withEarlier = "version = 1\n" +
+		"[[repositories]]\nalias = \"alpha\"\nworkspace_dir = \"/synthetic/a\"\n" +
+		"[[repositories]]\nalias = \"beta\"\nworkspace_dir = "
+	for _, dir := range []string{"/synthetic/a/b", "/synthetic"} {
+		refused(withEarlier+strconv.Quote(dir),
+			"key workspace_dir in entry 2 of repositories must not be inside or around another repository's workspace_dir")
 	}
 }

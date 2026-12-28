@@ -27,7 +27,7 @@ func preview(ctx context.Context, cfg *config.Config, req request) (contract.Res
 	if jsonv2.Unmarshal(req.Arguments, &args) != nil {
 		return contract.Response{}, errRequest
 	}
-	if cfg.StateDir == "" || cfg.WorkspaceDir == "" || cfg.Principal == "" {
+	if cfg.StateDir == "" || !cfg.HasWorkspaceDir() || cfg.Principal == "" {
 		return refuse("preview needs state_dir, workspace_dir and principal"), nil
 	}
 	git, err := newGit()
@@ -36,7 +36,7 @@ func preview(ctx context.Context, cfg *config.Config, req request) (contract.Res
 	}
 	ctx, cancel := context.WithTimeout(ctx, readLimit)
 	defer cancel()
-	view, err := workspace.Look(cfg.StateDir, cfg.WorkspaceDir, cfg.Principal, args.Handle)
+	view, err := workspace.LookIn(cfg.StateDir, workspaceRoots(cfg), cfg.Principal, args.Handle)
 	if err != nil {
 		return refusedPreview(err), nil
 	}
