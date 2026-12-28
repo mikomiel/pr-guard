@@ -96,6 +96,9 @@ func OpenExistingRoot(path string) (*os.Root, error) {
 	}
 	parent, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, fs.ErrNotExist
+		}
 		return nil, errIO
 	}
 	defer parent.Close()
@@ -109,6 +112,9 @@ func OpenExistingRoot(path string) (*os.Root, error) {
 	}
 	root, err := parent.OpenRoot(name)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, fs.ErrNotExist
+		}
 		return nil, errIO
 	}
 	if info, err := root.Stat("."); err != nil || !trusted(info) {

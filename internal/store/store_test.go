@@ -455,12 +455,24 @@ func TestOpenWhileRemoved(t *testing.T) {
 
 func TestOpenExistingRoot(t *testing.T) {
 	base := t.TempDir()
-	missing := filepath.Join(base, "missing")
-	if root, err := OpenExistingRoot(missing); !errors.Is(err, fs.ErrNotExist) || root != nil {
-		t.Fatalf("missing: %v, %v", root, err)
+	missingParent := filepath.Join(base, "missing-parent")
+	for _, missing := range []string{filepath.Join(base, "missing"), filepath.Join(missingParent, "work")} {
+		if root, err := OpenExistingRoot(missing); !errors.Is(err, fs.ErrNotExist) || root != nil {
+			t.Fatalf("missing %s: %v, %v", missing, root, err)
+		}
+		if _, err := os.Lstat(missing); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("missing directory %s was created: %v", missing, err)
+		}
 	}
-	if _, err := os.Lstat(missing); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("missing directory was created: %v", err)
+	if _, err := os.Lstat(missingParent); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing parent directory %s was created: %v", missingParent, err)
+	}
+	file := filepath.Join(base, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if root, err := OpenExistingRoot(filepath.Join(file, "work")); !errors.Is(err, errIO) || root != nil {
+		t.Fatalf("non-directory parent: %v, %v", root, err)
 	}
 
 	dir := filepath.Join(base, "dir")

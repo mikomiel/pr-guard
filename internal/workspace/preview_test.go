@@ -164,13 +164,19 @@ func TestPreviewPublished(t *testing.T) {
 func TestWorkspaceRootValidationAndFIFO(t *testing.T) {
 	t.Run("missing workspace_dir on Lanes is not created", func(t *testing.T) {
 		f := newCreate(t)
-		missing := filepath.Join(filepath.Dir(f.state), "never-created")
-		lanes, err := Lanes(f.state, missing, f.setup.Principal, testLabel)
-		if err != nil || len(lanes) != 0 {
-			t.Fatalf("lanes: %+v, %v", lanes, err)
-		}
-		if _, err := os.Lstat(missing); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("missing workspace_dir was created: %v", err)
+		top := filepath.Join(filepath.Dir(f.state), "never-created")
+		missingParent := filepath.Join(filepath.Dir(f.state), "missing-parent")
+		for _, tc := range []struct{ dir, check string }{
+			{top, top},
+			{filepath.Join(missingParent, "work"), missingParent},
+		} {
+			lanes, err := Lanes(f.state, tc.dir, f.setup.Principal, testLabel)
+			if err != nil || len(lanes) != 0 {
+				t.Fatalf("lanes %s: %+v, %v", tc.dir, lanes, err)
+			}
+			if _, err := os.Lstat(tc.check); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("missing workspace_dir %s was created: %v", tc.check, err)
+			}
 		}
 	})
 
