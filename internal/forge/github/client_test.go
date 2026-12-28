@@ -169,14 +169,17 @@ func TestReplies(t *testing.T) {
 	for name, test := range map[string]struct {
 		answer answer
 		want   error
+		not    []error
 	}{
-		"bad token":      {answer{code: 401}, forge.ErrNotPermitted},
-		"forbidden":      {answer{code: 403, header: map[string]string{"X-RateLimit-Remaining": "4999"}}, forge.ErrNotPermitted},
-		"too many":       {answer{code: 429}, forge.ErrRateLimited},
-		"old version":    {answer{code: 410}, forge.ErrInvalid},
-		"not JSON":       {answer{body: "<" + text}, forge.ErrInvalid},
-		"accepted":       {answer{code: 202, body: "{}"}, forge.ErrInvalid},
-		"duplicate name": {answer{body: `{"number":7,"number":7}`}, forge.ErrInvalid},
+		"bad token":       {answer{code: 401}, forge.ErrUnauthorized, nil},
+		"forbidden":       {answer{code: 403, header: map[string]string{"X-RateLimit-Remaining": "4999"}}, forge.ErrNotPermitted, []error{forge.ErrUnauthorized, forge.ErrRateLimited}},
+		"rate limit 403":  {answer{code: 403, header: map[string]string{"X-RateLimit-Remaining": "0"}}, forge.ErrRateLimited, []error{forge.ErrNotPermitted}},
+		"retry-after 403": {answer{code: 403, header: map[string]string{"Retry-After": "60"}}, forge.ErrRateLimited, []error{forge.ErrNotPermitted}},
+		"too many":        {answer{code: 429}, forge.ErrRateLimited, nil},
+		"old version":     {answer{code: 410}, forge.ErrInvalid, nil},
+		"not JSON":        {answer{body: "<" + text}, forge.ErrInvalid, nil},
+		"accepted":        {answer{code: 202, body: "{}"}, forge.ErrInvalid, nil},
+		"duplicate name":  {answer{body: `{"number":7,"number":7}`}, forge.ErrInvalid, nil},
 	} {
 		if test.answer.code != 0 {
 			test.answer.body = text
@@ -186,6 +189,14 @@ func TestReplies(t *testing.T) {
 		if !errors.Is(err, test.want) {
 			t.Errorf("%s: %v", name, err)
 			continue
+		}
+		if name == "bad token" && !errors.Is(err, forge.ErrNotPermitted) {
+			t.Errorf("%s: does not match ErrNotPermitted: %v", name, err)
+		}
+		for _, wrong := range test.not {
+			if errors.Is(err, wrong) {
+				t.Errorf("%s: unexpectedly matched %v: %v", name, wrong, err)
+			}
 		}
 		for _, hidden := range []string{text, secret, "owner", "127.0.0.1"} {
 			if strings.Contains(err.Error(), hidden) {

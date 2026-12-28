@@ -14,6 +14,9 @@ import (
 var (
 	ErrNotFound     = errors.New("not found on the forge, or hidden")
 	ErrNotPermitted = errors.New("the forge does not permit this")
+	// ErrUnauthorized is an ErrNotPermitted for HTTP 401 responses, separating
+	// expired or invalid credentials from HTTP 403 permission denials.
+	ErrUnauthorized = fmt.Errorf("unauthorized: %w", ErrNotPermitted)
 	ErrUnavailable  = errors.New("the forge is not available")
 	ErrInvalid      = errors.New("the answer of the forge is not valid")
 	// ErrTooLarge is an ErrInvalid for a response body or list that exceeds the driver limit.
