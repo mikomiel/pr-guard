@@ -50,8 +50,8 @@ func TestChecks(t *testing.T) {
 		}
 	}
 
-	// 180 seconds: each check twice and the scan three times.
-	full := check("scan", "") + check("other", "timeout_seconds=45") + repository("checks=[\"scan\",\"other\"]\nsecret_scan=\"scan\"")
+	// 180 seconds: each check once and the scan twice.
+	full := check("scan", "") + check("other", "timeout_seconds=120") + repository("checks=[\"scan\",\"other\"]\nsecret_scan=\"scan\"")
 	if _, err := Load(write(t, withForge+full)); err != nil {
 		t.Errorf("the whole time of the checks: %v", err)
 	}
@@ -59,10 +59,10 @@ func TestChecks(t *testing.T) {
 	const (
 		name    = `key name in entry 1 of checks must be a check name of 1 to 100 printable characters, without space at the start or end, and not "off"`
 		absent  = "key command in entry 1 of checks must be a list of arguments that starts with the absolute path of a program"
-		timeout = "key timeout_seconds in entry 1 of checks must be a number from 1 to 90"
+		timeout = "key timeout_seconds in entry 1 of checks must be a number from 1 to 180"
 		names   = "key checks in entry 1 of repositories must be a list of different names from [[checks]]"
 		scan    = `key secret_scan in entry 1 of repositories must be "off" or one of the names in checks of this entry`
-		tooLong = "key checks in entry 1 of repositories: one publication can run each check twice and secret_scan three times; " +
+		tooLong = "key checks in entry 1 of repositories: one publication can run each check once and secret_scan twice; " +
 			"counted so, the time limits add up to more than 180 seconds"
 	)
 	for content, want := range map[string]string{
@@ -84,7 +84,7 @@ func TestChecks(t *testing.T) {
 		"[[checks]]\nname=\"a\"\ncommand=[\"m\"]":                           absent,
 		"[[checks]]\nname=\"a\"\ncommand=[" + quoted + ",\"\\u0000\"]":      absent,
 		check("a", "timeout_seconds=0"):                                     timeout,
-		check("a", "timeout_seconds=91"):                                    timeout,
+		check("a", "timeout_seconds=181"):                                   timeout,
 		check("a", `timeout_seconds="marker"`):                              timeout,
 		two + repository(`checks="secrets"`):                                names,
 		two + repository(`checks=["marker"]`):                               names,
@@ -94,9 +94,10 @@ func TestChecks(t *testing.T) {
 		two + repository("checks=[\"rules\"]\nsecret_scan=\"secrets\""):     scan,
 		two + repository(`secret_scan="Off"`):                               scan,
 		two + repository("secret_scan=true"):                                scan,
-		// 182 seconds without a scan, and 181 with the scan counted three times.
-		two + check("more", "timeout_seconds=31") + repository("checks=[\"secrets\",\"rules\",\"more\"]\nsecret_scan=\"off\""): tooLong,
-		check("scan", "timeout_seconds=31") + check("other", "timeout_seconds=44") +
+		// 181 seconds without a scan (60+60+61), and 181 with the scan counted twice (2*31+119).
+		check("c1", "timeout_seconds=60") + check("c2", "timeout_seconds=60") + check("c3", "timeout_seconds=61") +
+			repository("checks=[\"c1\",\"c2\",\"c3\"]\nsecret_scan=\"off\""): tooLong,
+		check("scan", "timeout_seconds=31") + check("other", "timeout_seconds=119") +
 			repository("checks=[\"scan\",\"other\"]\nsecret_scan=\"scan\""): tooLong,
 	} {
 		cfg, err := Load(write(t, withForge+content))

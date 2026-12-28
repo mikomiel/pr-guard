@@ -445,20 +445,19 @@ func (p *publisher) publishNew(ctx context.Context) contract.Response {
 		record.Title, record.Body, record.Undescribed = texts.Title, texts.Body, true
 	}
 	var refused error
-	judged := false
+	var verdict *publish.Verdict
 	who := p.identity()
 	commit, err := publish.Commit(ctx, p.delivery.Hooks.Git, p.worktree, made, who, who, p.turn.Lock(),
 		func(parent, commit string, entries map[string]string) error {
 			if commit == "" { // HEAD did not move.
 				return p.turn.Store(before, false)
 			}
-			if !judged {
+			if verdict == nil {
 				d := p.delivery
 				d.Commit = commit
-				if refused = publish.Judge(ctx, d); refused != nil {
+				if verdict, refused = publish.Judge(ctx, d); refused != nil {
 					return refused
 				}
-				judged = true
 			}
 			record.Parent, record.Commit, record.Before = parent, commit, entries
 			return p.turn.Store(record, true)
@@ -480,7 +479,7 @@ func (p *publisher) publishNew(ctx context.Context) contract.Response {
 	publishStep("committed")
 
 	d := p.delivery
-	d.Commit, d.Step, d.Created = commit, "the commit", p.turn.BranchCreated
+	d.Commit, d.Judged, d.Step, d.Created = commit, verdict, "the commit", p.turn.BranchCreated
 	tip, err := publish.Push(afterCommit(ctx), d)
 	publishStep("pushed")
 	if err != nil {

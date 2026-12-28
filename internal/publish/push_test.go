@@ -628,24 +628,107 @@ func TestJudge(t *testing.T) {
 	f.check(textScan)
 	before := f.git(f.server, "for-each-ref")
 	var refusal workspace.Refusal
-	if err := Judge(t.Context(), f.d); !errors.As(err, &refusal) || !strings.HasPrefix(err.Error(), "check scan refused:") {
+	if _, err := Judge(t.Context(), f.d); !errors.As(err, &refusal) || !strings.HasPrefix(err.Error(), "check scan refused:") {
 		t.Errorf("err = %v", err)
 	}
 	f.check(passed)
-	if err := Judge(t.Context(), f.d); err != nil {
+	if _, err := Judge(t.Context(), f.d); err != nil {
 		t.Error(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), pushLimit)
 	defer cancel()
-	if err := Judge(ctx, f.d); !errors.Is(err, ErrNoTime) {
+	if _, err := Judge(ctx, f.d); !errors.Is(err, ErrNoTime) {
 		t.Errorf("no time: %v", err)
 	}
 	if after := f.git(f.server, "for-each-ref"); after != before {
 		t.Error("a ref moved:", after)
 	}
 	f.d.Commit = tip
-	if err := Judge(t.Context(), f.d); err != nil {
+	if _, err := Judge(t.Context(), f.d); err != nil {
 		t.Errorf("nothing new: %v", err)
+	}
+}
+
+func TestPushReusesJudgeVerdict(t *testing.T) {
+	countRuns := func(path string) int {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return 0
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Count(string(raw), "\n")
+	}
+
+	f := newPush(t)
+	runs := filepath.Join(f.root, "runs")
+	f.check(`echo 1 >>'` + runs + `'; ` + passed)
+	f.d.Commit = f.commit("b", "two\n")
+	f.fetch()
+
+	v, err := Judge(t.Context(), f.d)
+	if err != nil {
+		t.Fatalf("Judge: %v", err)
+	}
+	if got := countRuns(runs); got != 1 {
+		t.Fatalf("after Judge runs=%d, want 1", got)
+	}
+
+	// Matching Verdict avoids re-running checks during Push.
+	f.d.Judged = v
+	if tip, err := Push(t.Context(), f.d); err != nil || tip != f.d.Commit {
+		t.Fatalf("Push: tip=%q err=%v", tip, err)
+	}
+	if got := countRuns(runs); got != 1 {
+		t.Fatalf("after Push with verdict runs=%d, want 1", got)
+	}
+
+	// Mismatched delivery fields fail closed (judged returns false).
+	commits := []string{f.d.Commit}
+	if !f.d.judged(commits) {
+		t.Fatal("expected matching verdict to be accepted")
+	}
+	changedName := f.d
+	changedName.Checks = cloneChecks(f.d.Checks)
+	changedName.Checks[0].Name = "other"
+	if changedName.judged(commits) {
+		t.Error("expected changed check name to invalidate verdict")
+	}
+	changedTarget := f.d
+	changedTarget.Target = strings.Repeat("1", 40)
+	if changedTarget.judged(commits) {
+		t.Error("expected changed target to invalidate verdict")
+	}
+	changedRepo := f.d
+	changedRepo.Hooks.Repo = filepath.Join(f.root, "other.git")
+	if changedRepo.judged(commits) {
+		t.Error("expected changed repo to invalidate verdict")
+	}
+
+	// Fresh commit with stale verdict re-runs checks.
+	f.d.Expected = f.d.Commit
+	f.d.Commit = f.commit("c", "three\n")
+	f.fetch()
+	f.d.Judged = v
+	if tip, err := Push(t.Context(), f.d); err != nil || tip != f.d.Commit {
+		t.Fatalf("Push stale verdict: tip=%q err=%v", tip, err)
+	}
+	if got := countRuns(runs); got != 2 {
+		t.Fatalf("after Push with stale verdict runs=%d, want 2", got)
+	}
+
+	// Retry with nil verdict re-runs checks.
+	f.d.Expected = f.d.Commit
+	f.d.Commit = f.commit("d", "four\n")
+	f.fetch()
+	f.d.Judged = nil
+	if tip, err := Push(t.Context(), f.d); err != nil || tip != f.d.Commit {
+		t.Fatalf("Push nil verdict: tip=%q err=%v", tip, err)
+	}
+	if got := countRuns(runs); got != 3 {
+		t.Fatalf("after Push with nil verdict runs=%d, want 3", got)
 	}
 }
 

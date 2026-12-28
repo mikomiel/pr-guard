@@ -1216,12 +1216,12 @@ secret_scan = "secrets"
 | --- | --- |
 | `checks.name` | Required. A check name that no other entry has, 1 to 100 printable characters, without space at the start or end, and not `off`. |
 | `checks.command` | Required. A list of arguments. The first one is the absolute path of the program. No shell runs it. pr-guard does not test the program when it reads the file. |
-| `checks.timeout_seconds` | The time limit, from 1 to 90. The default is 30. |
+| `checks.timeout_seconds` | The time limit, from 1 to 180. The default is 30. |
 
-One publication can run each check twice, and `secret_scan` three times, or four times
+One publication can run each check once on the commit, and `secret_scan` twice, or three times
 with a [text command](#text-command). Counted so, the time limits of the checks of one
 repository must add up to at most 180 seconds. So a scan with the default of 30 seconds
-leaves 90 seconds, which is one other check of 45 seconds.
+leaves 120 seconds for other checks.
 
 The built-in backend gives each write 9 minutes and 30 seconds. That is less than the
 adapter's 10 minutes, so the backend answers itself. No push starts if the rest of this
@@ -1411,9 +1411,9 @@ Without `text`, the title, body and inputs of the request are used as they are.
 
 In the [sum of 180 seconds](#checks), the limit of the text command counts twice: it runs
 before the commit and again for the new head. With a text command, the limit of
-`secret_scan` counts four times, because the scan also judges the second answer. So
-the defaults of 30 seconds for both add up to 180, and leave no time for another check.
-The example has 140.
+`secret_scan` counts three times, because the scan also judges both answers. So
+the defaults of 30 seconds for both add up to 150, and leave 30 seconds for another check.
+The example has 120.
 
 The command starts like a [check](#checks), with the same environment and rules, in an
 empty directory. It is not a sandbox either. stdin is one JSON object, here wrapped:

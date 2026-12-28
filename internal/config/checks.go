@@ -31,9 +31,10 @@ const (
 	// The checks and the text command of one publication get the rest, 3m. They
 	// must leave the time of the push and of one read before and after it.
 	checksLimit = WriteLimit - PushLimit - 2*ReadLimit - writeMargin
-	// A publication runs each check before the commit and before the push.
-	// parseScan adds the runs on the texts.
-	checkRuns = 2
+	// Commit checks run once per publication: in Judge before moving HEAD (reused
+	// by Push on the identical commit) or once in Push on a retry. parseScan adds
+	// the runs on the texts.
+	checkRuns = 1
 )
 
 const defaultCheckTime = 30 * time.Second
@@ -154,11 +155,11 @@ func parseScan(entry map[string]any, where string, checks []Check, r *Repository
 		}
 	}
 	if total > checksLimit && r.Text != "" {
-		return fmt.Errorf("key text%s: one publication can run text and each check twice and secret_scan four times; "+
+		return fmt.Errorf("key text%s: one publication can run text twice, each check once and secret_scan three times; "+
 			"counted so, the time limits add up to more than %d seconds", where, int(checksLimit/time.Second))
 	}
 	if total > checksLimit {
-		return fmt.Errorf("key checks%s: one publication can run each check twice and secret_scan three times; "+
+		return fmt.Errorf("key checks%s: one publication can run each check once and secret_scan twice; "+
 			"counted so, the time limits add up to more than %d seconds", where, int(checksLimit/time.Second))
 	}
 	return nil

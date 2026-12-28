@@ -14,8 +14,8 @@ func TestText(t *testing.T) {
 		return Load(write(t, withForge+checks+"[[repositories]]\nalias=\"a\"\nrepository=\"o/n\"\n"+rest))
 	}
 	const scan = "checks=[\"scan\"]\nsecret_scan=\"scan\"\ntext=\"writer\""
-	// Four scans of 30 and two runs of 30 are the 180 seconds.
-	cfg, err := load(check("scan", "30")+check("writer", "30"), scan)
+	// Three scans of 40 and two runs of 30 are the 180 seconds.
+	cfg, err := load(check("scan", "40")+check("writer", "30"), scan)
 	if err != nil || cfg.Repositories[0].Text != "writer" {
 		t.Fatalf("%+v, %v", cfg, err)
 	}
@@ -25,7 +25,7 @@ func TestText(t *testing.T) {
 
 	const (
 		name    = "key text in entry 1 of repositories must be a name from [[checks]] that is not in checks of this entry"
-		tooLong = "key text in entry 1 of repositories: one publication can run text and each check twice and secret_scan four times; " +
+		tooLong = "key text in entry 1 of repositories: one publication can run text twice, each check once and secret_scan three times; " +
 			"counted so, the time limits add up to more than 180 seconds"
 	)
 	two := check("scan", "20") + check("writer", "30")
@@ -34,8 +34,8 @@ func TestText(t *testing.T) {
 		{two, `text=""`, name},
 		{two, `text=["writer"]`, name},
 		{two, "checks=[\"writer\"]\ntext=\"writer\"", name},
-		{check("scan", "30") + check("writer", "31"), scan, tooLong},
-		{check("scan", "31") + check("writer", "30"), scan, tooLong},
+		{check("scan", "40") + check("writer", "31"), scan, tooLong},
+		{check("scan", "41") + check("writer", "30"), scan, tooLong},
 	} {
 		cfg, err := load(test.checks, test.rest)
 		if cfg != nil || err == nil || err.Error() != test.want {

@@ -132,7 +132,8 @@ func (p *publisher) bring(ctx context.Context, s settled, pull int64, head strin
 		}
 		delivery = p.delivery
 		delivery.Commit, delivery.Expected = move.Commit, s.tip
-		if err := publish.Judge(ctx, delivery); err != nil {
+		verdict, err := publish.Judge(ctx, delivery)
+		if err != nil {
 			res := notSent(err)
 			// The commit is in the workspace already, so a repeat gets the same.
 			if res.Reason == contract.RequirementsNotMet && p.turn.Unpushed() == head {
@@ -141,6 +142,7 @@ func (p *publisher) bring(ctx context.Context, s settled, pull int64, head strin
 			}
 			return res
 		}
+		delivery.Judged = verdict
 	}
 	if err := p.turn.Merge(ctx, s.git, move); err != nil {
 		if errors.As(err, &blocked) {

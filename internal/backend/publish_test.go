@@ -1118,6 +1118,80 @@ func TestPublishRefusedPush(t *testing.T) {
 	}
 }
 
+func TestPublishAndRefreshRunCommitChecksOnce(t *testing.T) {
+	lines := func(path string) int {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			return 0
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Count(string(raw), "\n")
+	}
+	reset := func(paths ...string) {
+		for _, p := range paths {
+			os.Remove(p)
+		}
+	}
+
+	f := newPublishing(t)
+	scanCount := filepath.Join(f.root, "scan.count")
+	ruleCount := filepath.Join(f.root, "rule.count")
+	f.script("scan", `echo 1 >>'`+scanCount+`'; if grep -rq secret commits files; then echo '{"version":1,"result":"refused","text":"x"}'
+else echo '{"version":1,"result":"passed"}'; fi`)
+	f.script("rule", `echo 1 >>'`+ruleCount+`'; if grep -rq forbidden files; then echo '{"version":1,"result":"refused","text":"a rule"}'
+elif grep -rq broken files; then exit 7; else echo '{"version":1,"result":"passed"}'; fi`)
+
+	// Normal publish runs rule once (commit) and scan twice (ScanTexts + Judge).
+	f.published(f.publish("one", f.request()))
+	if got := lines(ruleCount); got != 1 {
+		t.Fatalf("publish rule count=%d, want 1", got)
+	}
+	if got := lines(scanCount); got != 2 {
+		t.Fatalf("publish scan count=%d, want 2", got)
+	}
+
+	// Non-conflicting refresh runs each commit check once.
+	reset(scanCount, ruleCount)
+	f.put(filepath.Join(f.root, "seed", "other.txt"), "upstream\n")
+	f.git("-C", "seed", "add", "other.txt")
+	f.git("-C", "seed", "commit", "--quiet", "-m", "upstream")
+	f.git("-C", "seed", "push", "--quiet", "../owner/name.git", "main")
+	want(t, call(t, f.loaded(), "one", "refresh", `{"handle":"`+f.handle+`"}`), `"outcome":"ok"`)
+	if got := lines(ruleCount); got != 1 {
+		t.Fatalf("refresh rule count=%d, want 1", got)
+	}
+	if got := lines(scanCount); got != 1 {
+		t.Fatalf("refresh scan count=%d, want 1", got)
+	}
+
+	// Retry via finish() keeps Judged nil and re-runs every check fresh.
+	f2 := newPublishing(t)
+	scanCount2 := filepath.Join(f2.root, "scan.count")
+	ruleCount2 := filepath.Join(f2.root, "rule.count")
+	f2.script("scan", `echo 1 >>'`+scanCount2+`'; echo '{"version":1,"result":"passed"}'`)
+	f2.script("rule", `echo 1 >>'`+ruleCount2+`'; echo '{"version":1,"result":"passed"}'`)
+	t.Cleanup(func() { afterCommit = func(ctx context.Context) context.Context { return ctx } })
+	afterCommit = func(ctx context.Context) context.Context {
+		ctx, cancel := context.WithTimeout(ctx, config.PushLimit)
+		t.Cleanup(cancel)
+		return ctx
+	}
+	r := f2.request()
+	want(t, f2.publish("one", r), `"reason":"backend_unavailable"`, "Publish it with empty paths")
+	reset(scanCount2, ruleCount2)
+	afterCommit = func(ctx context.Context) context.Context { return ctx }
+	f2.published(f2.publish("one", finishing(r)))
+	if got := lines(ruleCount2); got != 1 {
+		t.Fatalf("retry rule count=%d, want 1", got)
+	}
+	if got := lines(scanCount2); got != 2 {
+		t.Fatalf("retry scan count=%d, want 2", got)
+	}
+}
+
 func TestPerRepositoryWorkspaceDirPublishRefreshHold(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
