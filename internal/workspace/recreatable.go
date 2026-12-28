@@ -1,7 +1,10 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/mikomiel/pr-guard/internal/gitcmd"
 )
@@ -45,7 +49,8 @@ func (j *retiring) ignored(ctx context.Context, repo gitcmd.Repo, name string) e
 // A directory in ignored ends with "/". Git can name one that has only ignored
 // files and also each file in it, so uncovered looks into every directory. A nested
 // repository and a directory that cannot be read or emptied are an error, also if
-// list covers them. So is a file with the name of a credential file, at any depth.
+// list covers them. So is a file with the name of a credential file, at any depth,
+// except a regular .pem file of valid public X.509 certificates or public keys.
 func uncovered(ctx context.Context, root *os.Root, list, ignored []string) ([]string, error) {
 	type place struct {
 		name    string
@@ -64,7 +69,13 @@ func uncovered(ctx context.Context, root *os.Root, list, ignored []string) ([]st
 		case !covered:
 			found = append(found, name)
 		case credential(name):
-			return blocked("an ignored file has the name of a credential file, move or delete it", []string{name})
+			ok, err := publicPEM(root, name)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return blocked("an ignored file has the name of a credential file, move or delete it", []string{name})
+			}
 		}
 		return nil
 	}
@@ -128,6 +139,128 @@ func covers(list []string, name string) bool {
 		}
 		return slices.Contains(parts, entry)
 	})
+}
+
+const maxPublicPEMBytes = 2 << 20
+
+// publicPEM reports whether name inside root is a regular .pem file of at most
+// maxPublicPEMBytes containing only valid public X.509 CERTIFICATE or PUBLIC KEY
+// PEM blocks. Symlinks, special files, and private material always return false.
+func publicPEM(root *os.Root, name string) (bool, error) {
+	if !strings.EqualFold(path.Ext(path.Base(name)), ".pem") {
+		return false, nil
+	}
+	info, err := root.Lstat(name)
+	if err != nil {
+		return false, errChanged
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxPublicPEMBytes {
+		return false, nil
+	}
+	// Without O_NONBLOCK, a FIFO that replaced the file could block.
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, errChanged
+	}
+	if err != nil {
+		return false, nil
+	}
+	defer f.Close()
+	if now, err := f.Stat(); err != nil || !now.Mode().IsRegular() || !os.SameFile(info, now) {
+		return false, errChanged
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxPublicPEMBytes+1))
+	if err != nil || len(raw) == 0 || len(raw) > maxPublicPEMBytes {
+		return false, nil
+	}
+	return isPublicPEMBundle(raw), nil
+}
+
+// isPublicPEMBundle accepts only UTF-8 text consisting of one or more valid
+// CERTIFICATE or PUBLIC KEY PEM blocks (without PEM headers) plus optional
+// blank lines, # comments, and printable ASCII CA bundle label/underline pairs.
+func isPublicPEMBundle(raw []byte) bool {
+	if !utf8.Valid(raw) {
+		return false
+	}
+	var (
+		inBlock         bool
+		expectUnderline bool
+		kind            string
+		count           int
+		blockBuf        bytes.Buffer
+	)
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		line = strings.TrimRight(line, "\r")
+		trimmed := strings.TrimSpace(line)
+		upper := strings.ToUpper(trimmed)
+		if inBlock {
+			if strings.Contains(upper, "-----BEGIN") {
+				return false
+			}
+			blockBuf.WriteString(line)
+			blockBuf.WriteByte('\n')
+			if line == "-----END "+kind+"-----" {
+				block, rest := pem.Decode(blockBuf.Bytes())
+				if block == nil || len(bytes.TrimSpace(rest)) != 0 || block.Type != kind || len(block.Headers) != 0 {
+					return false
+				}
+				switch kind {
+				case "CERTIFICATE":
+					if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+						return false
+					}
+				case "PUBLIC KEY":
+					if _, err := x509.ParsePKIXPublicKey(block.Bytes); err != nil {
+						return false
+					}
+				default:
+					return false
+				}
+				count++
+				inBlock, kind = false, ""
+				blockBuf.Reset()
+			}
+			continue
+		}
+		if expectUnderline {
+			if len(trimmed) < 3 || strings.Trim(trimmed, "=") != "" {
+				return false
+			}
+			expectUnderline = false
+			continue
+		}
+		switch {
+		case line == "-----BEGIN CERTIFICATE-----":
+			inBlock, kind = true, "CERTIFICATE"
+			blockBuf.WriteString(line)
+			blockBuf.WriteByte('\n')
+		case line == "-----BEGIN PUBLIC KEY-----":
+			inBlock, kind = true, "PUBLIC KEY"
+			blockBuf.WriteString(line)
+			blockBuf.WriteByte('\n')
+		case strings.Contains(upper, "-----BEGIN"), strings.Contains(upper, "-----END"), strings.Contains(upper, "PRIVATE"):
+			return false
+		case trimmed == "", strings.HasPrefix(trimmed, "#"):
+		case isBundleLabel(trimmed):
+			expectUnderline = true
+		default:
+			return false
+		}
+	}
+	return !inBlock && !expectUnderline && count >= 1
+}
+
+func isBundleLabel(line string) bool {
+	if len(line) == 0 || len(line) > 200 {
+		return false
+	}
+	for i := range len(line) {
+		if line[i] < ' ' || line[i] > '~' {
+			return false
+		}
+	}
+	return true
 }
 
 // removable returns an error if the removal would stop at the directory, with a

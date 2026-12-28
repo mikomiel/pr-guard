@@ -542,9 +542,13 @@ case counts. No archive has these files, also with `discard`.
 The setting is only for files that Git ignores. Tracked, changed and untracked files stay
 work, also in a listed directory. These stop the removal although they are listed:
 
-- an ignored file with the [name of a credential file](#discard-the-work). Many packages
-  bring one, for example `cacert.pem` in a Python environment. Delete such a directory
-  by hand first;
+- an ignored file with the [name of a credential file](#discard-the-work). Inside a
+  `recreatable` entry, a regular `.pem` file of at most 2 MiB is allowed when it contains
+  only valid X.509 `CERTIFICATE` or `PUBLIC KEY` PEM blocks (without PEM headers), with
+  optional blank lines, `#` comments, or printable ASCII CA bundle headers followed by `===`
+  underlines (such as `certifi/cacert.pem` in a Python environment). Symlinks, special
+  files, malformed or non-PEM `.pem` files, private keys (`.key`, `PRIVATE KEY` PEMs,
+  `.p12`, `.pfx`), `.env` files, and other credential names still stop the removal;
 - a nested Git repository, which can have work of its own. pr-guard knows it by its
   `.git`, so it does not find a bare repository;
 - a directory that pr-guard cannot read, or that its owner may not write.
