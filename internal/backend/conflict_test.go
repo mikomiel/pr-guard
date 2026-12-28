@@ -170,6 +170,87 @@ func TestCrossHostConflictOnForgejo(t *testing.T) {
 	}
 }
 
+func TestConflictRejectsUntrustedStateDir(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*holding, *testing.T)
+	}{
+		{
+			name: "symlinked state_dir (no principal)",
+			setup: func(f *holding, t *testing.T) {
+				link := filepath.Join(t.TempDir(), "state-link")
+				if err := os.Symlink(f.fixture.state, link); err != nil {
+					t.Fatal(err)
+				}
+				f.replace(`state_dir = "`+f.fixture.state+`"`, `state_dir = "`+link+`"`)
+				f.replace(`principal = "agent"`+"\n", "")
+			},
+		},
+		{
+			name: "symlinked state_dir (with principal)",
+			setup: func(f *holding, t *testing.T) {
+				link := filepath.Join(t.TempDir(), "state-link")
+				if err := os.Symlink(f.fixture.state, link); err != nil {
+					t.Fatal(err)
+				}
+				f.replace(`state_dir = "`+f.fixture.state+`"`, `state_dir = "`+link+`"`)
+			},
+		},
+		{
+			name: "group-writable state_dir (no principal)",
+			setup: func(f *holding, t *testing.T) {
+				if err := os.Chmod(f.fixture.state, 0o770); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { os.Chmod(f.fixture.state, 0o700) })
+				f.replace(`principal = "agent"`+"\n", "")
+			},
+		},
+		{
+			name: "group-writable clones dir (no principal)",
+			setup: func(f *holding, t *testing.T) {
+				clones := filepath.Join(f.fixture.state, "clones")
+				if err := os.Chmod(clones, 0o770); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { os.Chmod(clones, 0o700) })
+				f.replace(`principal = "agent"`+"\n", "")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newConflicting(t, true)
+			f.git("-C", "owner/name.git", "update-ref", "refs/pull/1/head", f.head)
+			var told bytes.Buffer
+			old := diagnostics
+			t.Cleanup(func() { diagnostics = old })
+			diagnostics = &told
+			tc.setup(f, t)
+			cfg := f.loaded()
+			_, token, err := connect(t.Context(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := f.requests.Load()
+			if planConflict(t.Context(), cfg, cfg.Repositories[0], 1, f.head, "", token) {
+				t.Error("planned conflict in untrusted state_dir")
+			}
+			if got := f.requests.Load(); got != before {
+				t.Errorf("requests=%d, want %d (Git ran against untrusted state_dir)", got, before)
+			}
+			if want := "pr-guard: backend: cannot plan the merge of the target branch\n"; told.String() != want {
+				t.Errorf("told %q, want %q", told.String(), want)
+			}
+			told.Reset()
+			lastPlan.failed = time.Time{}
+			f.noStep()
+			if want := "pr-guard: backend: cannot plan the merge of the target branch\n"; told.String() != want {
+				t.Errorf("noStep told %q, want %q", told.String(), want)
+			}
+		})
+	}
+}
+
 // A wait plans again only for a new commit, and not soon after a failure.
 func TestConflictPlans(t *testing.T) {
 	f := newConflicting(t, false)

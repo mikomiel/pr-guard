@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/config"
@@ -15,6 +14,7 @@ import (
 	"github.com/mikomiel/pr-guard/internal/hook"
 	"github.com/mikomiel/pr-guard/internal/publish"
 	"github.com/mikomiel/pr-guard/internal/secret"
+	"github.com/mikomiel/pr-guard/internal/store"
 	"github.com/mikomiel/pr-guard/internal/workspace"
 )
 
@@ -30,10 +30,7 @@ var lastPlan struct {
 	failed       time.Time
 }
 
-var (
-	errNoTarget = errors.New("the forge has no target branch")
-	errNoClone  = errors.New("cannot use the private clone")
-)
+var errNoTarget = errors.New("the forge has no target branch")
 
 // plannable reports whether a plan can say more than the forge. Forgejo does not
 // say why it does not call a pull request mergeable.
@@ -77,8 +74,13 @@ func plan(ctx context.Context, cfg *config.Config, repository config.Repository,
 	clone := workspace.Clone(cfg.StateDir, repository.Alias)
 	remote := workspace.Remote{Alias: repository.Alias, URL: workspace.CloneURL(cfg.Forge.URL, repository.Repository),
 		Branch: repository.TargetBranch, Token: token}
+	clones, err := store.Open(cfg.StateDir, "clones")
+	if err != nil {
+		return err
+	}
+	clones.Close()
 	var target string
-	switch info, err := os.Lstat(clone.Dir); {
+	switch root, err := store.OpenExistingRoot(clone.Dir); {
 	case errors.Is(err, fs.ErrNotExist):
 		if clone, target, err = workspace.FetchTarget(ctx, git, cfg.StateDir, remote); err != nil {
 			return err
@@ -86,9 +88,10 @@ func plan(ctx context.Context, cfg *config.Config, repository config.Repository,
 		if lastPlan.head == head && lastPlan.target == target {
 			return nil
 		}
-	case err != nil || !info.IsDir():
-		return errNoClone
+	case err != nil:
+		return err
 	default:
+		root.Close()
 		if target, _, err = remote.Tip(ctx, git, clone, repository.TargetBranch, tipLimit); err != nil {
 			return err
 		}
