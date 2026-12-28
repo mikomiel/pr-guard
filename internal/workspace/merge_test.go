@@ -555,6 +555,19 @@ func TestMergePathNotUTF8(t *testing.T) {
 	f.open(false)
 }
 
+func TestMergePathUnsafe(t *testing.T) {
+	for _, name := range []string{"a\u200B", "a\x1bb"} {
+		t.Run(strings.ReplaceAll(strings.ReplaceAll(name, "\u200B", "zwsp"), "\x1b", "esc"), func(t *testing.T) {
+			f := newMerge(t, layout{name: "one\n"}, layout{name: "ours\n"}, layout{name: "theirs\n"})
+			before := f.all()
+			if _, _, err := f.merge(t.Context()); !errors.Is(err, errMergeUnsafePath) || f.all() != before {
+				t.Errorf("error %v", err)
+			}
+			f.open(false)
+		})
+	}
+}
+
 // HEAD can be the result of a refresh or of a later publication, but not a commit
 // that pr-guard did not make.
 func TestMergeOtherHead(t *testing.T) {

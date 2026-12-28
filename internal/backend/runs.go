@@ -59,10 +59,22 @@ func addRuns(ctx context.Context, reader forge.Reader, repository config.Reposit
 	}
 	ctx, cancel := context.WithTimeout(ctx, runLimit)
 	defer cancel()
-	newest := checks.Newest(entries)
+	rawNewest := checks.Newest(entries)
+	newest := map[string]forge.Status{}
+	ambiguous := map[string]bool{}
+	for rawName, entry := range rawNewest {
+		shown := checks.Shown(rawName)
+		if _, exists := newest[shown]; exists || ambiguous[shown] {
+			// Two names look the same, so no entry is proven for either.
+			delete(newest, shown)
+			ambiguous[shown] = true
+			continue
+		}
+		newest[shown] = entry
+	}
 	seen := map[string]bool{}
 	for _, check := range list {
-		if seen[check.Name] { // Two names look the same, so no entry is proven for either.
+		if seen[check.Name] { // Also catches synthetic pending required checks colliding with shown names.
 			delete(newest, check.Name)
 		}
 		seen[check.Name] = true
@@ -71,11 +83,16 @@ func addRuns(ctx context.Context, reader forge.Reader, repository config.Reposit
 	type failed struct {
 		check int
 		job   forge.Job
+		raw   string
 	}
 	var logs []failed
 	for i := range list {
 		// An entry that was not read gets no run, as one that has none.
-		job, proven, err := jobOf(newest[list[i].Name])
+		entry, found := newest[list[i].Name]
+		if !found {
+			continue
+		}
+		job, proven, err := jobOf(entry)
 		if stopPolling(err) {
 			return
 		}
@@ -85,13 +102,13 @@ func addRuns(ctx context.Context, reader forge.Reader, repository config.Reposit
 		}
 		list[i].RunID, list[i].Attempt = job.Run, job.Attempt
 		if job.Ran && (job.Conclusion == contract.ConclusionFailure || job.Conclusion == contract.ConclusionCanceled) {
-			logs = append(logs, failed{i, job})
+			logs = append(logs, failed{i, job, entry.Name})
 		}
 	}
 	// Required names first, and failure before canceled.
 	rank := func(f failed) int {
 		rank := 0
-		if !slices.Contains(repository.RequiredChecks, list[f.check].Name) {
+		if !slices.Contains(repository.RequiredChecks, f.raw) {
 			rank = 2
 		}
 		if f.job.Conclusion == contract.ConclusionCanceled {

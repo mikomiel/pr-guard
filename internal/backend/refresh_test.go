@@ -543,8 +543,10 @@ func TestRefreshReplies(t *testing.T) {
 		t.Error(len(data.Paths), data.Truncated)
 	}
 	// A name that no reply can carry is never a conflict with a partial list.
-	blocked := &workspace.InTheWayError{Files: []workspace.Obstacle{{Path: "a", Tracked: true}, {Path: "b\xff"}}}
-	if got := p.inTheWay("", blocked); got.Reason != contract.LocalChanges {
-		t.Error(got)
+	for _, bad := range []string{"b\xff", "b\u200B"} {
+		blocked := &workspace.InTheWayError{Files: []workspace.Obstacle{{Path: "a", Tracked: true}, {Path: bad}}}
+		if got := p.inTheWay("", blocked); got.Reason != contract.LocalChanges {
+			t.Errorf("%q: %+v", bad, got)
+		}
 	}
 }

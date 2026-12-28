@@ -94,3 +94,38 @@ func TestRequired(t *testing.T) {
 		t.Errorf("%s %#v", summary, list)
 	}
 }
+
+func TestShownSanitizesAndKeepsRawMatching(t *testing.T) {
+	cases := []struct {
+		raw, want string
+	}{
+		{"\x1b[31m\u0085a\u202E\u200B\U000E0041\uFE0F\u2028b", "?[31m?a?????b"},
+		{"\u200B\u202E\U000E0041\x1b", "????"},
+		{"", "?"},
+		{strings.Repeat("ż", 501), strings.Repeat("ż", 500)},
+		{"a\u200B", "a?"},
+	}
+	for _, tc := range cases {
+		got := Shown(tc.raw)
+		if got != tc.want {
+			t.Errorf("Shown(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+		if !contract.IsCheckName(got) {
+			t.Errorf("Shown(%q) = %q is not a valid check name", tc.raw, got)
+		}
+	}
+	raw := "a\u200B"
+	list, summary := Decide([]forge.Status{{ID: 1, Name: raw, Conclusion: success}}, []string{raw})
+	if summary != success || !reflect.DeepEqual(list, []contract.Check{{Name: "a?", Conclusion: success}}) {
+		t.Fatalf("%s %+v", summary, list)
+	}
+	list, summary = Decide([]forge.Status{{ID: 1, Name: raw, Conclusion: success}}, []string{"a"})
+	want := []contract.Check{{Name: "a", Conclusion: pending}, {Name: "a?", Conclusion: success}}
+	if summary != pending || !reflect.DeepEqual(list, want) {
+		t.Fatalf("invisible name must not spoof clean required check: %s %+v", summary, list)
+	}
+	_, summary = Decide([]forge.Status{{ID: 1, Name: "a", Conclusion: success}}, []string{raw})
+	if summary != pending {
+		t.Fatalf("clean name must not satisfy raw required check: %s", summary)
+	}
+}
