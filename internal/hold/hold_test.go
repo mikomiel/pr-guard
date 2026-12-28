@@ -703,3 +703,33 @@ func TestHoldHardening(t *testing.T) {
 		s.held("alice", false, ErrUnavailable)
 	})
 }
+
+func TestHeldWithoutHoldsDir(t *testing.T) {
+	base := t.TempDir()
+	state := filepath.Join(base, "state")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f := &fake{user: bot, fault: map[string]string{}, before: map[string]func(){}}
+	h := Holds{Reader: f, Writer: f, StateDir: state, Repository: "o/r", Label: "hold"}
+	if got, err := h.Held(t.Context(), "alice", 7); err != nil || got {
+		t.Fatalf("Held: %t, %v", got, err)
+	}
+	if _, err := os.Lstat(filepath.Join(state, "holds")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("holds subdir was created: %v", err)
+	}
+
+	bad := filepath.Join(base, "bad-state")
+	if err := errors.Join(os.Mkdir(bad, 0o700), os.Chmod(bad, 0o777)); err != nil {
+		t.Fatal(err)
+	}
+	h.StateDir = bad
+	if _, err := h.Held(t.Context(), "alice", 7); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("untrusted state: %v", err)
+	}
+
+	h.StateDir = filepath.Join(base, "no-parent", "state")
+	if _, err := h.Held(t.Context(), "alice", 7); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("missing parent state: %v", err)
+	}
+}
