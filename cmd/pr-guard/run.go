@@ -32,10 +32,10 @@ func runLocked(args []string, in, out, stderr *os.File) int {
 	if err != nil {
 		return fail(3, err)
 	}
-	if cfg.StateDir == "" || cfg.WorkspaceDir == "" || cfg.Principal == "" {
+	if cfg.StateDir == "" || !cfg.HasWorkspaceDir() || cfg.Principal == "" {
 		return fail(3, "run needs the keys state_dir, workspace_dir and principal")
 	}
-	lock, dir, err := workspace.Occupy(cfg.StateDir, cfg.WorkspaceDir, cfg.Principal, args[2])
+	lock, dir, err := workspace.OccupyIn(cfg.StateDir, workspace.Roots{Default: cfg.WorkspaceDir, Repos: cfg.WorkspaceDirs()}, cfg.Principal, args[2])
 	switch {
 	case errors.Is(err, store.ErrBusy):
 		return fail(3, "the workspace is busy: a write to it runs, or a program still uses its files")

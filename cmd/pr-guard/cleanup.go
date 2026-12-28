@@ -35,7 +35,7 @@ func cleanWorkspaces(ctx context.Context, args []string) (any, contract.Outcome,
 	if err != nil {
 		return refused(err)
 	}
-	if cfg.Forge == nil || !forge.CanWrite(cfg.Forge.Kind) || cfg.StateDir == "" || cfg.WorkspaceDir == "" || cfg.Principal == "" {
+	if cfg.Forge == nil || !forge.CanWrite(cfg.Forge.Kind) || cfg.StateDir == "" || !cfg.HasWorkspaceDir() || cfg.Principal == "" {
 		return refused(errors.New("cleanup needs [forge] with kind forgejo, state_dir, workspace_dir and principal"))
 	}
 	path, err := exec.LookPath("git")
@@ -67,9 +67,13 @@ func cleanWorkspaces(ctx context.Context, args []string) (any, contract.Outcome,
 			if !ok {
 				return workspace.Setup{}, false
 			}
+			workDir := cfg.WorkspaceDirFor(r.Alias)
+			if workDir == "" {
+				return workspace.Setup{}, false
+			}
 			return workspace.Setup{
 				StateDir:     cfg.StateDir,
-				WorkspaceDir: cfg.WorkspaceDir,
+				WorkspaceDir: workDir,
 				Principal:    cfg.Principal,
 				Recreatable:  r.Recreatable,
 				Remote: workspace.Remote{
@@ -95,7 +99,7 @@ func cleanWorkspaces(ctx context.Context, args []string) (any, contract.Outcome,
 			return nil
 		},
 	}
-	res, err := workspace.Clean(ctx, git, cfg.StateDir, cfg.WorkspaceDir, cfg.Principal, hooks)
+	res, err := workspace.CleanIn(ctx, git, cfg.StateDir, workspace.Roots{Default: cfg.WorkspaceDir, Repos: cfg.WorkspaceDirs()}, cfg.Principal, hooks)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			if res.Removed != nil {

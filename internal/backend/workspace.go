@@ -75,6 +75,10 @@ func newGit() (*gitcmd.Runner, error) {
 	return git, nil
 }
 
+func workspaceRoots(cfg *config.Config) workspace.Roots {
+	return workspace.Roots{Default: cfg.WorkspaceDir, Repos: cfg.WorkspaceDirs()}
+}
+
 func prepare(ctx context.Context, cfg *config.Config, req request) (contract.Response, error) {
 	var args struct {
 		Repository string `json:"repository"`
@@ -83,7 +87,7 @@ func prepare(ctx context.Context, cfg *config.Config, req request) (contract.Res
 	if jsonv2.Unmarshal(req.Arguments, &args) != nil {
 		return contract.Response{}, errRequest
 	}
-	if cfg.Forge == nil || cfg.StateDir == "" || cfg.WorkspaceDir == "" || cfg.Principal == "" {
+	if cfg.Forge == nil || cfg.StateDir == "" || !cfg.HasWorkspaceDir() || cfg.Principal == "" {
 		return refuse("prepare needs [forge], state_dir, workspace_dir and principal"), nil
 	}
 	if req.Session == "" {
@@ -96,6 +100,10 @@ func prepare(ctx context.Context, cfg *config.Config, req request) (contract.Res
 	if refusal != nil {
 		return *refusal, nil
 	}
+	workDir := cfg.WorkspaceDirFor(repository.Alias)
+	if workDir == "" {
+		return refuse("prepare needs [forge], state_dir, workspace_dir and principal"), nil
+	}
 	git, err := newGit()
 	if err != nil {
 		return refuse(err.Error()), nil
@@ -105,7 +113,7 @@ func prepare(ctx context.Context, cfg *config.Config, req request) (contract.Res
 		return refuse("cannot read the token"), nil
 	}
 	setup := workspace.Setup{
-		StateDir: cfg.StateDir, WorkspaceDir: cfg.WorkspaceDir, Principal: cfg.Principal,
+		StateDir: cfg.StateDir, WorkspaceDir: workDir, Principal: cfg.Principal,
 		MaxWorkspaces: repository.MaxWorkspaces,
 		Remote: workspace.Remote{Alias: repository.Alias, URL: workspace.CloneURL(cfg.Forge.URL, repository.Repository),
 			Branch: repository.TargetBranch, Token: token},

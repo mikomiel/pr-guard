@@ -106,13 +106,13 @@ func holdRefused(err error) contract.Response {
 // the secret scan on a reason, and returns nil or the reply that refuses it.
 func changeHold(ctx context.Context, cfg *config.Config, session, handle, head string,
 	change func(hold.Holds, contract.Target, func(string) *contract.Response) contract.Response) contract.Response {
-	if cfg.Forge == nil || cfg.Forge.HoldLabel == "" || cfg.StateDir == "" || cfg.WorkspaceDir == "" || cfg.Principal == "" {
+	if cfg.Forge == nil || cfg.Forge.HoldLabel == "" || cfg.StateDir == "" || !cfg.HasWorkspaceDir() || cfg.Principal == "" {
 		return refuse("a hold needs [forge] with hold_label, state_dir, workspace_dir and principal")
 	}
 	if cfg.Forge.WriteToken == nil {
 		return refuse("a hold needs forge.write_token")
 	}
-	turn, err := workspace.BeginForgeWrite(cfg.StateDir, cfg.WorkspaceDir, cfg.Principal, session, handle)
+	turn, err := workspace.BeginForgeWriteIn(cfg.StateDir, workspaceRoots(cfg), cfg.Principal, session, handle)
 	if err != nil {
 		return refusedWrite(err)
 	}

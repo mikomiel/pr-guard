@@ -142,7 +142,7 @@ func lanes(_ context.Context, cfg *config.Config, req request) (contract.Respons
 		if cfg.Principal == "" { // An empty list would hide its workspaces.
 			return refuse("lanes needs principal"), nil
 		}
-		all, err := workspace.Lanes(cfg.StateDir, cfg.WorkspaceDir, cfg.Principal, req.Session)
+		all, err := workspace.LanesIn(cfg.StateDir, workspaceRoots(cfg), cfg.Principal, req.Session)
 		if err != nil {
 			return refuse(err.Error()), nil
 		}

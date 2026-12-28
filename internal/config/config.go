@@ -69,8 +69,12 @@ type Repository struct {
 	SecretScan string
 	// Text is the name in Config.Checks of the command that writes the texts of
 	// a publication, or "": the texts of the caller.
-	Text          string
-	TargetBranch  string // Without "refs/heads/".
+	Text string
+	// WorkspaceDir is an optional per-repository workspace directory, like
+	// Config.WorkspaceDir.
+	WorkspaceDir string
+	// TargetBranch is without "refs/heads/".
+	TargetBranch  string
 	MaxWorkspaces int
 	// WaitingChecks are names whose pending means that somebody else is at work.
 	WaitingChecks []string
@@ -82,6 +86,47 @@ type Repository struct {
 	Recreatable []string
 	// DeleteLandedBranch lets retire delete the remote branch of landed work.
 	DeleteLandedBranch bool
+}
+
+// WorkspaceDirFor returns the workspace directory configured for alias, falling
+// back to c.WorkspaceDir when the repository sets no override.
+func (c *Config) WorkspaceDirFor(alias string) string {
+	for _, r := range c.Repositories {
+		if r.Alias == alias && r.WorkspaceDir != "" {
+			return r.WorkspaceDir
+		}
+	}
+	return c.WorkspaceDir
+}
+
+// HasWorkspaceDir reports whether a top-level or per-repository workspace_dir
+// is configured.
+func (c *Config) HasWorkspaceDir() bool {
+	if c.WorkspaceDir != "" {
+		return true
+	}
+	for _, r := range c.Repositories {
+		if r.WorkspaceDir != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// WorkspaceDirs returns the per-repository workspace_dir overrides keyed by
+// repository alias, or nil when none are configured.
+func (c *Config) WorkspaceDirs() map[string]string {
+	var dirs map[string]string
+	for _, r := range c.Repositories {
+		if r.WorkspaceDir == "" {
+			continue
+		}
+		if dirs == nil {
+			dirs = make(map[string]string)
+		}
+		dirs[r.Alias] = r.WorkspaceDir
+	}
+	return dirs
 }
 
 // A key from the file is shown only in this form. Another one could be a
@@ -135,10 +180,10 @@ func parse(raw []byte) (*Config, error) {
 	}
 	cfg := &Config{}
 	var err error
-	if cfg.StateDir, err = directory(doc, "state_dir"); err != nil {
+	if cfg.StateDir, err = directory(doc, "state_dir", ""); err != nil {
 		return nil, err
 	}
-	if cfg.WorkspaceDir, err = directory(doc, "workspace_dir"); err != nil {
+	if cfg.WorkspaceDir, err = directory(doc, "workspace_dir", ""); err != nil {
 		return nil, err
 	}
 	if cfg.StateDir != "" && cfg.WorkspaceDir != "" &&
@@ -193,13 +238,14 @@ func parse(raw []byte) (*Config, error) {
 		return nil, errors.New("key repositories must be a list of [[repositories]] tables")
 	}
 	seen, repositories := map[string]bool{}, map[string]bool{}
+	var repoWorkDirs []string
 	for i, item := range list {
 		entry, ok := item.(map[string]any)
 		if !ok {
 			return nil, errors.New("key repositories must be a list of [[repositories]] tables")
 		}
 		where := fmt.Sprintf(" in entry %d of repositories", i+1)
-		if err := knownKeys(entry, where, "alias", "repository", "required_checks", "checks", "secret_scan", "text", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds", "recreatable", "delete_landed_branch"); err != nil {
+		if err := knownKeys(entry, where, "alias", "workspace_dir", "repository", "required_checks", "checks", "secret_scan", "text", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds", "recreatable", "delete_landed_branch"); err != nil {
 			return nil, err
 		}
 		alias, ok := entry["alias"].(string)
@@ -213,6 +259,24 @@ func parse(raw []byte) (*Config, error) {
 		}
 		seen[alias] = true
 		next := Repository{Alias: alias}
+		if next.WorkspaceDir, err = directory(entry, "workspace_dir", where); err != nil {
+			return nil, err
+		}
+		if next.WorkspaceDir != "" {
+			if cfg.StateDir != "" && (within(cfg.StateDir, next.WorkspaceDir) || within(next.WorkspaceDir, cfg.StateDir)) {
+				return nil, errors.New("key workspace_dir" + where + " must not be equal to, inside or around state_dir")
+			}
+			if cfg.WorkspaceDir != "" && cfg.WorkspaceDir != next.WorkspaceDir &&
+				(within(cfg.WorkspaceDir, next.WorkspaceDir) || within(next.WorkspaceDir, cfg.WorkspaceDir)) {
+				return nil, errors.New("key workspace_dir" + where + " must not be inside or around workspace_dir")
+			}
+			for _, prev := range repoWorkDirs {
+				if prev != next.WorkspaceDir && (within(prev, next.WorkspaceDir) || within(next.WorkspaceDir, prev)) {
+					return nil, errors.New("key workspace_dir" + where + " must not be inside or around another repository's workspace_dir")
+				}
+			}
+			repoWorkDirs = append(repoWorkDirs, next.WorkspaceDir)
+		}
 		if cfg.Forge == nil {
 			for _, key := range []string{"repository", "required_checks", "checks", "secret_scan", "text", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds", "recreatable", "delete_landed_branch"} {
 				if _, found := entry[key]; found {
@@ -292,14 +356,14 @@ func number(doc map[string]any, key string, least, standard, most int64) (int64,
 }
 
 // directory returns the value of an optional key that names a directory.
-func directory(doc map[string]any, key string) (string, error) {
+func directory(doc map[string]any, key, where string) (string, error) {
 	value, found := doc[key]
 	if !found {
 		return "", nil
 	}
 	dir, ok := value.(string)
 	if !ok || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || strings.ContainsRune(dir, 0) {
-		return "", errors.New("key " + key + " must be an absolute path without . or .. parts and without a trailing separator")
+		return "", errors.New("key " + key + where + " must be an absolute path without . or .. parts and without a trailing separator")
 	}
 	return dir, nil
 }

@@ -293,3 +293,87 @@ func TestCleanupCLIArgumentsAndNotTool(t *testing.T) {
 		t.Fatalf("cleanup must not be offered as an MCP tool: %s", out.String())
 	}
 }
+
+func TestCleanupAndRunPerRepositoryWorkspaceDir(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		withDefault bool
+	}{
+		{"override-only", false},
+		{"mixed-root", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCleanupFixture(t)
+			raw, err := os.ReadFile(f.cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			overrideWork := filepath.Join(f.root, "override-work")
+			text := string(raw)
+			if !tc.withDefault {
+				text = strings.Replace(text, "workspace_dir = \""+f.work+"\"\n", "", 1)
+			}
+			text += "workspace_dir = \"" + overrideWork + "\"\n"
+			if err := os.WriteFile(f.cfg, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			handle, dir := f.prepare()
+			wantDir := filepath.Join(overrideWork, handle)
+			if dir != wantDir {
+				t.Fatalf("prepare path=%q, want %q", dir, wantDir)
+			}
+			if tc.withDefault {
+				if _, err := os.Lstat(filepath.Join(f.work, handle)); !os.IsNotExist(err) {
+					t.Fatalf("default work dir unexpectedly contains %s: %v", handle, err)
+				}
+			}
+
+			pwd, err := exec.LookPath("pwd")
+			if err != nil {
+				t.Fatal(err)
+			}
+			outFile := filepath.Join(t.TempDir(), "out")
+			outF, err := os.Create(outFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			errFile := filepath.Join(t.TempDir(), "err")
+			errF, err := os.Create(errFile)
+			if err != nil {
+				outF.Close()
+				t.Fatal(err)
+			}
+			code := runLocked([]string{"--config", f.cfg, handle, pwd}, nil, outF, errF)
+			outF.Close()
+			errF.Close()
+			outBytes, err := os.ReadFile(outFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			errBytes, _ := os.ReadFile(errFile)
+			if code != 0 || strings.TrimSpace(string(outBytes)) != wantDir {
+				t.Fatalf("runLocked exit=%d stdout=%q stderr=%q want=%q", code, string(outBytes), string(errBytes), wantDir)
+			}
+
+			f.land(dir, "landed.txt")
+			f.release()
+
+			var out, diag bytes.Buffer
+			code = runCLI(t.Context(), []string{"cleanup", "--config", f.cfg}, nil, &out, &diag, nil)
+			if code != 0 || diag.Len() != 0 {
+				t.Fatalf("cleanup exit %d, stdout=%s stderr=%s", code, out.String(), diag.String())
+			}
+			var report cleanupReport
+			if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+				t.Fatalf("bad JSON %s: %v", out.String(), err)
+			}
+			if report.Outcome != "ok" || len(report.Removed) != 1 || report.Removed[0].Handle != handle {
+				t.Fatalf("unexpected report: %+v", report)
+			}
+			if _, err := os.Lstat(wantDir); !os.IsNotExist(err) {
+				t.Fatalf("workspace not removed %s: %v", wantDir, err)
+			}
+		})
+	}
+}

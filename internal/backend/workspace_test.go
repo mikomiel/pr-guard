@@ -670,3 +670,123 @@ func TestPrepareRefused(t *testing.T) {
 	f.git("-C", "seed", "push", "--quiet", "--force", "../owner/name.git", "main")
 	want(t, call(t, f.config("agent", ""), "one", "prepare", `{"repository":"sample"}`), `"requirements_not_met"`, "rewritten")
 }
+
+func TestPerRepositoryWorkspaceDir(t *testing.T) {
+	f := newFixture(t)
+	f.git("clone", "--quiet", "--bare", "seed", "owner/alpha.git")
+	f.git("clone", "--quiet", "--bare", "seed", "owner/beta.git")
+	f.git("clone", "--quiet", "--bare", "seed", "owner/gamma.git")
+
+	bin, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cgiGit := &cgi.Handler{Path: bin, Args: []string{"http-backend"},
+		Env: []string{"GIT_PROJECT_ROOT=" + f.root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1"}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/repos/") {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Total-Count", "0")
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
+		cgiGit.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	alphaWork := filepath.Join(f.root, "alpha-work")
+	betaWork := filepath.Join(f.root, "beta-work")
+	cfg, _ := load(t, "version = 1\nstate_dir = \""+f.state+"\"\nprincipal = \"agent\"\n"+
+		"[forge]\nkind = \"forgejo\"\nurl = \""+srv.URL+"\"\ntoken = %TOKEN%\n"+
+		"[[repositories]]\nalias = \"alpha\"\nrepository = \"owner/alpha\"\nworkspace_dir = \""+alphaWork+"\"\n"+
+		"[[repositories]]\nalias = \"beta\"\nrepository = \"owner/beta\"\nworkspace_dir = \""+betaWork+"\"\n"+
+		"[[repositories]]\nalias = \"gamma\"\nrepository = \"owner/gamma\"\n")
+
+	f.log.Reset()
+	if got := call(t, cfg, "one", "prepare", `{"repository":"gamma"}`); got != refused {
+		t.Fatalf("gamma prepare: %s", got)
+	}
+	want(t, f.log.String(), "pr-guard: backend: prepare needs [forge], state_dir, workspace_dir and principal\n")
+
+	prepRepo := func(alias, workDir string) string {
+		t.Helper()
+		got := call(t, cfg, "one", "prepare", `{"repository":"`+alias+`"}`)
+		h := regexp.MustCompile(`work-[a-z0-9]+`).FindString(got)
+		want(t, got, `"outcome":"ok"`, `"path":"`+filepath.Join(workDir, h)+`"`)
+		if _, err := os.Stat(filepath.Join(workDir, h, ".git")); err != nil {
+			t.Fatalf("%s worktree missing: %v", alias, err)
+		}
+		return h
+	}
+	alphaHandle := prepRepo("alpha", alphaWork)
+	betaHandle := prepRepo("beta", betaWork)
+
+	lanes := call(t, cfg, "one", "lanes", `{}`)
+	want(t, lanes,
+		`"handle":"`+alphaHandle+`"`, `"path":"`+filepath.Join(alphaWork, alphaHandle)+`"`,
+		`"handle":"`+betaHandle+`"`, `"path":"`+filepath.Join(betaWork, betaHandle)+`"`,
+	)
+
+	for _, tc := range []struct {
+		alias, handle string
+	}{
+		{"alpha", alphaHandle},
+		{"beta", betaHandle},
+	} {
+		arg := `{"handle":"` + tc.handle + `"}`
+		want(t, call(t, cfg, "one", "preview", arg), `"outcome":"ok"`)
+		want(t, call(t, cfg, "one", "claim", arg), `"outcome":"ok"`)
+		f.log.Reset()
+		got := call(t, cfg, "one", "retire", arg)
+		if !strings.Contains(got, `"outcome":"ok"`) {
+			t.Logf("retire log: %s", f.log.String())
+		}
+		want(t, got, `"outcome":"ok"`, `"repository":"`+tc.alias+`"`)
+	}
+	for _, path := range []string{filepath.Join(alphaWork, alphaHandle), filepath.Join(betaWork, betaHandle)} {
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("left %s: %v", path, err)
+		}
+	}
+	want(t, call(t, cfg, "one", "lanes", `{}`), `"lanes":[]`)
+
+	// Mixed-root: top-level default workspace_dir + alpha override + beta inheriting default.
+	defaultWork := filepath.Join(f.root, "default-work")
+	mixedCfg, _ := load(t, "version = 1\nstate_dir = \""+f.state+"\"\nworkspace_dir = \""+defaultWork+"\"\nprincipal = \"agent\"\n"+
+		"[forge]\nkind = \"forgejo\"\nurl = \""+srv.URL+"\"\ntoken = %TOKEN%\n"+
+		"[[repositories]]\nalias = \"alpha\"\nrepository = \"owner/alpha\"\nworkspace_dir = \""+alphaWork+"\"\n"+
+		"[[repositories]]\nalias = \"beta\"\nrepository = \"owner/beta\"\n")
+	prepIn := func(alias, workDir string) string {
+		t.Helper()
+		got := call(t, mixedCfg, "one", "prepare", `{"repository":"`+alias+`"}`)
+		h := regexp.MustCompile(`work-[a-z0-9]+`).FindString(got)
+		want(t, got, `"outcome":"ok"`, `"path":"`+filepath.Join(workDir, h)+`"`)
+		if _, err := os.Stat(filepath.Join(workDir, h, ".git")); err != nil {
+			t.Fatalf("%s mixed worktree missing: %v", alias, err)
+		}
+		return h
+	}
+	mixedAlpha := prepIn("alpha", alphaWork)
+	mixedBeta := prepIn("beta", defaultWork)
+	want(t, call(t, mixedCfg, "one", "lanes", `{}`),
+		`"handle":"`+mixedAlpha+`"`, `"path":"`+filepath.Join(alphaWork, mixedAlpha)+`"`,
+		`"handle":"`+mixedBeta+`"`, `"path":"`+filepath.Join(defaultWork, mixedBeta)+`"`,
+	)
+	for _, tc := range []struct {
+		alias, handle string
+	}{
+		{"alpha", mixedAlpha},
+		{"beta", mixedBeta},
+	} {
+		arg := `{"handle":"` + tc.handle + `"}`
+		want(t, call(t, mixedCfg, "one", "preview", arg), `"outcome":"ok"`)
+		want(t, call(t, mixedCfg, "one", "claim", arg), `"outcome":"ok"`)
+		f.log.Reset()
+		got := call(t, mixedCfg, "one", "retire", arg)
+		if !strings.Contains(got, `"outcome":"ok"`) {
+			t.Logf("mixed retire log: %s", f.log.String())
+		}
+		want(t, got, `"outcome":"ok"`, `"repository":"`+tc.alias+`"`)
+	}
+	want(t, call(t, mixedCfg, "one", "lanes", `{}`), `"lanes":[]`)
+}
