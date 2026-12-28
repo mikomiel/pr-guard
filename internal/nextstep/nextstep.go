@@ -31,39 +31,44 @@ func Decide(pull forge.Pull, statuses []forge.Status, reviews []forge.Review, he
 	}
 	// Only required checks and the waiting names count as running: another
 	// entry can stay pending for ever.
-	newest, running, passed := checks.Newest(statuses), false, true
+	newest, checksRunning, passed := checks.Newest(statuses), false, true
 	late := Late(pull, repository, now)
 	for _, name := range repository.RequiredChecks {
 		entry, found := newest[name]
 		passed = passed && entry.Conclusion == contract.ConclusionSuccess
 		switch {
 		case !found:
-			running = running || !late
+			checksRunning = checksRunning || !late
 		case entry.Conclusion == contract.ConclusionFailure && !entry.Unknown:
 			return contract.NextFixChecks
 		default:
-			running = running || runs(entry) && !(entry.Queued && late)
+			checksRunning = checksRunning || runs(entry) && !(entry.Queued && late)
 		}
 	}
 	// Somebody else is at work on a waiting name, also when a person must act.
 	for _, name := range repository.WaitingChecks {
 		entry := newest[name]
-		running = running || entry.Running || entry.Conclusion == contract.ConclusionPending
+		checksRunning = checksRunning || entry.Running || entry.Conclusion == contract.ConclusionPending
 	}
+	reviewRequested, staleChanges := false, false
 	for _, review := range reviews {
 		switch {
 		case review.State == forge.ReviewRequested:
-			running = true
+			reviewRequested = true
 		case review.State != forge.ReviewChangesRequested || review.Dismissed || Answered(reviews, review, pull.Head):
-		// The author pushed and asked this reviewer again.
-		case review.Commit == pull.Head || !asked(reviews, review.Author):
+		case review.Commit == pull.Head:
 			return contract.NextAddressReview
+		// The author pushed without asking this reviewer again.
+		case !asked(reviews, review.Author):
+			staleChanges = true
 		}
 	}
 	switch {
+	case staleChanges && !checksRunning:
+		return contract.NextAddressReview
 	case held:
 		return contract.NextReleaseHold
-	case running:
+	case checksRunning || reviewRequested:
 		return contract.NextWait
 	// Without a required check, pr-guard cannot tell that nothing runs. A draft
 	// that passed them must be marked as ready, for which there is no step.
