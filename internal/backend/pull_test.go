@@ -568,6 +568,8 @@ type stubPullReader struct {
 	statuses    []forge.Status
 	statusesErr error
 	jobErr      error
+	jobFn       func(forge.Status) (forge.Job, bool, error)
+	history     forge.History
 	historyErr  error
 	calls       []string
 }
@@ -587,12 +589,15 @@ func (s *stubPullReader) Reviews(context.Context, string, int64) ([]forge.Review
 
 func (s *stubPullReader) Statuses(context.Context, string, string) ([]forge.Status, error) {
 	s.calls = append(s.calls, "statuses")
-	return s.statuses, s.statusesErr
+	return slices.Clone(s.statuses), s.statusesErr
 }
 
 func (s *stubPullReader) Jobs(context.Context, string, int64, string) func(forge.Status) (forge.Job, bool, error) {
-	return func(forge.Status) (forge.Job, bool, error) {
+	return func(st forge.Status) (forge.Job, bool, error) {
 		s.calls = append(s.calls, "jobs")
+		if s.jobFn != nil {
+			return s.jobFn(st)
+		}
 		return forge.Job{}, false, s.jobErr
 	}
 }
@@ -603,7 +608,110 @@ func (s *stubPullReader) Log(context.Context, string, forge.Job, int) (string, e
 
 func (s *stubPullReader) History(context.Context, string, int64, string) (forge.History, error) {
 	s.calls = append(s.calls, "history")
-	return forge.History{}, s.historyErr
+	return s.history, s.historyErr
+}
+
+func TestNextStepQueuedStaleReviewHold(t *testing.T) {
+	stateDir := t.TempDir()
+	setup := &stubHoldSetup{}
+	if _, err := (hold.Holds{Reader: setup, Writer: setup, StateDir: stateDir, Repository: "owner/name", Label: "hold"}).Place(t.Context(), hold.Request{Owner: "agent", PullRequest: 7}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Forge: &config.Forge{HoldLabel: "hold"}, StateDir: stateDir, Principal: "agent"}
+	rev := contract.Revision{Repository: "sample", PullRequest: 7, Head: head}
+	open := forge.Pull{Number: 7, Head: head, Base: "main", State: contract.StateOpen, Conflict: forge.ConflictNone, Changed: time.Now().Add(-time.Hour)}
+	stale := []forge.Review{{ID: 1, Author: 1, State: forge.ReviewChangesRequested, Commit: strings.Repeat("b", 40)}}
+	oneReq := config.Repository{Alias: "sample", Repository: "owner/name", RequiredChecks: []string{"test"}, StartLimit: time.Minute}
+	twoReq := config.Repository{Alias: "sample", Repository: "owner/name", RequiredChecks: []string{"test", "build"}, StartLimit: time.Minute}
+	onePending := []forge.Status{{ID: 1, Name: "test", Conclusion: contract.ConclusionPending}}
+	twoPending := []forge.Status{
+		{ID: 1, Name: "test", Conclusion: contract.ConclusionPending},
+		{ID: 2, Name: "build", Conclusion: contract.ConclusionPending},
+	}
+	jobByName := func(m map[string]struct {
+		job    forge.Job
+		proven bool
+		err    error
+	}) func(forge.Status) (forge.Job, bool, error) {
+		return func(st forge.Status) (forge.Job, bool, error) {
+			r := m[st.Name]
+			return r.job, r.proven, r.err
+		}
+	}
+	type jr = struct {
+		job    forge.Job
+		proven bool
+		err    error
+	}
+	for name, tc := range map[string]struct {
+		repo        config.Repository
+		reviews     []forge.Review
+		statuses    []forge.Status
+		jobFn       func(forge.Status) (forge.Job, bool, error)
+		wantStep    string
+		wantErr     error
+		wantSettled bool
+	}{
+		"stale queued": {
+			repo: oneReq, reviews: stale, statuses: onePending,
+			jobFn:    jobByName(map[string]jr{"test": {forge.Job{Queued: true}, true, nil}}),
+			wantStep: contract.NextAddressReview, wantSettled: true,
+		},
+		"stale running": {
+			repo: oneReq, reviews: stale, statuses: onePending,
+			jobFn:    jobByName(map[string]jr{"test": {forge.Job{Queued: false}, true, nil}}),
+			wantStep: contract.NextReleaseHold, wantSettled: true,
+		},
+		"stale unread": {
+			repo: oneReq, reviews: stale, statuses: onePending,
+			jobFn:    jobByName(map[string]jr{"test": {forge.Job{}, false, forge.ErrUnavailable}}),
+			wantStep: "", wantErr: forge.ErrUnavailable, wantSettled: false,
+		},
+		"no stale unread": {
+			repo: oneReq, reviews: nil, statuses: onePending,
+			jobFn:    jobByName(map[string]jr{"test": {forge.Job{}, false, forge.ErrUnavailable}}),
+			wantStep: contract.NextReleaseHold, wantSettled: true,
+		},
+		"stale mixed running+unread": {
+			repo: twoReq, reviews: stale, statuses: twoPending,
+			jobFn: jobByName(map[string]jr{
+				"test":  {forge.Job{Queued: false}, true, nil},
+				"build": {forge.Job{}, false, forge.ErrUnavailable},
+			}),
+			wantStep: contract.NextReleaseHold, wantSettled: true,
+		},
+		"stale mixed unread+running": {
+			repo: twoReq, reviews: stale, statuses: twoPending,
+			jobFn: jobByName(map[string]jr{
+				"test":  {forge.Job{}, false, forge.ErrUnavailable},
+				"build": {forge.Job{Queued: false}, true, nil},
+			}),
+			wantStep: contract.NextReleaseHold, wantSettled: true,
+		},
+		"stale mixed queued+unread": {
+			repo: twoReq, reviews: stale, statuses: twoPending,
+			jobFn: jobByName(map[string]jr{
+				"test":  {forge.Job{Queued: true}, true, nil},
+				"build": {forge.Job{}, false, forge.ErrUnavailable},
+			}),
+			wantStep: "", wantErr: forge.ErrUnavailable, wantSettled: false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reader := &stubPullReader{
+				reviews: tc.reviews, statuses: tc.statuses,
+				jobFn: tc.jobFn, history: setup.history,
+			}
+			state, err := pullState(t.Context(), cfg, reader, tc.repo, open, rev, secret.Token{})
+			if state.NextStep != tc.wantStep || !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
+				t.Errorf("pullState: step=%q err=%v, want step=%q err=%v", state.NextStep, err, tc.wantStep, tc.wantErr)
+			}
+			settled, serr := isSettled(t.Context(), cfg, reader, tc.repo, open, rev, secret.Token{})
+			if settled != tc.wantSettled || !errors.Is(serr, tc.wantErr) || (tc.wantErr == nil && serr != nil) {
+				t.Errorf("isSettled: settled=%t err=%v, want settled=%t err=%v", settled, serr, tc.wantSettled, tc.wantErr)
+			}
+		})
+	}
 }
 
 type stubHoldSetup struct {

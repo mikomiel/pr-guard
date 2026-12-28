@@ -833,11 +833,13 @@ backend process, and the cursor is all that the next one needs.
 - The wait is refused with `backend_unavailable` if the last read of the pull request
   failed, or without `until` if the last read of the results or their runs did. With
   `until`, a last read of only the reviews, results or runs that failed gives `timeout`.
-  It is refused at once after a rate limit, an oversized reply (`ErrTooLarge`), or if
-  the forge does not permit a read of the pull request, its reviews, its results or
-  their runs. For a command-backed `forge.token`, an HTTP `401` refreshes the token
-  once per error streak (up to 3 refreshes per wait) before refusing; HTTP `403`, rate
-  limits, and static file tokens are never retried.
+  It is refused at once after a rate limit, an oversized reply (`ErrTooLarge`, unless
+  a `next_step` such as `refresh` from a conflict is established independently without
+  the oversized read, in which case `until` can still report `settled`), or if the
+  forge does not permit a read of the pull request, its reviews, its results or their
+  runs. For a command-backed `forge.token`, an HTTP `401` refreshes the token once per
+  error streak (up to 3 refreshes per wait) before refusing; HTTP `403`, rate limits,
+  and static file tokens are never retried.
 
 ### Review findings
 
@@ -879,7 +881,7 @@ permission to merge.
 | --- | --- |
 | `refresh` | A workspace of the `principal` for the pull request [holds a merge](#refresh): `refresh` returns it, and [`resolve`](#resolve) ends it. Or the pull request has a conflict: on GitHub `mergeable` is `false`, on Forgejo pr-guard [found it itself](#conflicts-on-forgejo). |
 | `fix_checks` | A required check failed. |
-| `address_review` | A review asks for changes, is not dismissed, and its author did not approve or ask for changes later, also not in a review that is dismissed now. A comment does not replace it. A review of the current head is answered only by a review of that head. After a push it still counts, unless a review of its author was requested again. |
+| `address_review` | A review asks for changes, is not dismissed, and its author did not approve or ask for changes later, also not in a review that is dismissed now. A comment does not replace it. A review of the current head is answered only by a review of that head. After a push without a new review request, it waits while required checks or `waiting_checks` are running on the current head, then returns `address_review` once those checks finish (unless a required check failed). |
 | `release_hold` | Nothing above, and the `principal` has a [hold](#holds) on the pull request. |
 | `wait` | A required check runs, is pending or has no entry, and is not late (see below), a name in [`waiting_checks`](#configuration-file) is pending, or a review is requested. |
 | `ask_maintainer` | Nothing of the above. For example, all required checks passed, or one is canceled, skipped, missing or not started for too long, or has a state that pr-guard does not know. |
@@ -897,8 +899,9 @@ permission to merge.
   without a limit.
 - On Forgejo, pr-guard reads this only when the limit has passed: the job of the
   result must be `waiting` or `blocked`. A result without a [run](#runs-and-log-excerpts)
-  of this pull request does not say it. If the run cannot be read, a step that would
-  be `wait` is left out.
+  of this pull request does not say it. If the run cannot be read, a step that depends
+  on whether that check started (such as `wait`, or `release_hold` with an unanswered
+  prior-head change request) is left out.
 - On GitHub, a check run or a workflow run that is `queued`, `requested` or
   `pending` has not started. A commit status does not say it. An app can keep its
   check run `queued` while it works.
