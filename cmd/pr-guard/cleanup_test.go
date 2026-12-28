@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mikomiel/pr-guard/internal/workspace"
 )
@@ -435,5 +437,95 @@ func TestCleanupCLIPrunesCloneOncePerInterval(t *testing.T) {
 	}
 	if report.Outcome != "uncertain" || len(report.PrunedClones) != 0 {
 		t.Fatalf("unexpected tampered report: %+v", report)
+	}
+}
+
+func TestCleanupCLIPreservesRecordedAndPseudorefCommitsAcrossPrune(t *testing.T) {
+	f := newCleanupFixture(t)
+
+	recorded, recDir := f.prepare()
+	f.land(recDir, "rec.txt")
+	if err := os.WriteFile(filepath.Join(recDir, "rec-extra.txt"), []byte("rec\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.git(recDir, "add", "rec-extra.txt")
+	f.git(recDir, "commit", "--quiet", "-m", "rec-extra")
+	recCommit := f.git(recDir, "rev-parse", "HEAD")
+	f.git(recDir, "reset", "--quiet", "--hard", "HEAD^")
+	f.git(recDir, "reflog", "expire", "--expire=now", "--all")
+	f.git(recDir, "update-ref", "-d", "ORIG_HEAD")
+
+	recPath := filepath.Join(f.state, "workspaces", recorded+".json")
+	rawRec, err := os.ReadFile(recPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env map[string]any
+	if err := json.Unmarshal(rawRec, &env); err != nil {
+		t.Fatal(err)
+	}
+	env["data"].(map[string]any)["refreshed"] = recCommit
+	updatedRec, err := json.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recPath, updatedRec, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origHandle, origDir := f.prepare()
+	f.land(origDir, "orig.txt")
+	if err := os.WriteFile(filepath.Join(origDir, "orig-extra.txt"), []byte("orig\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.git(origDir, "add", "orig-extra.txt")
+	f.git(origDir, "commit", "--quiet", "-m", "orig-extra")
+	origCommit := f.git(origDir, "rev-parse", "HEAD")
+	f.git(origDir, "reset", "--quiet", "--hard", "HEAD^")
+	f.git(origDir, "reflog", "expire", "--expire=now", "--all")
+
+	f.release()
+
+	cloneDir := filepath.Join(f.state, "clones", "sample.git")
+	f.git(cloneDir, "repack", "-a", "-d", "-k", "-q")
+	oldTime := time.Now().Add(-48 * time.Hour)
+	if err := filepath.WalkDir(filepath.Join(cloneDir, "objects"), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		return os.Chtimes(p, oldTime, oldTime)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for run := 1; run <= 2; run++ {
+		var out, diag bytes.Buffer
+		code := runCLI(t.Context(), []string{"cleanup", "--config", f.cfg}, nil, &out, &diag, nil)
+		if code != 0 || diag.Len() != 0 {
+			t.Fatalf("run %d exit %d, stdout=%s stderr=%s", run, code, out.String(), diag.String())
+		}
+		var report cleanupReport
+		if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+			t.Fatalf("run %d bad JSON %s: %v", run, out.String(), err)
+		}
+		if report.Outcome != "ok" || len(report.Removed) != 0 {
+			t.Fatalf("run %d unexpected report: %+v", run, report)
+		}
+		if run == 1 && !slices.Equal(report.PrunedClones, []string{"sample"}) {
+			t.Fatalf("run 1 expected pruned_clones=[sample], got %+v", report.PrunedClones)
+		}
+		for _, h := range []string{recorded, origHandle} {
+			idx := slices.IndexFunc(report.Kept, func(k workspace.Kept) bool { return k.Handle == h })
+			if idx < 0 || report.Kept[idx].Failed || !strings.Contains(report.Kept[idx].Reason, "exists only in") {
+				t.Errorf("run %d %s: kept=%+v", run, h, report.Kept)
+			}
+		}
+		if run == 1 {
+			for label, oid := range map[string]string{"recorded": recCommit, "ORIG_HEAD": origCommit} {
+				if err := exec.CommandContext(t.Context(), "git", "-C", cloneDir, "cat-file", "-e", oid).Run(); err != nil {
+					t.Errorf("%s commit %s was pruned: %v", label, oid, err)
+				}
+			}
+		}
 	}
 }

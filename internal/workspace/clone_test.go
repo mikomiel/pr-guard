@@ -507,15 +507,51 @@ func TestPruneClone(t *testing.T) {
 	f.plain(wt, "commit", "--quiet", "-m", "c1")
 	c1 := f.output(wt, "rev-parse", "HEAD")
 
-	f.do(os.WriteFile(filepath.Join(wt, "f"), []byte("v2\n"), 0o600))
-	f.plain(wt, "add", "f")
-	f.plain(wt, "commit", "--quiet", "-m", "c2")
-	c2 := f.output(wt, "rev-parse", "HEAD")
-	f.plain(wt, "reset", "--quiet", "--hard", c1)
+	// Create application-level roots that Git's own reachability walk skips.
+	mkUnref := func(msg string) string {
+		f.do(os.WriteFile(filepath.Join(wt, "f"), []byte(msg+"\n"), 0o600))
+		f.plain(wt, "add", "f")
+		f.plain(wt, "commit", "--quiet", "-m", msg)
+		c := f.output(wt, "rev-parse", "HEAD")
+		f.plain(wt, "reset", "--quiet", "--hard", c1)
+		return c
+	}
+	recAgent := mkUnref("record-agent")
+	recOther := mkUnref("record-other")
+	origHead := mkUnref("orig-head")
+	bisectHead := mkUnref("bisect-head")
+	wtRef := mkUnref("refs-worktree")
+	bisectRef := mkUnref("refs-bisect")
+	rewrittenRef := mkUnref("refs-rewritten")
+	f.plain(wt, "reflog", "expire", "--expire=now", "--all")
+	c2 := mkUnref("c2")
+	f.plain(wt, "update-ref", "ORIG_HEAD", origHead)
+	f.plain(wt, "update-ref", "BISECT_HEAD", bisectHead)
+	f.plain(wt, "update-ref", "refs/worktree/saved", wtRef)
+	f.plain(wt, "update-ref", "refs/bisect/good", bisectRef)
+	f.plain(wt, "update-ref", "refs/rewritten/r1", rewrittenRef)
 
 	f.do(os.WriteFile(filepath.Join(wt, "staged"), []byte("staged-only\n"), 0o600))
 	f.plain(wt, "add", "staged")
 	stagedBlob := f.output(wt, "rev-parse", ":staged")
+
+	records, err := store.Open(f.state, recordKind)
+	f.do(err)
+	defer records.Close()
+	writeRec := func(handle, principal, refreshed string) {
+		l, err := records.Lock(handle)
+		f.do(err)
+		defer l.Close()
+		f.do(l.Write(recordVersion, record{
+			Principal:  principal,
+			Repository: "sample",
+			Base:       tip,
+			Created:    now,
+			Refreshed:  refreshed,
+		}))
+	}
+	writeRec("work-agent", "agent", recAgent)
+	writeRec("work-other", "other", recOther)
 
 	// Simulate an unreferenced merge-tree object in the bare clone.
 	f.do(os.WriteFile(filepath.Join(f.seed, "f"), []byte("seed-conflict\n"), 0o600))
@@ -566,32 +602,37 @@ func TestPruneClone(t *testing.T) {
 	newLines := strings.TrimPrefix(string(logAfter), string(logBefore))
 	var sawRepack, sawPrune bool
 	for line := range strings.Lines(newLines) {
-		if strings.Contains(line, "repack ") {
-			sawRepack = true
-			if !strings.HasSuffix(line, " keeps\n") {
-				t.Errorf("repack ran without lock: %q", line)
+		for _, op := range []string{"update-ref ", "for-each-ref ", "cat-file ", "repack ", "prune "} {
+			if strings.Contains(line, op) && !strings.HasSuffix(line, " keeps\n") {
+				t.Errorf("%s ran without lock: %q", strings.TrimSpace(op), line)
 			}
 		}
-		if strings.Contains(line, "prune ") {
-			sawPrune = true
-			if !strings.HasSuffix(line, " keeps\n") {
-				t.Errorf("prune ran without lock: %q", line)
-			}
-		}
+		sawRepack = sawRepack || strings.Contains(line, "repack ")
+		sawPrune = sawPrune || strings.Contains(line, "prune ")
 	}
 	if !sawRepack || !sawPrune {
 		t.Fatalf("expected repack and prune in log, got %q", newLines)
+	}
+	if leftover := f.output(repo.Dir, "for-each-ref", pruneRefs); leftover != "" {
+		t.Fatalf("temporary prune refs left behind: %q", leftover)
 	}
 
 	exists := func(oid string) bool {
 		return f.command(repo.Dir, "cat-file", "-e", oid).Run() == nil
 	}
 	for label, oid := range map[string]string{
-		"target tip":    tip,
-		"worktree HEAD": c1,
-		"reflog commit": c2,
-		"staged blob":   stagedBlob,
-		"fresh loose":   freshBlob,
+		"target tip":     tip,
+		"worktree HEAD":  c1,
+		"reflog commit":  c2,
+		"staged blob":    stagedBlob,
+		"fresh loose":    freshBlob,
+		"record agent":   recAgent,
+		"record other":   recOther,
+		"ORIG_HEAD":      origHead,
+		"BISECT_HEAD":    bisectHead,
+		"refs/worktree":  wtRef,
+		"refs/bisect":    bisectRef,
+		"refs/rewritten": rewrittenRef,
 	} {
 		if !exists(oid) {
 			t.Errorf("%s (%s) was pruned", label, oid)
@@ -604,6 +645,51 @@ func TestPruneClone(t *testing.T) {
 		if exists(oid) {
 			t.Errorf("%s (%s) was not pruned", label, oid)
 		}
+	}
+
+	// Fail closed on corrupt workspace record without running repack or prune.
+	corruptRec := filepath.Join(f.state, recordKind, "corrupt.json")
+	f.do(os.WriteFile(corruptRec, []byte("{not json"), 0o600))
+	logBeforeFail, err := os.ReadFile(f.log)
+	f.do(err)
+	if ran, err := PruneClone(t.Context(), f.git, f.state, "sample", 0); err == nil || ran {
+		t.Fatalf("corrupt record: ran=%v err=%v", ran, err)
+	} else {
+		assertNoPrivate(err)
+	}
+	logAfterFail, err := os.ReadFile(f.log)
+	f.do(err)
+	if diff := strings.TrimPrefix(string(logAfterFail), string(logBeforeFail)); strings.Contains(diff, "repack ") || strings.Contains(diff, "prune ") {
+		t.Fatalf("corrupt record ran destructive git: %q", diff)
+	}
+	f.do(os.Remove(corruptRec))
+
+	// Fail closed on invalid or symlinked ORIG_HEAD without running repack or prune.
+	origPath := filepath.Join(repo.Dir, "worktrees", "wt", "ORIG_HEAD")
+	origSaved, err := os.ReadFile(origPath)
+	f.do(err)
+	for name, tamper := range map[string]func(){
+		"invalid": func() { f.do(os.WriteFile(origPath, []byte("not-a-commit\n"), 0o600)) },
+		"symlink": func() {
+			f.do(os.Remove(origPath))
+			f.do(os.Symlink(filepath.Join(repo.Dir, "HEAD"), origPath))
+		},
+	} {
+		tamper()
+		logBeforeTamper, err := os.ReadFile(f.log)
+		f.do(err)
+		if ran, err := PruneClone(t.Context(), f.git, f.state, "sample", 0); err == nil || ran {
+			t.Fatalf("%s ORIG_HEAD: ran=%v err=%v", name, ran, err)
+		} else {
+			assertNoPrivate(err)
+		}
+		logAfterTamper, err := os.ReadFile(f.log)
+		f.do(err)
+		if diff := strings.TrimPrefix(string(logAfterTamper), string(logBeforeTamper)); strings.Contains(diff, "repack ") || strings.Contains(diff, "prune ") {
+			t.Fatalf("%s ORIG_HEAD ran destructive git: %q", name, diff)
+		}
+		f.do(os.Remove(origPath))
+		f.do(os.WriteFile(origPath, origSaved, 0o600))
 	}
 
 	// Immediate second call respects minInterval and runs no git command.
