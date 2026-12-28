@@ -73,19 +73,33 @@ func TestLoad(t *testing.T) {
 		t.Errorf("state_dir: %+v, %v", cfg, err)
 	}
 	for content, want := range map[string]Config{
-		"version=1": {ArchiveLimit: 64 << 20, ArchiveAge: 30 * 24 * time.Hour},
-		"version=1\narchive_limit_mb=1024\narchive_days=1": {ArchiveLimit: 1 << 30, ArchiveAge: 24 * time.Hour},
+		"version=1": {ArchiveLimit: 64 << 20, ArchiveAge: 30 * 24 * time.Hour, MaxPrograms: 16, MaxWaits: 8},
+		"version=1\narchive_limit_mb=1024\narchive_days=1": {ArchiveLimit: 1 << 30, ArchiveAge: 24 * time.Hour, MaxPrograms: 16, MaxWaits: 8},
+		"version=1\nmax_programs=32\nmax_waits=12":         {ArchiveLimit: 64 << 20, ArchiveAge: 30 * 24 * time.Hour, MaxPrograms: 32, MaxWaits: 12},
+		"version=1\nmax_programs=2\nmax_waits=1":           {ArchiveLimit: 64 << 20, ArchiveAge: 30 * 24 * time.Hour, MaxPrograms: 2, MaxWaits: 1},
+		"version=1\nmax_programs=128\nmax_waits=127":       {ArchiveLimit: 64 << 20, ArchiveAge: 30 * 24 * time.Hour, MaxPrograms: 128, MaxWaits: 127},
 	} {
 		cfg, err := Load(write(t, content))
-		if err != nil || cfg.ArchiveLimit != want.ArchiveLimit || cfg.ArchiveAge != want.ArchiveAge {
+		if err != nil || cfg.ArchiveLimit != want.ArchiveLimit || cfg.ArchiveAge != want.ArchiveAge ||
+			cfg.MaxPrograms != want.MaxPrograms || cfg.MaxWaits != want.MaxWaits {
 			t.Errorf("%s: %+v, %v", content, cfg, err)
 		}
 	}
 	for content, want := range map[string]string{
-		"archive_limit_mb=0":    "key archive_limit_mb must be a number from 1 to 1024",
-		"archive_limit_mb=1025": "key archive_limit_mb must be a number from 1 to 1024",
-		`archive_days="marker"`: "key archive_days must be a number from 1 to 3650",
-		"archive_days=3651":     "key archive_days must be a number from 1 to 3650",
+		"archive_limit_mb=0":            "key archive_limit_mb must be a number from 1 to 1024",
+		"archive_limit_mb=1025":         "key archive_limit_mb must be a number from 1 to 1024",
+		`archive_days="marker"`:         "key archive_days must be a number from 1 to 3650",
+		"archive_days=3651":             "key archive_days must be a number from 1 to 3650",
+		"max_programs=1":                "key max_programs must be a number from 2 to 128",
+		"max_programs=129":              "key max_programs must be a number from 2 to 128",
+		`max_programs="marker"`:         "key max_programs must be a number from 2 to 128",
+		"max_waits=0":                   "key max_waits must be a number from 1 to 127",
+		"max_waits=128":                 "key max_waits must be a number from 1 to 127",
+		`max_waits="marker"`:            "key max_waits must be a number from 1 to 127",
+		"max_programs=8":                "key max_waits must be less than max_programs",
+		"max_waits=16":                  "key max_waits must be less than max_programs",
+		"max_programs=10\nmax_waits=10": "key max_waits must be less than max_programs",
+		"max_programs=10\nmax_waits=12": "key max_waits must be less than max_programs",
 	} {
 		cfg, err := Load(write(t, "version=1\n"+content))
 		if cfg != nil || err == nil || err.Error() != want {

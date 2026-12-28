@@ -41,6 +41,11 @@ resolves and retires workspaces, publishes from them and holds pull requests. FI
 absolute path of a TOML file that other users cannot write. pr-guard starts
 "backend" itself.
 
+With --backend or --config, those commands also accept --max-programs N (2 to
+128, default 16) and --max-waits N (1 to 127, default 8, less than
+--max-programs) once each, as two arguments. With --config they override
+max_programs and max_waits from the file.
+
 Example:
   printf '%s\n' '{"pull_request":1}' | pr-guard read status
 

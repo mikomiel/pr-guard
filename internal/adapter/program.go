@@ -35,9 +35,42 @@ const (
 	stopGrace   = 2 * time.Second // Between SIGTERM and SIGKILL.
 	replyGrace  = time.Second     // For a client that reads its last replies slowly.
 	endLimit    = 5 * time.Second // For release, which delays the exit.
-	maxPrograms = 16
-	maxWaits    = 8 // Less than maxPrograms, so that waits never block a read.
+	maxPrograms = config.DefaultMaxPrograms
+	maxWaits    = config.DefaultMaxWaits // Less than maxPrograms, so that waits never block a read.
 )
+
+// ProgramLimits overrides the adapter's default concurrency limits. A zero field
+// keeps the base value (from config.toml for the built-in backend, or the default).
+type ProgramLimits struct {
+	MaxPrograms int
+	MaxWaits    int
+}
+
+func resolveLimits(base, override ProgramLimits) (int, int, error) {
+	programs, waits := config.DefaultMaxPrograms, config.DefaultMaxWaits
+	if base.MaxPrograms != 0 {
+		programs = base.MaxPrograms
+	}
+	if base.MaxWaits != 0 {
+		waits = base.MaxWaits
+	}
+	if override.MaxPrograms != 0 {
+		programs = override.MaxPrograms
+	}
+	if override.MaxWaits != 0 {
+		waits = override.MaxWaits
+	}
+	if programs < 2 || programs > config.MaxProgramsLimit {
+		return 0, 0, fmt.Errorf("max_programs must be a number from 2 to %d", config.MaxProgramsLimit)
+	}
+	if waits < 1 || waits > config.MaxWaitsLimit {
+		return 0, 0, fmt.Errorf("max_waits must be a number from 1 to %d", config.MaxWaitsLimit)
+	}
+	if waits >= programs {
+		return 0, 0, errors.New("max_waits must be less than max_programs")
+	}
+	return programs, waits, nil
+}
 
 // Program starts one executable, chosen by the operator, for each request.
 type Program struct {
@@ -63,6 +96,15 @@ type Program struct {
 // NewProgram takes the absolute path of a regular file. Canceling stop ends
 // running reads and refuses new requests.
 func NewProgram(stop context.Context, path string) (*Program, error) {
+	return NewProgramWithLimits(stop, path, ProgramLimits{})
+}
+
+// NewProgramWithLimits is like NewProgram with optional concurrency limit overrides.
+func NewProgramWithLimits(stop context.Context, path string, limits ProgramLimits) (*Program, error) {
+	return newProgram(stop, path, ProgramLimits{}, limits)
+}
+
+func newProgram(stop context.Context, path string, base, override ProgramLimits) (*Program, error) {
 	if !programsSupported {
 		return nil, errors.New("a backend program needs Linux or macOS")
 	}
@@ -70,13 +112,23 @@ func NewProgram(stop context.Context, path string) (*Program, error) {
 	if err != nil || !filepath.IsAbs(path) || !info.Mode().IsRegular() {
 		return nil, errors.New("a backend program needs the absolute path of a regular file")
 	}
+	programs, waits, err := resolveLimits(base, override)
+	if err != nil {
+		return nil, err
+	}
 	return &Program{path: path, stop: stop, label: sessionLabels(),
-		slots: make(chan struct{}, maxPrograms), waits: make(chan struct{}, maxWaits)}, nil
+		slots: make(chan struct{}, programs), waits: make(chan struct{}, waits)}, nil
 }
 
 // NewBuiltIn starts this executable as the built-in backend, with the same
 // rules as a program. file is the configuration that the operator selected.
 func NewBuiltIn(stop context.Context, file string) (*Program, error) {
+	return NewBuiltInWithLimits(stop, file, ProgramLimits{})
+}
+
+// NewBuiltInWithLimits is like NewBuiltIn with optional concurrency limit overrides
+// that take precedence over values in file.
+func NewBuiltInWithLimits(stop context.Context, file string, limits ProgramLimits) (*Program, error) {
 	if err := backend.CheckConfig(file); err != nil {
 		return nil, err
 	}
@@ -84,14 +136,18 @@ func NewBuiltIn(stop context.Context, file string) (*Program, error) {
 	if err != nil {
 		return nil, errors.New("cannot find the path of this executable")
 	}
-	p, err := NewProgram(stop, path)
+	// Once, for the list of tools and default limits. Each backend process reads
+	// the file again and says why it cannot use it.
+	cfg, _ := config.Load(file)
+	var base ProgramLimits
+	if cfg != nil {
+		base = ProgramLimits{MaxPrograms: cfg.MaxPrograms, MaxWaits: cfg.MaxWaits}
+	}
+	p, err := newProgram(stop, path, base, limits)
 	if err != nil {
 		return nil, err
 	}
 	p.args = []string{"backend", "--config", file}
-	// Once, for the list of tools. Each backend process reads the file again and
-	// says why it cannot use it.
-	cfg, _ := config.Load(file)
 	implemented := backend.Workspace(cfg)
 	p.offers = func(op contract.Operation) bool { return slices.Contains(implemented, op) }
 	return p, nil

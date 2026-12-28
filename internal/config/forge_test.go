@@ -22,7 +22,7 @@ const (
 func TestForge(t *testing.T) {
 	cfg, err := Load(write(t, head+kind+at+token+entry+repo+"required_checks = [\"CI / test (pull_request)\"]\n"+
 		"[[repositories]]\nalias = \"other\"\nrepository = \"Owner_1/.name-2\"\n"))
-	want := &Config{ArchiveLimit: 64 << 20, ArchiveAge: 30 * 24 * time.Hour,
+	want := &Config{ArchiveLimit: 64 << 20, ArchiveAge: 30 * 24 * time.Hour, MaxPrograms: 16, MaxWaits: 8,
 		Forge: &Forge{Kind: "forgejo", URL: "https://forge.example", Token: secret.Source{File: "/synthetic/token"}},
 		Repositories: []Repository{
 			{Alias: "sample", Repository: "owner/name", RequiredChecks: []string{"CI / test (pull_request)"},
