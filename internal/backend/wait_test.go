@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -376,6 +378,273 @@ func TestWaitOversizedReplyFailsFast(t *testing.T) {
 			defer f.Unlock()
 			if f.n != 1 {
 				t.Errorf("%d polls, want 1", f.n)
+			}
+		})
+	}
+}
+
+func tokenCommand(t *testing.T, tokens ...string) (string, func() int) {
+	t.Helper()
+	dir := t.TempDir()
+	countFile := filepath.Join(dir, "count")
+	script := filepath.Join(dir, "token.sh")
+	var body strings.Builder
+	body.WriteString("#!/bin/sh\n")
+	body.WriteString("n=$(cat '" + countFile + "' 2>/dev/null || echo 0)\n")
+	body.WriteString("n=$((n+1))\n")
+	body.WriteString("echo \"$n\" > '" + countFile + "'\n")
+	body.WriteString("case \"$n\" in\n")
+	for i, tok := range tokens {
+		fmt.Fprintf(&body, "  %d) echo '%s' ;;\n", i+1, tok)
+	}
+	fmt.Fprintf(&body, "  *) echo '%s' ;;\n", tokens[len(tokens)-1])
+	body.WriteString("esac\n")
+	if err := os.WriteFile(script, []byte(body.String()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	calls := func() int {
+		raw, err := os.ReadFile(countFile)
+		if err != nil {
+			return 0
+		}
+		n, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
+		return n
+	}
+	return fmt.Sprintf("{ command = [%q], timeout_seconds = 5 }", script), calls
+}
+
+func TestWaitRefreshesCommandTokenOn401(t *testing.T) {
+	shortPolls(t, time.Millisecond)
+	t.Run("pulls_three_refreshes_then_settles", func(t *testing.T) {
+		var mu sync.Mutex
+		accepted := "tok-1"
+		expired := 0
+		f := &waitForge{head: head, state: "open", required: "pending", code: map[string]int{}}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			if r.Header.Get("Authorization") != "token "+accepted {
+				mu.Unlock()
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, "/pulls/7") {
+				expired++
+				switch expired {
+				case 2:
+					accepted = "tok-2"
+					mu.Unlock()
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				case 4:
+					accepted = "tok-3"
+					mu.Unlock()
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				case 6:
+					accepted = "tok-4"
+					mu.Unlock()
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				case 7:
+					f.Lock()
+					f.required = "success"
+					f.Unlock()
+				}
+			}
+			mu.Unlock()
+			f.serve(w, r)
+		}))
+		t.Cleanup(server.Close)
+		tok, calls := tokenCommand(t, "tok-1", "tok-2", "tok-3", "tok-4", "tok-5")
+		cfg, _ := load(t, strings.Replace(forgeFile(server.URL, tok), `"test", "build"`, `"test"`, 1))
+		if got := waited(t, cfg, settle); !strings.Contains(got, `"event":"settled"`) {
+			t.Fatalf("got %s, want settled", got)
+		}
+		if got := calls(); got != 4 {
+			t.Fatalf("token command called %d times, want 4", got)
+		}
+	})
+	t.Run("pulls_fourth_expiry_refused", func(t *testing.T) {
+		var mu sync.Mutex
+		accepted := "tok-1"
+		polls := 0
+		f := &waitForge{head: head, state: "open", required: "pending", code: map[string]int{}}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			if r.Header.Get("Authorization") != "token "+accepted {
+				mu.Unlock()
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, "/pulls/7") {
+				polls++
+				switch polls {
+				case 2, 4, 6, 8:
+					accepted = "tok-" + strconv.Itoa(polls/2+1)
+					mu.Unlock()
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+			}
+			mu.Unlock()
+			f.serve(w, r)
+		}))
+		t.Cleanup(server.Close)
+		tok, calls := tokenCommand(t, "tok-1", "tok-2", "tok-3", "tok-4", "tok-5")
+		cfg, _ := load(t, strings.Replace(forgeFile(server.URL, tok), `"test", "build"`, `"test"`, 1))
+		if got := waited(t, cfg, settle); got != refused {
+			t.Fatalf("got %s, want %s", got, refused)
+		}
+		if got := calls(); got != 4 {
+			t.Fatalf("token command called %d times, want 4", got)
+		}
+	})
+	t.Run("reviews_401_refreshes_and_settles", func(t *testing.T) {
+		f := &waitForge{head: head, state: "open", required: "success", code: map[string]int{}}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/reviews") && r.Header.Get("Authorization") != "token tok-2" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			f.serve(w, r)
+		}))
+		t.Cleanup(server.Close)
+		tok, calls := tokenCommand(t, "tok-1", "tok-2")
+		cfg, _ := load(t, strings.Replace(forgeFile(server.URL, tok), `"test", "build"`, `"test"`, 1))
+		if got := waited(t, cfg, settle); !strings.Contains(got, `"event":"settled"`) {
+			t.Fatalf("got %s, want settled", got)
+		}
+		if got := calls(); got != 2 {
+			t.Fatalf("token command called %d times, want 2", got)
+		}
+	})
+}
+
+func TestWaitTokenRefreshSkipsForbiddenRateLimitAndStatic(t *testing.T) {
+	shortPolls(t, time.Millisecond)
+	for name, tc := range map[string]struct {
+		code       int
+		retryAfter string
+		static     bool
+	}{
+		"403_plain":       {code: http.StatusForbidden},
+		"403_retry_after": {code: http.StatusForbidden, retryAfter: "60"},
+		"429":             {code: http.StatusTooManyRequests},
+		"401_static":      {code: http.StatusUnauthorized, static: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			polls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				polls++
+				mu.Unlock()
+				if tc.retryAfter != "" {
+					w.Header().Set("Retry-After", tc.retryAfter)
+				}
+				w.WriteHeader(tc.code)
+			}))
+			t.Cleanup(server.Close)
+			tok := "%TOKEN%"
+			var calls func() int
+			if !tc.static {
+				tok, calls = tokenCommand(t, "tok-1", "tok-2")
+			}
+			cfg, _ := load(t, strings.Replace(forgeFile(server.URL, tok), `"test", "build"`, `"test"`, 1))
+			if got := waited(t, cfg, settle); got != refused {
+				t.Fatalf("got %s, want %s", got, refused)
+			}
+			mu.Lock()
+			gotPolls := polls
+			mu.Unlock()
+			if gotPolls != 1 {
+				t.Fatalf("polls=%d, want 1", gotPolls)
+			}
+			if calls != nil && calls() != 1 {
+				t.Fatalf("token calls=%d, want 1", calls())
+			}
+		})
+	}
+}
+
+func TestWaitTokenRefreshStopsOnUnchangedOrConsecutive401(t *testing.T) {
+	shortPolls(t, time.Millisecond)
+	for name, tc := range map[string]struct {
+		tokens    []string
+		wantPolls int
+	}{
+		"unchanged":       {tokens: []string{"tok-1", "tok-1"}, wantPolls: 1},
+		"consecutive_401": {tokens: []string{"tok-1", "tok-2", "tok-3"}, wantPolls: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			polls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				polls++
+				mu.Unlock()
+				w.WriteHeader(http.StatusUnauthorized)
+			}))
+			t.Cleanup(server.Close)
+			tok, calls := tokenCommand(t, tc.tokens...)
+			cfg, _ := load(t, strings.Replace(forgeFile(server.URL, tok), `"test", "build"`, `"test"`, 1))
+			if got := waited(t, cfg, settle); got != refused {
+				t.Fatalf("got %s, want %s", got, refused)
+			}
+			mu.Lock()
+			gotPolls := polls
+			mu.Unlock()
+			if gotPolls != tc.wantPolls {
+				t.Fatalf("polls=%d, want %d", gotPolls, tc.wantPolls)
+			}
+			if got := calls(); got != 2 {
+				t.Fatalf("token calls=%d, want 2", got)
+			}
+		})
+	}
+}
+
+func TestWaitCompletedMatchesAttempt1CanceledJob(t *testing.T) {
+	shortPolls(t, time.Millisecond)
+	for _, attempt := range []int{1, 2} {
+		t.Run("attempt-"+strconv.Itoa(attempt), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				path := strings.TrimPrefix(r.URL.Path, "/api/v1/repos/owner/name/")
+				switch path {
+				case "pulls/7":
+					io.WriteString(w, pull)
+				case "statuses/" + head:
+					w.Header().Set("X-Total-Count", "1")
+					json.NewEncoder(w).Encode([]map[string]any{{
+						"id": 1, "context": "CI / check (pull_request)", "status": "failure",
+						"description": "Cancelled", "creator": nil, "target_url": "/owner/name/actions/runs/3/jobs/0",
+					}})
+				case "actions/runs":
+					fmt.Fprintf(w, `{"workflow_runs":[{"id":41,"index_in_repo":3,"commit_sha":%q,"prettyref":"#7"}]}`, head)
+				case "actions/runs/41/jobs":
+					json.NewEncoder(w).Encode([]map[string]any{{
+						"id": 1, "run_id": 41, "attempt": attempt, "name": "check", "task_id": 1, "status": "cancelled",
+					}})
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(server.Close)
+			cfg, _ := load(t, strings.Replace(forgeFile(server.URL, "%TOKEN%"), `"test", "build"`, `"CI / check (pull_request)"`, 1))
+			raw := waited(t, cfg, `"after":0,"timeout_ms":20`)
+			var res struct {
+				Outcome string         `json:"outcome"`
+				Data    contract.Event `json:"data"`
+			}
+			if err := json.Unmarshal([]byte(raw), &res); err != nil || res.Outcome != string(contract.OK) {
+				t.Fatalf("raw=%s err=%v", raw, err)
+			}
+			if attempt == 1 {
+				if res.Data.Event != contract.EventCompleted || res.Data.RunID != 41 || res.Data.Attempt != 1 {
+					t.Fatalf("attempt 1: got %+v", res.Data)
+				}
+			} else if res.Data.Event != contract.EventTimeout {
+				t.Fatalf("attempt 2: got %+v, want timeout", res.Data)
 			}
 		})
 	}

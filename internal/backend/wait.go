@@ -24,7 +24,10 @@ import (
 // adapter allows on top of timeout_ms. Tests shorten pollInterval.
 var pollInterval = 20 * time.Second
 
-const waitMargin = 30 * time.Second
+const (
+	waitMargin        = 30 * time.Second
+	maxTokenRefreshes = 3
+)
 
 var unknownCursor = contract.Response{Outcome: contract.Refused, Reason: contract.UnknownCursor, Field: "after"}
 
@@ -78,6 +81,7 @@ func await(ctx context.Context, cfg *config.Config, reader forge.Reader, reposit
 	event := func(name string) contract.Response {
 		return contract.Response{Outcome: contract.OK, Data: contract.Event{Revision: rev, Cursor: args.After, Event: name}}
 	}
+	refreshes, refreshedStreak := 0, false
 	for {
 		last := !time.Now().Before(end)
 		pull, lost := reader.Pull(ctx, repository.Repository, args.PullRequest)
@@ -98,6 +102,19 @@ func await(ctx context.Context, cfg *config.Config, reader forge.Reader, reposit
 				// A result that was not read is not one that is not there.
 				lost = err
 			}
+		}
+		if err == nil {
+			refreshedStreak = false
+		} else if errors.Is(err, forge.ErrUnauthorized) && len(cfg.Forge.Token.Command) > 0 && !refreshedStreak && refreshes < maxTokenRefreshes {
+			freshReader, freshToken, cerr := connect(ctx, cfg)
+			if cerr != nil || freshToken.Reveal() == token.Reveal() {
+				return unavailable
+			}
+			reader, token = freshReader, freshToken
+			jobReader, hasJobs = reader.(forge.JobReader)
+			refreshes++
+			refreshedStreak = true
+			continue
 		}
 		// More requests would not help, a rate limit asks for none, and an
 		// oversized reply cannot recover on a retry.
@@ -195,7 +212,7 @@ func completed(ctx context.Context, reader forge.JobReader, repository config.Re
 			return nil, err
 		}
 		// Another conclusion: the job was started again after the entry.
-		if !proven || job.Conclusion != entry.Conclusion {
+		if !proven || !jobMatchesConclusion(entry.Conclusion, job) {
 			continue
 		}
 		if entry.ID > maxEntry {

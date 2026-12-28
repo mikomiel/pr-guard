@@ -590,8 +590,14 @@ func (c *Client) read(ctx context.Context, what string, target *url.URL, limit i
 		switch {
 		case code == http.StatusNotFound:
 			class = forge.ErrNotFound
-		case code == http.StatusUnauthorized || code == http.StatusForbidden:
-			class = forge.ErrNotPermitted
+		case code == http.StatusUnauthorized:
+			class = forge.ErrUnauthorized
+		case code == http.StatusForbidden:
+			if resp.Header.Get("Retry-After") != "" {
+				class = forge.ErrRateLimited
+			} else {
+				class = forge.ErrNotPermitted
+			}
 		case code == http.StatusTooManyRequests:
 			class = forge.ErrRateLimited
 		case code >= 500 || code >= 300 && code < 400:

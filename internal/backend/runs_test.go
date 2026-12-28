@@ -179,6 +179,46 @@ func TestSameShownName(t *testing.T) {
 	}
 }
 
+func TestCanceledJobAttemptMatching(t *testing.T) {
+	for _, attempt := range []int{1, 2} {
+		t.Run("attempt-"+strconv.Itoa(attempt), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				path := strings.TrimPrefix(r.URL.Path, "/api/v1/repos/owner/name/")
+				switch path {
+				case "pulls/7":
+					io.WriteString(w, pull)
+				case "statuses/" + head:
+					w.Header().Set("X-Total-Count", "1")
+					json.NewEncoder(w).Encode([]map[string]any{{
+						"id": 1, "context": "CI / check (pull_request)", "status": "failure",
+						"description": "Cancelled", "creator": nil, "target_url": "/owner/name/actions/runs/3/jobs/0",
+					}})
+				case "actions/runs":
+					fmt.Fprintf(w, `{"workflow_runs":[{"id":41,"index_in_repo":3,"commit_sha":%q,"prettyref":"#7"}]}`, head)
+				case "actions/runs/41/jobs":
+					json.NewEncoder(w).Encode([]map[string]any{{
+						"id": 1, "run_id": 41, "attempt": attempt, "name": "check", "task_id": 1, "status": "cancelled",
+					}})
+				case "actions/jobs/1/logs":
+					io.WriteString(w, "canceled output\n")
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(server.Close)
+			cfg, _ := load(t, strings.Replace(forgeFile(server.URL, "%TOKEN%"), `"test", "build"`, `"CI / check (pull_request)"`, 1))
+			got := checksOf(t, cfg)["check"]
+			want := contract.Check{Conclusion: "failure"}
+			if attempt == 1 {
+				want = contract.Check{Conclusion: "failure", RunID: 41, Attempt: 1, Excerpt: "canceled output"}
+			}
+			if got != want {
+				t.Errorf("attempt %d: got %+v, want %+v", attempt, got, want)
+			}
+		})
+	}
+}
+
 type fakeJobReader struct {
 	forge.Reader
 	jobs map[int64]forge.Job

@@ -75,6 +75,15 @@ func uniqueShown(rawNewest map[string]forge.Status, required []string) map[strin
 	return newest
 }
 
+// jobMatchesConclusion reports whether job's conclusion matches a status entry.
+// Forgejo reports canceled Actions jobs as commit status "failure" with an
+// English description; if that description differs, attempt 1 cannot be a
+// rerun of an earlier failed attempt, so a canceled job still matches.
+func jobMatchesConclusion(conclusion string, job forge.Job) bool {
+	return job.Conclusion == conclusion ||
+		job.Attempt == 1 && conclusion == contract.ConclusionFailure && job.Conclusion == contract.ConclusionCanceled
+}
+
 // addRuns sets run, attempt and excerpt of the checks whose job the reader can
 // prove. It changes no conclusion, and what it cannot read stays absent.
 func addRuns(ctx context.Context, reader forge.Reader, repository config.Repository, rev contract.Revision,
@@ -104,7 +113,7 @@ func addRuns(ctx context.Context, reader forge.Reader, repository config.Reposit
 			return
 		}
 		// Another conclusion is from another attempt than the result.
-		if !proven || job.Conclusion != list[i].Conclusion {
+		if !proven || !jobMatchesConclusion(list[i].Conclusion, job) {
 			continue
 		}
 		list[i].RunID, list[i].Attempt = job.Run, job.Attempt

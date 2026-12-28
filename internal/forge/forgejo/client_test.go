@@ -188,20 +188,42 @@ func TestPullStopsOnRateLimitAndForbidden(t *testing.T) {
 
 func TestErrorClasses(t *testing.T) {
 	var code int
+	var retryAfter string
 	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", "/"+marker)
+		if retryAfter != "" {
+			w.Header().Set("Retry-After", retryAfter)
+		}
 		w.WriteHeader(code)
 		io.WriteString(w, marker)
 	})
 	for status, want := range map[int]error{
-		401: forge.ErrNotPermitted, 429: forge.ErrRateLimited, 503: forge.ErrUnavailable, 302: forge.ErrUnavailable,
+		401: forge.ErrUnauthorized, 429: forge.ErrRateLimited, 503: forge.ErrUnavailable, 302: forge.ErrUnavailable,
 		201: forge.ErrInvalid, 400: forge.ErrInvalid, 200: forge.ErrInvalid,
 	} {
-		code = status
+		code, retryAfter = status, ""
 		_, err := c.Pull(t.Context(), "o/r", 1)
 		check(t, err, want)
+		if status == 401 {
+			check(t, err, forge.ErrNotPermitted)
+		}
 		_, err = c.Statuses(t.Context(), "o/r", sha)
 		check(t, err, want)
+		if status == 401 {
+			check(t, err, forge.ErrNotPermitted)
+		}
+	}
+	code, retryAfter = http.StatusForbidden, ""
+	_, err := c.Pull(t.Context(), "o/r", 1)
+	check(t, err, forge.ErrNotPermitted)
+	if errors.Is(err, forge.ErrUnauthorized) || errors.Is(err, forge.ErrRateLimited) {
+		t.Errorf("plain 403 misclassified: %v", err)
+	}
+	code, retryAfter = http.StatusForbidden, "60"
+	_, err = c.Pull(t.Context(), "o/r", 1)
+	check(t, err, forge.ErrRateLimited)
+	if errors.Is(err, forge.ErrNotPermitted) {
+		t.Errorf("Retry-After 403 misclassified as ErrNotPermitted: %v", err)
 	}
 }
 
