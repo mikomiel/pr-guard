@@ -269,7 +269,20 @@ func (f *builtinWorkflowForge) api(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodGet && path == "issues/1/timeline":
-		list(f.events, len(f.events))
+		q := r.URL.Query()
+		page, _ := strconv.Atoi(q.Get("page"))
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		if page < 1 || limit < 1 {
+			list(f.events, len(f.events))
+			break
+		}
+		from := (page - 1) * limit
+		if from >= len(f.events) {
+			list([]any{}, 0)
+			break
+		}
+		slice := f.events[from:min(from+limit, len(f.events))]
+		list(slice, len(slice))
 	case r.Method == http.MethodPost && path == "issues/1/comments":
 		var in map[string]string
 		if json.NewDecoder(r.Body).Decode(&in) != nil {
