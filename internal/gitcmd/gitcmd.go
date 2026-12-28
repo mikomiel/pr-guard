@@ -25,10 +25,11 @@ var (
 // settings. merge-tree and diff can read its objects, and a partial clone then
 // fetches a missing one, so environment allows no protocol. A new subcommand needs
 // proof that it runs no such program. add and stash, for example, have no proof.
+// prune and repack run only on bare clones (never with a work tree or no repo).
 var subcommands = []string{
 	"cat-file", "check-attr", "commit-tree", "diff", "diff-files", "diff-index", "fetch",
 	"for-each-ref", "hash-object", "init", "log", "ls-files", "ls-remote", "ls-tree",
-	"merge-base", "merge-tree", "push", "read-tree", "rev-list", "rev-parse", "status",
+	"merge-base", "merge-tree", "prune", "push", "read-tree", "repack", "rev-list", "rev-parse", "status",
 	"update-index", "update-ref", "worktree", "write-tree",
 }
 
@@ -40,6 +41,9 @@ var refusedOptions = []string{
 // accept refuses a command that pr-guard must not run.
 func accept(c Command) error {
 	if len(c.Args) == 0 || !slices.Contains(subcommands, c.Args[0]) {
+		return errSubcommand
+	}
+	if (c.Args[0] == "prune" || c.Args[0] == "repack") && (c.Repo.Dir == "" || c.Repo.WorkTree != "") {
 		return errSubcommand
 	}
 	options := refusedOptions

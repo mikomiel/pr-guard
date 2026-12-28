@@ -618,3 +618,27 @@ func TestCheckAttrRunsNothing(t *testing.T) {
 	f.git(work, "update-index", "--force-remove", "sub")
 	check("Run", f.runner.Run)
 }
+
+func TestPruneAndRepackBareOnly(t *testing.T) {
+	f := newFixture(t)
+	cmds := [][]string{
+		{"prune", "--dry-run", "--expire=24.hours.ago"},
+		{"repack", "-A", "-d", "-l", "-n", "-q", "--unpack-unreachable=24.hours.ago"},
+	}
+	for _, args := range cmds {
+		if _, err := f.run(f.clone, args...); err != nil {
+			t.Errorf("bare clone %v: %v", args, err)
+		}
+		for name, repo := range map[string]Repo{"work tree": f.work, "no repo": {}} {
+			if _, err := f.run(repo, args...); !errors.Is(err, errSubcommand) {
+				t.Errorf("%s %v: got %v, want errSubcommand", name, args, err)
+			}
+		}
+	}
+	f.git(f.clone.Dir, "config", "core.fsmonitor", f.script)
+	for _, args := range cmds {
+		if _, err := f.run(f.clone, args...); !errors.Is(err, ErrUnsafe) || f.ran() {
+			t.Errorf("tampered clone %v: got %v, ran=%v", args, err, f.ran())
+		}
+	}
+}
