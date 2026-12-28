@@ -19,10 +19,11 @@ import (
 
 const maxRecord = 1 << 20
 
-// Tests replace these two calls.
+// Tests replace these calls.
 var (
-	lockFile = flock
-	fsync    = (*os.File).Sync
+	lockFile   = flock
+	fsync      = (*os.File).Sync
+	openParent = os.OpenRoot
 )
 
 // ErrBusy means that another process, or another call, holds the lock.
@@ -49,7 +50,9 @@ type envelope struct {
 }
 
 // Open opens the directory kind below the state directory path and creates both
-// if they are missing. The parent of path must exist. kind is a fixed name.
+// if they are missing. It syncs a parent directory only when it creates a new
+// entry inside it, and works when the parent of path is traversable (for
+// example mode 0711) as long as path already exists. kind is a fixed name.
 func Open(path, kind string) (*Dir, error) {
 	if !contract.IsAlias(kind) {
 		return nil, errPath
@@ -68,15 +71,14 @@ func Open(path, kind string) (*Dir, error) {
 }
 
 // OpenRoot opens the directory path with the checks of the state directory and
-// creates it if it is missing. The parent of path must exist.
+// creates it if it is missing. It syncs the parent directory only when creating
+// path, and succeeds on an existing path whose parent is traversable (0711).
 func OpenRoot(path string) (*os.Root, error) {
-	if err := checkSystem(); err != nil {
-		return nil, err
+	root, err := OpenExistingRoot(path)
+	if err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return root, err
 	}
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return nil, errPath
-	}
-	parent, err := os.OpenRoot(filepath.Dir(path))
+	parent, err := openParent(filepath.Dir(path))
 	if err != nil {
 		return nil, errIO
 	}
@@ -85,8 +87,9 @@ func OpenRoot(path string) (*os.Root, error) {
 }
 
 // OpenExistingRoot opens an existing directory path with the checks of the
-// state directory, without creating it or syncing its parent. It returns
-// fs.ErrNotExist if path does not exist.
+// state directory, without creating it or syncing its parent. It falls back to
+// a traversable open when the parent denies directory reads (for example mode
+// 0711). It returns fs.ErrNotExist if path does not exist.
 func OpenExistingRoot(path string) (*os.Root, error) {
 	if err := checkSystem(); err != nil {
 		return nil, err
@@ -94,15 +97,20 @@ func OpenExistingRoot(path string) (*os.Root, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, errPath
 	}
-	parent, err := os.OpenRoot(filepath.Dir(path))
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, fs.ErrNotExist
-		}
+	parent, err := openParent(filepath.Dir(path))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, fs.ErrNotExist
+	case errors.Is(err, fs.ErrPermission):
+		return openExistingTraverse(path)
+	case err != nil:
 		return nil, errIO
 	}
 	defer parent.Close()
-	name := filepath.Base(path)
+	return openExistingInParent(parent, filepath.Base(path))
+}
+
+func openExistingInParent(parent *os.Root, name string) (*os.Root, error) {
 	info, err := parent.Lstat(name)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -124,26 +132,57 @@ func OpenExistingRoot(path string) (*os.Root, error) {
 	return root, nil
 }
 
-func openDir(parent *os.Root, name string) (*os.Root, error) {
-	if err := parent.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return nil, errIO
-	}
-	// Sync also an old entry: the process that made it can have died first.
-	if err := syncDir(parent); err != nil {
-		return nil, err
-	}
-	if info, err := parent.Lstat(name); err != nil || !info.IsDir() {
+// openExistingTraverse opens an existing directory when its parent allows
+// traversal but not listing/opening (for example mode 0711).
+func openExistingTraverse(path string) (*os.Root, error) {
+	if path == filepath.Dir(path) {
 		return nil, errUnsafe
 	}
-	root, err := parent.OpenRoot(name)
+	before, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, fs.ErrNotExist
+	case err != nil:
+		return nil, errIO
+	case !before.IsDir() || !trusted(before):
+		return nil, errUnsafe
+	}
+	root, err := os.OpenRoot(path)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, fs.ErrNotExist
+		}
 		return nil, errIO
 	}
-	if info, err := root.Stat("."); err != nil || !trusted(info) {
+	stat, err := root.Stat(".")
+	if err != nil || !stat.IsDir() || !trusted(stat) || !os.SameFile(before, stat) {
+		root.Close()
+		return nil, errUnsafe
+	}
+	after, err := os.Lstat(path)
+	if err != nil || !after.IsDir() || !os.SameFile(after, stat) {
 		root.Close()
 		return nil, errUnsafe
 	}
 	return root, nil
+}
+
+func openDir(parent *os.Root, name string) (*os.Root, error) {
+	root, err := openExistingInParent(parent, name)
+	if err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return root, err
+	}
+	if err := parent.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, errIO
+	}
+	if err := syncDir(parent); err != nil {
+		return nil, err
+	}
+	root, err = openExistingInParent(parent, name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, errIO
+	}
+	return root, err
 }
 
 func syncDir(root *os.Root) error {
