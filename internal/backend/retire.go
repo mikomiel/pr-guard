@@ -118,7 +118,7 @@ func (retireRefusal) Error() string { return "retire refused" }
 // retireRequest needs the write token only when deleting the remote branch of
 // landed work.
 func retireRequest(ctx context.Context, cfg *config.Config, session string, r contract.RetireRequest) contract.Response {
-	if cfg.Forge == nil || cfg.StateDir == "" || cfg.WorkspaceDir == "" || cfg.Principal == "" {
+	if cfg.Forge == nil || cfg.StateDir == "" || !cfg.HasWorkspaceDir() || cfg.Principal == "" {
 		return refuse("retire needs [forge], state_dir, workspace_dir and principal")
 	}
 	if session == "" {
@@ -128,7 +128,7 @@ func retireRequest(ctx context.Context, cfg *config.Config, session string, r co
 	if err != nil {
 		return refuse(err.Error())
 	}
-	setup := workspace.Setup{StateDir: cfg.StateDir, WorkspaceDir: cfg.WorkspaceDir, Principal: cfg.Principal}
+	setup := workspace.Setup{StateDir: cfg.StateDir, Principal: cfg.Principal}
 	branch := workspace.Branch(r.Handle)
 	guard := workspace.Guard{
 		Prepare: func(ctx context.Context, alias string, g *workspace.Guard) (workspace.Setup, error) {
@@ -136,6 +136,10 @@ func retireRequest(ctx context.Context, cfg *config.Config, session string, r co
 			repository, missing := find(cfg, alias)
 			if missing != nil {
 				return none, retireRefusal{refuse("the repository of the workspace is not configured")}
+			}
+			workDir := cfg.WorkspaceDirFor(repository.Alias)
+			if workDir == "" {
+				return none, retireRefusal{refuse("retire needs [forge], state_dir, workspace_dir and principal")}
 			}
 			var checks []hook.Check
 			if r.Discard != "" { // Only an archive needs the scan.
@@ -163,7 +167,7 @@ func retireRequest(ctx context.Context, cfg *config.Config, session string, r co
 				tell("cannot remove old archives")
 			}
 			prepared := workspace.Setup{
-				StateDir: cfg.StateDir, WorkspaceDir: cfg.WorkspaceDir, Principal: cfg.Principal,
+				StateDir: cfg.StateDir, WorkspaceDir: workDir, Principal: cfg.Principal,
 				ArchiveLimit: cfg.ArchiveLimit, Recreatable: repository.Recreatable,
 				Remote: workspace.Remote{
 					Alias:  repository.Alias,

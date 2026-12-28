@@ -147,7 +147,7 @@ that the built-in backend implements: `prepare`, `claim`, `preview`, `publish`, 
 `resolve`, `hold`, `release_hold` and `retire`. `publish`, `refresh` and `resolve` appear
 only if at least one repository has a [`secret_scan`](#checks), also `"off"`, because
 they can push. `mcp` reads the file for this once, when it starts, so restart it after
-your first `secret_scan`. The others appear also without [`forge.hold_label`](#forge), and
+your first `secret_scan` or after changing `max_programs` or `max_waits`. The others appear also without [`forge.hold_label`](#forge), and
 `hold` and `release_hold` are then refused. `doctor` reports `backend` as `program`. Its
 `ok` shows that the backend process answers, not that a forge works.
 
@@ -184,6 +184,9 @@ makes a connection the holder of one, `preview` [reports its changes](#preview-t
 - One record that cannot be read, such as a damaged one, makes `lanes` fail as a whole:
   it is refused and lists nothing, also no other workspace. The `pr-guard: backend:` line
   names the record.
+- Each workspace's `.git` file points to `state_dir/clones/<alias>.git/worktrees/<handle>`,
+  so a sandboxed agent needs its repository's `workspace_dir` and the corresponding
+  clone/worktree Git metadata reachable, without exposing other repositories' workspace roots.
 
 After a `prepare` with an uncertain result, look at `lanes`. An unfinished preparation
 is listed with `unresolved` `true` and no `path`. No request continues it, and
@@ -1056,14 +1059,15 @@ alias = "sample"
 | `version` | Required. The number 1. |
 | `state_dir` | The [state directory](#state-directory), as an absolute path without `.` or `..` parts and without a trailing `/`. It can be absent. With it, `lanes`, `claim` and `doctor` need `principal`. |
 | `forge` | The table [`[forge]`](#forge). It can be absent. |
-| `workspace_dir` | Where the [workspaces](#workspaces) are, in the form of `state_dir` and not equal to, inside or around it. pr-guard compares the text of the two paths and does not follow links. Its parent directory must exist. If it exists itself, the rules of the [state directory](#state-directory) hold: no link, and only your account or root may write it. It can be absent. |
+| `workspace_dir` | Default directory for [workspaces](#workspaces), in the form of `state_dir` and not equal to, inside or around it. pr-guard compares the text of the two paths and does not follow links. Its parent directory must exist. If it exists itself, the rules of the [state directory](#state-directory) hold: no link, and only your account or root may write it. It can be absent, including when repositories set `repositories.workspace_dir`. |
 | `archive_limit_mb` | The largest size of one [archive](#discard-the-work), from 1 to 1024 MiB. The default is 64. |
 | `archive_days` | How long an archive stays, from 1 to 3650 days. The default is 30. |
-| `max_programs` | How many backend processes one adapter runs at the same time, from 2 to 128. The default is 16. |
-| `max_waits` | How many of those processes may be `wait_event`, from 1 to 127 and strictly less than `max_programs`. The default is 8. |
+| `max_programs` | How many backend processes one adapter runs at the same time, from 2 to 128. The default is 16. `mcp` reads this once at startup, so restart the MCP server after changing it. |
+| `max_waits` | How many of those processes may be `wait_event`, from 1 to 127 and strictly less than `max_programs`. The default is 8. `mcp` reads this once at startup, so restart the MCP server after changing it. |
 | `principal` | Who owns the workspaces, in the form of an [alias](contract.md#repositories). See [Holder and lease](contract.md#holder-and-lease). It can be absent. |
 | `repositories` | A list of tables, one for each repository. It can be absent. |
 | `repositories.alias` | Required. An [alias](contract.md#repositories) that no other entry has. |
+| `repositories.workspace_dir` | Optional per-repository workspace directory, with the same path and trust rules as `workspace_dir`. It must not be equal to, inside or around `state_dir`, and must not be strictly inside or around `workspace_dir` or another repository's `workspace_dir` (exact equality is allowed to share a directory). |
 | `repositories.repository` | Required with `[forge]`, otherwise an error. `owner/name` on the forge: each part has letters, digits, `.`, `_` or `-` and is not `.` or `..`. A GitHub owner has no `.` and starts with a letter or digit. No two entries can have the same one, also in another case. |
 | `repositories.required_checks` | Only with `[forge]`. It can be absent. 1 to 50 different check names, not empty, without space at the start or end. |
 | `repositories.waiting_checks` | Only with `[forge]`. 1 to 50 names as in `required_checks`, whose `pending` means that somebody else is at work, for example a merge queue. Used by [`next_step`](#next-step). It can be absent. |

@@ -86,10 +86,10 @@ func settleFirst(ctx context.Context, cfg *config.Config, repository config.Repo
 // settleClaimed is settleFirst for a claim, which has made the connection the holder
 // already. The lease counts from the end of the claim, so it is renewed again.
 func settleClaimed(ctx context.Context, cfg *config.Config, session, handle string) (closed bool) {
-	if cfg.WorkspaceDir == "" {
+	if !cfg.HasWorkspaceDir() {
 		return false
 	}
-	view, err := workspace.Look(cfg.StateDir, cfg.WorkspaceDir, cfg.Principal, handle)
+	view, err := workspace.LookIn(cfg.StateDir, workspaceRoots(cfg), cfg.Principal, handle)
 	if err != nil {
 		return false
 	}

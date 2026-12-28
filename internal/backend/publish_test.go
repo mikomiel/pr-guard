@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -1113,6 +1114,49 @@ func TestPublishRefusedPush(t *testing.T) {
 			set(f, false)
 			f.pushes = 0 // The server rule saw each push.
 			f.published(f.publish("one", finishing(r)))
+		})
+	}
+}
+
+func TestPerRepositoryWorkspaceDirPublishRefreshHold(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		withDefault bool
+	}{
+		{"override-only", false},
+		{"mixed-root", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &holding{publishing: newPublishing(t), result: "success"}
+			f.more = f.serve
+			defaultWork := filepath.Join(f.root, "work")
+			overrideWork := filepath.Join(f.root, "override-work")
+			cfgText := strings.Replace(f.configuration, "[forge]\n", "[forge]\nhold_label = \""+holdLabel+"\"\n", 1) +
+				"required_checks = [\"test\"]\n"
+			if !tc.withDefault {
+				cfgText = strings.Replace(cfgText, "workspace_dir = \""+defaultWork+"\"\n", "", 1)
+			}
+			cfgText += "workspace_dir = \"" + overrideWork + "\"\n"
+			f.configuration = cfgText
+
+			got := call(t, f.loaded(), "one", "prepare", `{"repository":"sample"}`)
+			handle := regexp.MustCompile(`work-[a-z0-9]+`).FindString(got)
+			wantDir := filepath.Join(overrideWork, handle)
+			want(t, got, `"outcome":"ok"`, `"path":"`+wantDir+`"`)
+			if tc.withDefault {
+				if _, err := os.Lstat(filepath.Join(defaultWork, handle)); !os.IsNotExist(err) {
+					t.Fatalf("default work dir unexpectedly contains %s: %v", handle, err)
+				}
+			}
+			f.handle = handle
+			f.dir = wantDir
+			f.put(filepath.Join(f.dir, "a.txt"), "content\n")
+
+			f.published(f.publish("one", f.request()))
+			f.head = f.remote()
+			want(t, call(t, f.loaded(), "one", "refresh", `{"handle":"`+f.handle+`"}`), `"outcome":"ok"`)
+			id := holdID(t, f.hold(""))
+			want(t, f.release(id), `"outcome":"ok"`)
 		})
 	}
 }

@@ -19,7 +19,7 @@ const maxPathBytes = 128 << 10
 
 func refresh(ctx context.Context, cfg *config.Config, req request) (contract.Response, error) {
 	handle := func(ctx context.Context, r contract.RefreshRequest) contract.Response {
-		res := underLock(cfg, req.Session, contract.OpRefresh, r.Handle, workspace.BeginRefresh,
+		res := underLock(cfg, req.Session, contract.OpRefresh, r.Handle, workspace.BeginRefreshIn,
 			func(p *publisher) contract.Response { return p.refresh(ctx) })
 		res.Version = r.Version // Refresh compares it with the request.
 		return res
