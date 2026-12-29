@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -29,11 +30,13 @@ const (
 	maxCheckUpdateBytes       = 1 << 20
 	maxVersionLen             = 64
 	maxReleaseURLLen          = 512
+	maxContainerFileBytes     = 4 << 10
 )
 
 var (
-	semverPattern      = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$`)
-	errRedirectRefused = errors.New("redirects are refused")
+	semverPattern         = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$`)
+	errRedirectRefused    = errors.New("redirects are refused")
+	containerCgroupTokens = []string{"/docker/", "/docker-", "/kubepods", "/containerd/", "/cri-containerd-", "/crio-", "/libpod-", "/lxc/", "/buildkit/"}
 )
 
 type checkUpdateOptions struct {
@@ -42,7 +45,74 @@ type checkUpdateOptions struct {
 	HTTPClient     *http.Client
 	ExecutablePath string
 	FileExists     func(string) bool
+	Getenv         func(string) string
+	ReadFile       func(string) ([]byte, error)
+	GOOS           string
 	Stdout, Stderr io.Writer
+}
+
+type installEnv struct {
+	goos       string
+	fileExists func(string) bool
+	getenv     func(string) string
+	readFile   func(string) ([]byte, error)
+}
+
+func (e installEnv) withDefaults() installEnv {
+	if e.goos == "" {
+		e.goos = runtime.GOOS
+	}
+	if e.fileExists == nil {
+		e.fileExists = pathExists
+	}
+	if e.getenv == nil {
+		e.getenv = os.Getenv
+	}
+	if e.readFile == nil {
+		e.readFile = readSmallFile
+	}
+	return e
+}
+
+func readSmallFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxContainerFileBytes))
+}
+
+func isContainerInstall(env installEnv) bool {
+	if env.fileExists != nil && (env.fileExists("/.dockerenv") || env.fileExists("/run/.containerenv")) {
+		return true
+	}
+	if env.getenv != nil && (strings.TrimSpace(env.getenv("KUBERNETES_SERVICE_HOST")) != "" || strings.TrimSpace(env.getenv("container")) != "") {
+		return true
+	}
+	if env.goos != "linux" || env.readFile == nil {
+		return false
+	}
+	data, err := env.readFile("/proc/1/cgroup")
+	if err != nil {
+		return false
+	}
+	if len(data) > maxContainerFileBytes {
+		data = data[:maxContainerFileBytes]
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		parts := strings.SplitN(line, ":", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		cg := strings.ToLower(parts[2])
+		for _, tok := range containerCgroupTokens {
+			if strings.Contains(cg, tok) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type checkUpdateResult struct {
@@ -244,8 +314,8 @@ func sanitizeVersion(s string) string {
 func pathExists(path string) bool { _, err := os.Stat(path); return err == nil }
 
 // detectInstallMethod infers the install method from the executable path and
-// container markers without writing to disk.
-func detectInstallMethod(exe string, fileExists func(string) bool, latest string) (string, string) {
+// container signals without writing to disk.
+func detectInstallMethod(exe string, env installEnv, latest string) (string, string) {
 	p := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(exe)), "\\", "/")
 	switch {
 	case strings.Contains(p, "/uv/tools/"), strings.Contains(p, "/uv-tools/"), strings.Contains(p, "/uv/data/tools/"):
@@ -262,7 +332,7 @@ func detectInstallMethod(exe string, fileExists func(string) bool, latest string
 		return "homebrew", "brew upgrade pr-guard"
 	case strings.Contains(p, "/nix/store/"):
 		return "nix", "Upgrade through your Nix package manager configuration"
-	case fileExists("/.dockerenv"), fileExists("/run/.containerenv"):
+	case isContainerInstall(env):
 		return "container", "Pull the new container image digest"
 	default:
 		return "standalone", "Install via uv tool install pr-guard, go install github.com/mikomiel/pr-guard/cmd/pr-guard@v" + latest + ", or download from GitHub Releases"
@@ -305,7 +375,7 @@ func runCheckUpdate(ctx context.Context, args []string, opts checkUpdateOptions)
 	if outcome != contract.OK {
 		return fail(outcome, problem)
 	}
-	exe, exists := opts.ExecutablePath, opts.FileExists
+	exe := opts.ExecutablePath
 	if exe == "" {
 		if resolved, exeErr := os.Executable(); exeErr == nil {
 			if target, symErr := filepath.EvalSymlinks(resolved); symErr == nil {
@@ -314,10 +384,8 @@ func runCheckUpdate(ctx context.Context, args []string, opts checkUpdateOptions)
 			exe = resolved
 		}
 	}
-	if exists == nil {
-		exists = pathExists
-	}
-	method, upgrade := detectInstallMethod(exe, exists, latest)
+	env := installEnv{goos: opts.GOOS, fileExists: opts.FileExists, getenv: opts.Getenv, readFile: opts.ReadFile}.withDefaults()
+	method, upgrade := detectInstallMethod(exe, env, latest)
 	status, available := resolveCheckStatus(current, latest)
 	if !textOut {
 		encoded, err := jsonv2.Marshal(checkUpdateResult{contract.OK, current, latest, status, available, releaseURL, method, upgrade}, jsonv2.Deterministic(true))

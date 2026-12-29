@@ -53,6 +53,8 @@ func makeArchive(t *testing.T, entries []struct {
 }
 
 func TestUpdateGatesAndArgs(t *testing.T) {
+	noEnv := func(string) string { return "" }
+	noRead := func(string) ([]byte, error) { return nil, os.ErrNotExist }
 	hb := strings.Join([]string{"", "opt", "homebrew", "bin", "pr-guard"}, "/")
 	for _, tc := range []struct {
 		exe, method string
@@ -68,7 +70,7 @@ func TestUpdateGatesAndArgs(t *testing.T) {
 		var out, diag bytes.Buffer
 		code := runUpdate(t.Context(), []string{"--version", "1.2.3"}, updateOptions{
 			CurrentVersion: "1.0.0", ExecutablePath: tc.exe, FileExists: func(string) bool { return tc.container },
-			GOOS: "linux", GOARCH: "amd64", Stdout: &out, Stderr: &diag,
+			Getenv: noEnv, ReadFile: noRead, GOOS: "linux", GOARCH: "amd64", Stdout: &out, Stderr: &diag,
 		})
 		var res updateResult
 		if err := json.Unmarshal(out.Bytes(), &res); err != nil || code != 3 || res.Outcome != "refused" || res.InstallMethod != tc.method || res.UpdateCommand == "" {
@@ -79,7 +81,7 @@ func TestUpdateGatesAndArgs(t *testing.T) {
 	if err := os.WriteFile(exe, []byte("old"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	base := updateOptions{CurrentVersion: "2.0.0", ExecutablePath: exe, FileExists: func(string) bool { return false }, GOOS: "linux", GOARCH: "amd64"}
+	base := updateOptions{CurrentVersion: "2.0.0", ExecutablePath: exe, FileExists: func(string) bool { return false }, Getenv: noEnv, ReadFile: noRead, GOOS: "linux", GOARCH: "amd64"}
 	// Unsupported platform.
 	var out, diag bytes.Buffer
 	opts := base
@@ -167,6 +169,7 @@ func TestUpdateHappyPathRedirectsAndFailures(t *testing.T) {
 		opts.CurrentVersion, opts.DownloadBaseURL, opts.HTTPClient = "1.0.0", assetSrv.URL, assetSrv.Client()
 		opts.AllowedDownloadHosts = []string{u.Hostname()}
 		opts.ExecutablePath, opts.FileExists = exe, func(string) bool { return false }
+		opts.Getenv, opts.ReadFile = func(string) string { return "" }, func(string) ([]byte, error) { return nil, os.ErrNotExist }
 		opts.GOOS, opts.GOARCH, opts.Stdout, opts.Stderr = "linux", "amd64", &out, &diag
 		code := runUpdate(t.Context(), []string{"--version", "1.2.3"}, opts)
 		return code, out.String(), diag.String(), exe
@@ -220,6 +223,8 @@ func TestUpdateHappyPathRedirectsAndFailures(t *testing.T) {
 			t.Fatalf("%s: expected 3, got %d", label, code)
 		} else if got, _ := os.ReadFile(exe); string(got) != "old" {
 			t.Fatalf("%s: modified executable", label)
+		} else if left, _ := filepath.Glob(filepath.Join(filepath.Dir(exe), ".pr-guard-update-*.tmp")); len(left) != 0 {
+			t.Fatalf("%s: leaked tmp: %v", label, left)
 		}
 	}
 	// Pre-swap version mismatch leaves original untouched and cleans .tmp.
@@ -244,6 +249,7 @@ func TestUpdateHappyPathRedirectsAndFailures(t *testing.T) {
 	if code := runUpdate(cctx, []string{"--version", "1.2.3"}, updateOptions{
 		CurrentVersion: "1.0.0", DownloadBaseURL: assetSrv.URL, HTTPClient: assetSrv.Client(),
 		AllowedDownloadHosts: []string{u.Hostname()}, ExecutablePath: cexe, FileExists: func(string) bool { return false },
+		Getenv: func(string) string { return "" }, ReadFile: func(string) ([]byte, error) { return nil, os.ErrNotExist },
 		GOOS: "linux", GOARCH: "amd64", Stdout: &cout, Stderr: &cdiag,
 	}); code != 130 || cout.String() != "{\"outcome\":\"canceled\"}\n" {
 		t.Fatalf("update canceled: code=%d out=%q diag=%q", code, cout.String(), cdiag.String())
@@ -271,5 +277,101 @@ func TestCheckUpdateBodyReadCancel(t *testing.T) {
 	})
 	if code != 130 || out.String() != "{\"outcome\":\"canceled\"}\n" {
 		t.Fatalf("code=%d out=%q diag=%q", code, out.String(), diag.String())
+	}
+}
+
+func TestStageBinaryCleansUpOnLateError(t *testing.T) {
+	type entry = struct {
+		name string
+		kind byte
+		body []byte
+		mode int64
+	}
+	const member = "pkg/pr-guard"
+	body := []byte("#!/bin/sh\necho ok\n")
+	bin := entry{member, tar.TypeReg, body, 0o755}
+	gzRaw := func(raw []byte) []byte {
+		var out bytes.Buffer
+		gw := gzip.NewWriter(&out)
+		_, _ = gw.Write(raw)
+		_ = gw.Close()
+		return out.Bytes()
+	}
+	good := makeArchive(t, []entry{bin})
+	var raw bytes.Buffer
+	gr, _ := gzip.NewReader(bytes.NewReader(good))
+	_, _ = io.Copy(&raw, gr)
+	_ = gr.Close()
+	tail := append(raw.Bytes()[:raw.Len()-1024], bytes.Repeat([]byte("x"), 512)...)
+	var trunc bytes.Buffer
+	tgw := gzip.NewWriter(&trunc)
+	tw := tar.NewWriter(tgw)
+	_ = tw.WriteHeader(&tar.Header{Name: member, Typeflag: tar.TypeReg, Mode: 0o755, Size: 64})
+	_, _ = tw.Write([]byte("short"))
+	_ = tgw.Close()
+	for _, tc := range []struct {
+		name    string
+		archive []byte
+		wantErr bool
+	}{
+		{"happy", good, false},
+		{"unsafe_after_binary", makeArchive(t, []entry{bin, {"../escape", tar.TypeReg, []byte("x"), 0o644}}), true},
+		{"duplicate_binary", makeArchive(t, []entry{bin, bin}), true},
+		{"malformed_trailing_tar", gzRaw(tail), true},
+		{"truncated_body", trunc.Bytes(), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			p := filepath.Join(dir, "a.tar.gz")
+			if err := os.WriteFile(p, tc.archive, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			tmp, err := stageBinary(p, member, root, 0o755)
+			left, _ := filepath.Glob(filepath.Join(dir, ".pr-guard-update-*.tmp"))
+			if tc.wantErr && (err == nil || len(left) != 0) {
+				t.Fatalf("wantErr: tmp=%q err=%v left=%v", tmp, err, left)
+			}
+			if !tc.wantErr && (err != nil || tmp == "" || len(left) != 1) {
+				t.Fatalf("happy: tmp=%q err=%v left=%v", tmp, err, left)
+			}
+		})
+	}
+}
+
+func TestUpdateRefusesMarkerlessContainer(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatalf("unexpected HTTP request: %s", r.URL.Path)
+	}))
+	t.Cleanup(srv.Close)
+	exe := filepath.Join(t.TempDir(), "pr-guard")
+	if err := os.WriteFile(exe, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, envK, envV, cgroup string }{
+		{"k8s", "KUBERNETES_SERVICE_HOST", "k8s.example.invalid", ""},
+		{"container_env", "container", "podman", ""},
+		{"cgroup_kubepods", "", "", "0::/kubepods.slice/pod-1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, diag bytes.Buffer
+			code := runUpdate(t.Context(), []string{"--version", "1.2.3"}, updateOptions{
+				CurrentVersion: "1.0.0", DownloadBaseURL: srv.URL, HTTPClient: srv.Client(),
+				ExecutablePath: exe, FileExists: func(string) bool { return false },
+				Getenv:   func(k string) string { return map[string]string{tc.envK: tc.envV}[k] },
+				ReadFile: func(string) ([]byte, error) { return []byte(tc.cgroup), nil },
+				GOOS:     "linux", GOARCH: "amd64", Stdout: &out, Stderr: &diag,
+			})
+			var res updateResult
+			if err := json.Unmarshal(out.Bytes(), &res); err != nil || code != 3 ||
+				res.Outcome != "refused" || res.InstallMethod != "container" ||
+				!strings.Contains(res.UpdateCommand, "Pull the new container image digest") {
+				t.Fatalf("code=%d out=%q diag=%q err=%v", code, out.String(), diag.String(), err)
+			}
+		})
 	}
 }
