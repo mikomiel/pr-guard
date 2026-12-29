@@ -163,7 +163,7 @@ func TestUnfinishedStays(t *testing.T) {
 func TestClaimWithASlowRemote(t *testing.T) {
 	t.Parallel()
 	f, argument := unfinished(t, "committed")
-	f.hooks.tipLimit = 200 * time.Millisecond
+	f.hooks.tipLimit = 1 * time.Second
 	f.stopped.Store(true) // The server answers nothing.
 	start := time.Now()
 	want(t, f.claimAs("two", argument), `"outcome":"ok"`, `"unresolved":true`)
