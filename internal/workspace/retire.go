@@ -109,7 +109,7 @@ const pruneLock = "pr-guard removes this workspace\n"
 // incomplete.
 func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle, discard string, guard Guard) (contract.Retired, error) {
 	var none contract.Retired
-	ctx, cancel := context.WithTimeout(ctx, createLimit)
+	ctx, cancel := context.WithTimeout(ctx, getCreateLimit(ctx))
 	defer cancel()
 	restrictUmask()
 	records, err := store.Open(setup.StateDir, recordKind)
@@ -239,7 +239,7 @@ func (j *retiring) remove(ctx context.Context, records *store.Dir, dir fs.FileIn
 	} else if err := j.accept(); err != nil {
 		return none, err
 	}
-	step("recorded")
+	callStep(ctx, "recorded")
 	last, err := j.lookAway(ctx, tip)
 	branch := ""
 	if err == nil {
@@ -254,7 +254,7 @@ func (j *retiring) remove(ctx context.Context, records *store.Dir, dir fs.FileIn
 	}
 	// Nothing has changed while the archive was written.
 	if err == nil && j.discard != "" {
-		step("saved")
+		callStep(ctx, "saved")
 		var again found
 		if again, err = j.look(ctx, tip, j.away(), j.adminAway()); err == nil && !slices.Equal(again.commits, last.commits) {
 			err = errChanged
@@ -262,7 +262,7 @@ func (j *retiring) remove(ctx context.Context, records *store.Dir, dir fs.FileIn
 	}
 	if err == nil {
 		if err = j.note(last.kept); err == nil {
-			step("noted")
+			callStep(ctx, "noted")
 		}
 	}
 	if err != nil {
@@ -275,7 +275,7 @@ func (j *retiring) remove(ctx context.Context, records *store.Dir, dir fs.FileIn
 	if j.lock.Write(recordVersion, j.entry) != nil {
 		return j.retired(), ErrUncertain
 	}
-	step("proven")
+	callStep(ctx, "proven")
 	return j.delete(ctx, guard)
 }
 
@@ -382,8 +382,8 @@ func (j *retiring) fetchBranch(ctx context.Context) (string, error) {
 	if err != nil || tip == contract.TipAbsent {
 		return tip, err
 	}
-	_, err = j.git.Run(ctx, gitcmd.Command{Repo: clone, Env: j.setup.Remote.Env(), Keep: j.lock.File(), Limit: fetchLimit,
-		Config: []string{"http.lowSpeedLimit=1", "http.lowSpeedTime=" + strconv.Itoa(int(stallLimit/time.Second))},
+	_, err = j.git.Run(ctx, gitcmd.Command{Repo: clone, Env: j.setup.Remote.Env(), Keep: j.lock.File(), Limit: getFetchLimit(ctx),
+		Config: []string{"http.lowSpeedLimit=1", "http.lowSpeedTime=" + strconv.Itoa(int(getStallLimit(ctx)/time.Second))},
 		Args: []string{"fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
 			j.setup.Remote.URL, "refs/heads/" + Branch(j.handle)}})
 	return tip, err
@@ -538,18 +538,18 @@ func (j *retiring) lookAway(ctx context.Context, tip string) (found, error) {
 		}
 		return none, errMoved
 	}
-	step("moved")
+	callStep(ctx, "moved")
 	if _, err := os.Lstat(j.adminAway()); !errors.Is(err, fs.ErrNotExist) || os.Rename(j.admin(), j.adminAway()) != nil {
 		return none, errMoved
 	}
-	step("detached")
+	callStep(ctx, "detached")
 	// Before the last look, so that the look sees what a program wrote that was
 	// still there. Nothing can enter through the old path now.
 	if err := j.free(ctx, j.away()); err != nil {
 		return none, err
 	}
 	seen, err := j.look(ctx, tip, j.away(), j.adminAway())
-	step("looked")
+	callStep(ctx, "looked")
 	return seen, err
 }
 
@@ -877,31 +877,31 @@ func (j *retiring) delete(ctx context.Context, guard Guard) (contract.Retired, e
 	fail := func() (contract.Retired, error) { return j.retired(), ErrUncertain }
 	switch _, err := j.work.Lstat(j.away()); {
 	case err == nil:
-		if !j.empty() {
+		if !j.empty(ctx) {
 			return fail()
 		}
 	case !errors.Is(err, fs.ErrNotExist):
 		return fail()
 	}
-	step("removed")
+	callStep(ctx, "removed")
 	if os.RemoveAll(j.adminAway()) != nil {
 		return fail()
 	}
-	step("pruned")
+	callStep(ctx, "pruned")
 	if err := j.deleteBranch(ctx, guard); err != nil {
 		return j.retired(), fmt.Errorf("%w: %w", ErrUncertain, err)
 	}
-	if dropResolutions(ctx, j.git, gitcmd.Repo{Dir: j.clone}, j.handle) != nil || removeRecord(j.lock) != nil {
+	if dropResolutions(ctx, j.git, gitcmd.Repo{Dir: j.clone}, j.handle) != nil || dropRecord(ctx, j.lock) != nil {
 		return fail()
 	}
-	step("gone")
+	callStep(ctx, "gone")
 	return j.retired(), nil
 }
 
 // empty removes the moved directory. The .git file goes last: it shows after a
 // crash that the directory is still the one of the workspace, also if a new
 // directory got its inode.
-func (j *retiring) empty() bool {
+func (j *retiring) empty(ctx context.Context) bool {
 	info, err := j.work.Lstat(j.away())
 	if err != nil || info.Mode()&fs.ModeSymlink != 0 || !info.Mode().IsDir() || inode(info) != j.entry.Inode {
 		return false
@@ -930,12 +930,12 @@ func (j *retiring) empty() bool {
 		if makeDirsWritable(dir, entry.Name()) != nil || dir.RemoveAll(entry.Name()) != nil {
 			return false
 		}
-		step("emptying")
+		callStep(ctx, "emptying")
 	}
 	if err := dir.Remove(".git"); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false
 	}
-	step("emptied")
+	callStep(ctx, "emptied")
 	// Remove takes only an empty directory.
 	return j.work.Remove(j.away()) == nil
 }
