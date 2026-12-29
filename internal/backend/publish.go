@@ -28,37 +28,37 @@ var afterCommit = func(ctx context.Context) context.Context { return ctx }
 
 func publication(ctx context.Context, cfg *config.Config, req request) (contract.Response, error) {
 	handle := func(ctx context.Context, r contract.PublishRequest) contract.Response {
-		res := publishRequest(ctx, cfg, req.Session, req.Client, r)
+		res := publishRequest(ctx, cfg, req, r)
 		res.Version = r.Version // Publish compares it with the request.
 		return res
 	}
 	return contract.Publish(ctx, handle, req.Version, json.RawMessage(req.Arguments)), nil
 }
 
-func publishRequest(ctx context.Context, cfg *config.Config, session, client string, r contract.PublishRequest) contract.Response {
+func publishRequest(ctx context.Context, cfg *config.Config, req request, r contract.PublishRequest) contract.Response {
 	if cfg.Forge != nil && cfg.Forge.WriteToken == nil {
 		return refuse("publish needs forge.write_token")
 	}
-	return underLock(cfg, session, contract.OpPublish, r.Handle, workspace.BeginPublicationIn,
+	return underLock(cfg, req, contract.OpPublish, r.Handle, workspace.BeginPublicationIn,
 		func(p *publisher) contract.Response {
-			p.req, p.client = r, client
+			p.req = r
 			return p.run(ctx)
 		})
 }
 
 // underLock runs a write on the workspace of handle under the lock of its record.
-func underLock(cfg *config.Config, session string, op contract.Operation, handle string,
+func underLock(cfg *config.Config, req request, op contract.Operation, handle string,
 	begin func(string, workspace.Roots, string, string, string) (*workspace.Publication, error),
 	run func(*publisher) contract.Response) contract.Response {
 	if cfg.Forge == nil || cfg.StateDir == "" || !cfg.HasWorkspaceDir() || cfg.Principal == "" {
 		return refuse(string(op) + " needs [forge], state_dir, workspace_dir and principal")
 	}
-	turn, err := begin(cfg.StateDir, workspaceRoots(cfg), cfg.Principal, session, handle)
+	turn, err := begin(cfg.StateDir, workspaceRoots(cfg), cfg.Principal, req.Session, handle)
 	if err != nil {
 		return refusedWrite(err)
 	}
 	defer turn.Close()
-	res := run(&publisher{cfg: cfg, turn: turn, req: contract.PublishRequest{Handle: handle}})
+	res := run(&publisher{cfg: cfg, turn: turn, client: req.Client, req: contract.PublishRequest{Handle: handle}})
 	if (res.Outcome == contract.OK || res.Outcome == contract.Uncertain) && turn.Accept() != nil {
 		tell("the lease of the workspace is not renewed")
 	}

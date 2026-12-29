@@ -145,15 +145,21 @@ func TestWrite(t *testing.T) {
 			t.Errorf("stdin missing %s: %s", want, f.read("stdin"))
 		}
 	}
-	if _, _, err := f.Write(t.Context(), f.answerWith(`{"version":1,"result":"passed","body":""}`), ctxIn); err == nil {
-		t.Error("explicit empty body must fail")
-	}
-	if _, _, err := f.Write(t.Context(), f.answerWith(`{"version":1,"result":"refused","text":"no","body":""}`), ctxIn); err == nil {
-		t.Error("refused with empty body must fail")
+	for _, raw := range []string{
+		`{"version":1,"result":"passed","body":""}`,
+		`{"version":1,"result":"passed","body":null}`,
+		`{"version":1,"result":"refused","text":"no","body":""}`,
+		`{"version":1,"result":"refused","text":"no","body":null}`,
+	} {
+		if _, _, err := f.Write(t.Context(), f.answerWith(raw), ctxIn); err == nil {
+			t.Errorf("with pull_request, %s must fail", raw)
+		}
 	}
 	ctxIn.PullRequest = nil
-	if _, _, err := f.Write(t.Context(), f.answerWith(`{"version":1,"result":"passed"}`), ctxIn); err == nil {
-		t.Error("omitted body without pull_request must fail")
+	for _, raw := range []string{`{"version":1,"result":"passed"}`, `{"version":1,"result":"passed","body":null}`} {
+		if _, _, err := f.Write(t.Context(), f.answerWith(raw), ctxIn); err == nil {
+			t.Errorf("without pull_request, %s must fail", raw)
+		}
 	}
 }
 

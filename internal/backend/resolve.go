@@ -13,7 +13,7 @@ import (
 
 func resolve(ctx context.Context, cfg *config.Config, req request) (contract.Response, error) {
 	handle := func(ctx context.Context, r contract.ResolveRequest) contract.Response {
-		res := underLock(cfg, req.Session, contract.OpResolve, r.Handle, workspace.BeginRefreshIn,
+		res := underLock(cfg, req, contract.OpResolve, r.Handle, workspace.BeginRefreshIn,
 			func(p *publisher) contract.Response { return p.resolve(ctx, r) })
 		res.Version = r.Version // Resolve compares it with the request.
 		return res

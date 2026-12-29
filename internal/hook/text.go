@@ -14,6 +14,7 @@ package hook
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -106,34 +107,36 @@ func parseTexts(raw []byte, hasHead bool) (Texts, Result, error) {
 
 func parseTextsPull(raw []byte, hasHead, keepBody bool) (Texts, Result, error) {
 	var a struct {
-		Version int     `json:"version"`
-		Result  string  `json:"result"`
-		Text    string  `json:"text"`
-		Message string  `json:"message"`
-		Title   string  `json:"title"`
-		Body    *string `json:"body"`
+		Version int            `json:"version"`
+		Result  string         `json:"result"`
+		Text    string         `json:"text"`
+		Message string         `json:"message"`
+		Title   string         `json:"title"`
+		Body    jsontext.Value `json:"body"`
 	}
 	// Version 2 also refuses invalid UTF-8.
 	err := jsonv2.Unmarshal(raw, &a, jsonv2.RejectUnknownMembers(true))
-	body := ""
-	if a.Body != nil {
-		body = *a.Body
+	hasBody := len(a.Body) > 0
+	var body string
+	bodyOK := false
+	if hasBody {
+		bodyOK = a.Body.Kind() == '"' && jsonv2.Unmarshal(a.Body, &body) == nil
 	}
 	texts, reason := Texts{a.Message, a.Title, body}, oneLine(a.Text)
 	switch {
-	case err != nil || a.Version != 1:
+	case err != nil || a.Version != 1 || hasBody && !bodyOK:
 	// An existing open pull request keeps its description when body is omitted.
-	case a.Result == "passed" && a.Text == "" && hasHead && keepBody && a.Body == nil:
+	case a.Result == "passed" && a.Text == "" && hasHead && keepBody && !hasBody:
 		return Texts{}, Result{Passed: true}, nil
 	// After the push nothing can be undone and nothing uses the other two
 	// texts, so they cannot refuse there.
-	case a.Result == "passed" && a.Text == "" && hasHead && a.Body != nil && contract.IsBody(body):
+	case a.Result == "passed" && a.Text == "" && hasHead && hasBody && contract.IsBody(body):
 		return Texts{Body: body}, Result{Passed: true}, nil
 	// Never cut: one text over its limit refuses all of the answer. A commit
 	// message has the limit of a description.
-	case a.Result == "passed" && a.Text == "" && a.Body != nil && contract.IsBody(a.Message) && contract.IsTitle(a.Title) && contract.IsBody(body):
+	case a.Result == "passed" && a.Text == "" && hasBody && contract.IsBody(a.Message) && contract.IsTitle(a.Title) && contract.IsBody(body):
 		return texts, Result{Passed: true}, nil
-	case a.Result == "refused" && reason != "" && texts == Texts{} && a.Body == nil:
+	case a.Result == "refused" && reason != "" && texts == Texts{} && !hasBody:
 		return Texts{}, Result{Text: reason}, nil
 	}
 	// Not err: it can quote the answer.
