@@ -56,7 +56,12 @@ func (f *archiveFixture) work() work {
 
 func (f *archiveFixture) save(limit int64, scan Scan) (string, error) {
 	f.t.Helper()
-	return saveArchive(f.t.Context(), f.git, f.stateDir, limit, f.work(), scan)
+	return f.saveCtx(f.t.Context(), limit, scan)
+}
+
+func (f *archiveFixture) saveCtx(ctx context.Context, limit int64, scan Scan) (string, error) {
+	f.t.Helper()
+	return saveArchive(ctx, f.git, f.stateDir, limit, f.work(), scan)
 }
 
 // kept lists the directory of the archives.
@@ -86,6 +91,7 @@ func restoreScript(t *testing.T) string {
 }
 
 func TestRestore(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(*archiveFixture){
 		"clean": func(*archiveFixture) {},
 		"files": func(f *archiveFixture) {
@@ -138,6 +144,7 @@ func TestRestore(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newArchive(t)
 			change(f)
 			want := f.work()
@@ -221,6 +228,7 @@ func readManifest(t *testing.T, file string) (m manifest) {
 }
 
 func TestArchiveRefused(t *testing.T) {
+	t.Parallel()
 	big := strings.Repeat("x", 1<<20)
 	for name, test := range map[string]struct {
 		change func(*archiveFixture)
@@ -267,6 +275,7 @@ func TestArchiveRefused(t *testing.T) {
 		"many parts":   {func(f *archiveFixture) { f.write("n", "x") }, 1000, "larger than an archive"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newArchive(t)
 			test.change(f)
 			got, err := f.save(test.limit, nil)
@@ -284,6 +293,7 @@ func TestArchiveRefused(t *testing.T) {
 // A version that the target or the remote branch has is not refused, and what a
 // refusal advises leads to an archive.
 func TestArchiveCredentialAdvice(t *testing.T) {
+	t.Parallel()
 	f := newArchive(t)
 	f.commit("test.pem", "public\n")
 	f.commit(".env.example", "A=\n")
@@ -336,6 +346,7 @@ func TestArchiveCredentialAdvice(t *testing.T) {
 // A merge of the target branch does not make the files of the target files of
 // the workspace. A file that the merge itself adds is one.
 func TestArchiveCredentialMerge(t *testing.T) {
+	t.Parallel()
 	for _, own := range []bool{false, true} {
 		f := newArchive(t)
 		f.run("checkout", "--quiet", "--detach")
@@ -363,6 +374,7 @@ func TestArchiveCredentialMerge(t *testing.T) {
 }
 
 func TestArchiveScan(t *testing.T) {
+	t.Parallel()
 	f := newArchive(t)
 	f.commit("c", "committed")
 	f.write("a", "staged")
@@ -477,19 +489,19 @@ func TestArchiveScanLimitsAndRoundTrip(t *testing.T) {
 }
 
 func TestArchiveChanging(t *testing.T) {
-	defer func() { step = func(string) {} }()
+	t.Parallel()
 	f := newArchive(t)
 	f.write("n", "first")
 	// The file is back before the next look, so only its sum can tell.
-	step = func(now string) {
+	ctx := withHooks(t.Context(), hooks{step: func(now string) {
 		switch now {
 		case "reading n":
 			f.write("n", "other")
 		case "written":
 			f.write("n", "first")
 		}
-	}
-	if got, err := f.save(1<<20, nil); got != "" || !errors.Is(err, errChanged) || len(f.kept()) != 0 {
+	}})
+	if got, err := f.saveCtx(ctx, 1<<20, nil); got != "" || !errors.Is(err, errChanged) || len(f.kept()) != 0 {
 		t.Error(got, err, f.kept())
 	}
 }
@@ -524,6 +536,7 @@ func TestArchiveKilled(t *testing.T) {
 
 // A killed save leaves no file with the name of an archive.
 func TestArchiveAfterKill(t *testing.T) {
+	t.Parallel()
 	for _, at := range []string{"reading n", "written"} {
 		f := newArchive(t)
 		f.write("n", "n")
@@ -545,6 +558,7 @@ func TestArchiveAfterKill(t *testing.T) {
 }
 
 func TestExpire(t *testing.T) {
+	t.Parallel()
 	f := newArchive(t)
 	old, err := f.save(1<<20, nil)
 	f.do(err)

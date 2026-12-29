@@ -96,7 +96,7 @@ func (p *Publication) MoveHeld(ctx context.Context, git *gitcmd.Runner, target s
 	if err != nil {
 		return hideMerge(ctx, err)
 	}
-	mergeStep("move-saved")
+	callMergeStep(ctx, "move-saved")
 	// The ref keeps the trees from gc, as directories of one tree. "old" has the
 	// files as they are now, for a person who has to restore one.
 	heldID, _ := hex.DecodeString(m.Tree)
@@ -120,7 +120,7 @@ func (p *Publication) MoveHeld(ctx context.Context, git *gitcmd.Runner, target s
 	if err := p.turn.write(); err != nil {
 		return err
 	}
-	mergeStep("move-recorded")
+	callMergeStep(ctx, "move-recorded")
 	return p.move(ctx, git, true)
 }
 
@@ -185,7 +185,7 @@ func (p *Publication) carry(ctx context.Context, git *gitcmd.Runner, repo gitcmd
 		return p.drop(ctx, git, err)
 	}
 	if err == nil {
-		mergeStep("move-indexed")
+		callMergeStep(ctx, "move-indexed")
 		if err = Apply(ctx, git, move); errors.Is(err, gitcmd.ErrIndexLocked) {
 			return errMerge // Git can have written files.
 		}
@@ -198,11 +198,11 @@ func (p *Publication) carry(ctx context.Context, git *gitcmd.Runner, repo gitcmd
 	if err != nil {
 		return err
 	}
-	mergeStep("move-applied")
+	callMergeStep(ctx, "move-applied")
 	if p.stage(ctx, git, repo, Merging{Stages: entries(pure.paths, pure.head) + next.Stages}, "") != nil {
 		return errMerge // Not an ErrIndexLocked: the files have changed.
 	}
-	mergeStep("move-staged")
+	callMergeStep(ctx, "move-staged")
 	next.Saved, next.Carried = "", ""
 	p.turn.entry.Merge = &next
 	return nil
