@@ -46,6 +46,8 @@ type updateOptions struct {
 	HTTPClient           *http.Client
 	ExecutablePath       string
 	FileExists           func(string) bool
+	Getenv               func(string) string
+	ReadFile             func(string) ([]byte, error)
 	GOOS, GOARCH         string
 	VerifyAttestation    func(ctx context.Context, archivePath, targetVersion string) error
 	VerifyBinary         func(ctx context.Context, stagedPath, targetVersion string) error
@@ -220,6 +222,12 @@ func stageBinary(archivePath, member string, root *os.Root, perm os.FileMode) (s
 	defer gz.Close()
 	tr := tar.NewReader(gz)
 	var tmpName string
+	keep := false
+	defer func() {
+		if !keep && tmpName != "" {
+			_ = root.Remove(tmpName)
+		}
+	}()
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -243,21 +251,22 @@ func stageBinary(archivePath, member string, root *os.Root, perm os.FileMode) (s
 		if hdr.Size <= 0 || hdr.Size > maxBinaryBytes {
 			return "", errors.New("release archive binary size is out of bounds")
 		}
-		tmpName = ".pr-guard-update-" + strings.ToLower(rand.Text()) + ".tmp"
-		f, err := root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o700)
+		candidate := ".pr-guard-update-" + strings.ToLower(rand.Text()) + ".tmp"
+		f, err := root.OpenFile(candidate, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o700)
 		if err != nil {
 			return "", errors.New("cannot create staged binary")
 		}
+		tmpName = candidate
 		n, copyErr := io.Copy(f, io.LimitReader(tr, maxBinaryBytes+1))
 		closeErr := errors.Join(f.Chmod((perm&0o755)|0o700), f.Sync(), f.Close())
 		if copyErr != nil || closeErr != nil || n != hdr.Size {
-			_ = root.Remove(tmpName)
 			return "", errors.New("failed to stage release binary")
 		}
 	}
 	if tmpName == "" {
 		return "", errors.New("release archive is missing pr-guard binary")
 	}
+	keep = true
 	return tmpName, nil
 }
 
@@ -338,7 +347,7 @@ func runUpdate(ctx context.Context, args []string, opts updateOptions) int {
 	if err != nil {
 		return fail(contract.Invalid, err.Error()+helpHint)
 	}
-	exe, exists := opts.ExecutablePath, opts.FileExists
+	exe := opts.ExecutablePath
 	if exe == "" {
 		if resolved, exeErr := os.Executable(); exeErr == nil {
 			if resolved, symErr := filepath.EvalSymlinks(resolved); symErr == nil {
@@ -346,15 +355,6 @@ func runUpdate(ctx context.Context, args []string, opts updateOptions) int {
 			}
 		}
 	}
-	if exists == nil {
-		exists = pathExists
-	}
-	// Gate 1: refuse non-standalone installs before any network or disk access.
-	if method, upgrade := detectInstallMethod(exe, exists, target); method != "standalone" {
-		return emit(updateResult{Outcome: contract.Refused, InstallMethod: method, UpdateCommand: upgrade},
-			fmt.Sprintf("managed by %s; run: %s", method, upgrade))
-	}
-	// Gate 2: allow only Linux/macOS amd64/arm64 self-updates.
 	goos, goarch := opts.GOOS, opts.GOARCH
 	if goos == "" {
 		goos = runtime.GOOS
@@ -362,6 +362,13 @@ func runUpdate(ctx context.Context, args []string, opts updateOptions) int {
 	if goarch == "" {
 		goarch = runtime.GOARCH
 	}
+	env := installEnv{goos: goos, fileExists: opts.FileExists, getenv: opts.Getenv, readFile: opts.ReadFile}.withDefaults()
+	// Gate 1: refuse non-standalone installs before any network or disk access.
+	if method, upgrade := detectInstallMethod(exe, env, target); method != "standalone" {
+		return emit(updateResult{Outcome: contract.Refused, InstallMethod: method, UpdateCommand: upgrade},
+			fmt.Sprintf("managed by %s; run: %s", method, upgrade))
+	}
+	// Gate 2: allow only Linux/macOS amd64/arm64 self-updates.
 	if (goos != "linux" && goos != "darwin") || (goarch != "amd64" && goarch != "arm64") {
 		return fail(contract.Refused, "unsupported platform for self-update")
 	}
