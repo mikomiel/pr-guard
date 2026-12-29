@@ -50,52 +50,78 @@ func TestBackendOption(t *testing.T) {
 		code := runCLI(t.Context(), args, strings.NewReader("{}"), &out, &diag, adapter.Example)
 		return code, out.String(), diag.String()
 	}
-	for _, args := range [][]string{
-		{"read", "--backend", "synthetic-marker", "lanes"},
-		{"read", "--backend", filepath.Dir(path), "lanes"},
-		{"read", "--backend", path + "x", "lanes"},
-		{"read", "--backend", path, "--backend", path, "lanes"},
-		{"read", "--version", "--backend", path, "lanes"},
-		{"read", "--backend"},
-		{"read", "--backend=" + path, "lanes"},
-		{"mcp", "--backend=" + path},
-		{"mcp", "--backend", "synthetic-marker"},
-		{"mcp", "--backend", path, "extra"},
-		{"version", "--backend", path},
-		{"--backend", path, "read", "lanes"},
-		{"read", "--backend", path, "--max-programs", "lanes"},
-		{"read", "--backend", path, "--max-waits", "lanes"},
-		{"read", "--backend", path, "--max-programs"},
-		{"read", "--backend", path, "--max-waits"},
-		{"read", "--backend", path, "--max-programs", "20", "--max-programs", "24", "lanes"},
-		{"read", "--backend", path, "--max-waits", "4", "--max-waits", "6", "lanes"},
-		{"read", "--backend", path, "--max-programs=20", "lanes"},
-		{"read", "--backend", path, "--max-waits=4", "lanes"},
-		{"read", "--backend", path, "--max-programs", "synthetic-marker", "lanes"},
-		{"read", "--backend", path, "--max-waits", "synthetic-marker", "lanes"},
-		{"read", "--backend", path, "--max-programs", "01", "lanes"},
-		{"read", "--backend", path, "--max-programs", "+2", "lanes"},
-		{"read", "--backend", path, "--max-waits", "01", "lanes"},
-		{"read", "--backend", path, "--max-waits", "+2", "lanes"},
-		{"read", "--backend", path, "--max-programs", "1", "lanes"},
-		{"read", "--backend", path, "--max-programs", "129", "lanes"},
-		{"read", "--backend", path, "--max-waits", "0", "lanes"},
-		{"read", "--backend", path, "--max-waits", "128", "lanes"},
-		{"read", "--backend", path, "--max-programs", "8", "lanes"},
-		{"read", "--backend", path, "--max-waits", "16", "lanes"},
-		{"read", "--backend", path, "--max-programs", "10", "--max-waits", "10", "lanes"},
-		{"read", "--backend", path, "--max-programs", "10", "--max-waits", "12", "lanes"},
-		{"read", "--max-programs", "20", "lanes"},
-		{"read", "--max-waits", "4", "lanes"},
-		{"mcp", "--max-programs", "20"},
-		{"mcp", "--max-waits", "4"},
+	for _, tc := range []struct {
+		args     []string
+		wantDiag string
+	}{
+		{[]string{"read", "--backend", "synthetic-marker", "lanes"}, "a backend program path must be absolute"},
+		{[]string{"read", "--backend", filepath.Dir(path), "lanes"}, "the backend program path must be a regular file"},
+		{[]string{"read", "--backend", path + "x", "lanes"}, "the backend program file cannot be found or read"},
+		{[]string{"read", "--backend", path, "--backend", path, "lanes"}, "use only one --backend or --config"},
+		{[]string{"read", "--version", "--backend", path, "lanes"}, "unexpected argument"},
+		{[]string{"read", "--backend"}, "--backend needs a path"},
+		{[]string{"read", "--config"}, "--config needs a path"},
+		{[]string{"doctor", "--backend"}, "--backend needs a path"},
+		{[]string{"mcp", "--config"}, "--config needs a path"},
+		{[]string{"read", "--backend=" + path, "lanes"}, "write --backend and the path as two arguments"},
+		{[]string{"read", "--config=" + path, "lanes"}, "write --config and the path as two arguments"},
+		{[]string{"mcp", "--backend=" + path}, "write --backend and the path as two arguments"},
+		{[]string{"mcp", "--backend", "synthetic-marker"}, "a backend program path must be absolute"},
+		{[]string{"mcp", "--backend", path, "extra"}, "unexpected argument"},
+		{[]string{"version", "--backend", path}, "unexpected argument"},
+		{[]string{"--backend", path, "read", "lanes"}, "unknown command"},
+		{[]string{"read", "--backend", path, "--max-programs", "lanes"}, "--max-programs must be a number from 2 to 128"},
+		{[]string{"read", "--backend", path, "--max-waits", "lanes"}, "--max-waits must be a number from 1 to 127"},
+		{[]string{"read", "--backend", path, "--max-programs"}, "--max-programs needs a number"},
+		{[]string{"read", "--backend", path, "--max-waits"}, "--max-waits needs a number"},
+		{[]string{"read", "--backend", path, "--max-programs", "20", "--max-programs", "24", "lanes"}, "use --max-programs only once"},
+		{[]string{"read", "--backend", path, "--max-waits", "4", "--max-waits", "6", "lanes"}, "use --max-waits only once"},
+		{[]string{"read", "--backend", path, "--max-programs=20", "lanes"}, "write --max-programs and the number as two arguments"},
+		{[]string{"read", "--backend", path, "--max-waits=4", "lanes"}, "write --max-waits and the number as two arguments"},
+		{[]string{"read", "--backend", path, "--max-programs", "synthetic-marker", "lanes"}, "--max-programs must be a number from 2 to 128"},
+		{[]string{"read", "--backend", path, "--max-waits", "synthetic-marker", "lanes"}, "--max-waits must be a number from 1 to 127"},
+		{[]string{"read", "--backend", path, "--max-programs", "01", "lanes"}, "--max-programs must be a number from 2 to 128"},
+		{[]string{"read", "--backend", path, "--max-programs", "+2", "lanes"}, "--max-programs must be a number from 2 to 128"},
+		{[]string{"read", "--backend", path, "--max-waits", "01", "lanes"}, "--max-waits must be a number from 1 to 127"},
+		{[]string{"read", "--backend", path, "--max-waits", "+2", "lanes"}, "--max-waits must be a number from 1 to 127"},
+		{[]string{"read", "--backend", path, "--max-programs", "1", "lanes"}, "--max-programs must be a number from 2 to 128"},
+		{[]string{"read", "--backend", path, "--max-programs", "129", "lanes"}, "--max-programs must be a number from 2 to 128"},
+		{[]string{"read", "--backend", path, "--max-waits", "0", "lanes"}, "--max-waits must be a number from 1 to 127"},
+		{[]string{"read", "--backend", path, "--max-waits", "128", "lanes"}, "--max-waits must be a number from 1 to 127"},
+		{[]string{"read", "--backend", path, "--max-programs", "8", "lanes"}, "max_waits must be less than max_programs"},
+		{[]string{"read", "--backend", path, "--max-waits", "16", "lanes"}, "max_waits must be less than max_programs"},
+		{[]string{"read", "--backend", path, "--max-programs", "10", "--max-waits", "10", "lanes"}, "max_waits must be less than max_programs"},
+		{[]string{"read", "--backend", path, "--max-programs", "10", "--max-waits", "12", "lanes"}, "max_waits must be less than max_programs"},
+		{[]string{"read", "--max-programs", "20", "lanes"}, "--max-programs and --max-waits need --backend or --config"},
+		{[]string{"read", "--max-waits", "4", "lanes"}, "--max-programs and --max-waits need --backend or --config"},
+		{[]string{"mcp", "--max-programs", "20"}, "--max-programs and --max-waits need --backend or --config"},
+		{[]string{"mcp", "--max-waits", "4"}, "--max-programs and --max-waits need --backend or --config"},
 	} {
 		want := "{\"outcome\":\"invalid_request\"}\n"
-		if args[0] == "mcp" { // Its stdout is only for the protocol.
+		if tc.args[0] == "mcp" { // Its stdout is only for the protocol.
 			want = ""
 		}
-		if code, out, diag := run(args...); code != 2 || out != want || !strings.HasSuffix(diag, helpHint+"\n") || strings.Contains(diag, "synthetic-marker") {
-			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out, diag)
+		wantDiag := "pr-guard: " + tc.wantDiag + helpHint + "\n"
+		if tc.wantDiag == "--version must be an integer" {
+			want = "{\"outcome\":\"invalid_request\",\"reason\":\"unsupported_version\"}\n"
+			wantDiag = "pr-guard: " + tc.wantDiag + "\n"
+		}
+		if code, out, diag := run(tc.args...); code != 2 || out != want || diag != wantDiag || strings.Contains(diag, "synthetic-marker") {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q (want %q)", tc.args, code, out, diag, wantDiag)
+		}
+	}
+	for _, tc := range []struct {
+		args     []string
+		wantDiag string
+	}{
+		{[]string{"--config"}, "--config needs a path"},
+		{[]string{"--config=synthetic-marker"}, "write --config and the path as two arguments"},
+		{[]string{"--config", path, "extra"}, "unexpected argument"},
+	} {
+		var diag bytes.Buffer
+		wantDiag := "pr-guard: " + tc.wantDiag + helpHint + "\n"
+		if code := runBackend(tc.args, strings.NewReader("{}"), io.Discard, &diag); code != 2 || diag.String() != wantDiag || strings.Contains(diag.String(), "synthetic-marker") {
+			t.Errorf("backend %v: exit %d, stderr %q (want %q)", tc.args, code, diag.String(), wantDiag)
 		}
 	}
 	if _, err := os.Stat(pid); err == nil {
