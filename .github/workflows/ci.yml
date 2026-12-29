@@ -23,6 +23,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          fetch-depth: 0
       - id: engine
         name: Read the merge-guard release that merges here
         run: |
@@ -37,7 +38,7 @@ jobs:
         run: python3 -I scripts/check_policy.py
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version: '1.27.5'
+          go-version-file: go.mod
           cache: false
       # README.md promises `go install` on every platform.
       - uses: mikomiel/merge-guard/actions/go-check@9d474725e7ae5af4f90868de7e9c33be24eaaae9  # v0.22.0
@@ -45,9 +46,46 @@ jobs:
           targets: windows/amd64
           # internal/workspace runs many Git processes and needs up to two minutes here.
           test-timeout: 5m
+      # Keep go-check running on docs PRs because Go tests execute docs/cli.md
+      # and docs/quick-start.md. Only skip the archive build, which embeds no docs.
+      - id: archive-filter
+        name: Decide whether to build release archives
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          build_archives=true
+          if [ "$EVENT_NAME" = "pull_request" ] &&
+            [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+            [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+            git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null &&
+            git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+            diff_file=$(mktemp "$RUNNER_TEMP/changed-files.XXXXXX")
+            trap 'rm -f "$diff_file"' EXIT
+            if git -c core.quotepath=false diff --name-only --no-renames -z "${BASE_SHA}...${HEAD_SHA}" > "$diff_file" &&
+              [ -s "$diff_file" ]; then
+              build_archives=false
+              while IFS= read -r -d '' file; do
+                case "$file" in
+                  README.md|CHANGELOG.md|CONTRIBUTING.md|SECURITY.md|CODE_OF_CONDUCT.md|docs/*.md|docs/*.svg)
+                    ;;
+                  *)
+                    build_archives=true
+                    break
+                    ;;
+                esac
+              done < "$diff_file"
+            fi
+          fi
+          echo "build_archives=$build_archives" >> "$GITHUB_OUTPUT"
       # The tag exists only on this runner. Go reads the program version from it.
-      - run: git tag v0.0.1
+      - if: steps.archive-filter.outputs.build_archives == 'true'
+        run: git tag v0.0.1
       - name: Build the release archives
+        if: steps.archive-filter.outputs.build_archives == 'true'
         uses: mikomiel/merge-guard/actions/release-go@9d474725e7ae5af4f90868de7e9c33be24eaaae9  # v0.22.0
         with:
           version: 0.0.1
@@ -59,6 +97,7 @@ jobs:
             darwin/arm64
           output: ${{ runner.temp }}/archives
       - name: Run the program from its archive
+        if: steps.archive-filter.outputs.build_archives == 'true'
         run: |
           tar --extract --gzip --file "$RUNNER_TEMP/archives/pr-guard_0.0.1_linux_amd64.tar.gz" --directory "$RUNNER_TEMP"
           "$RUNNER_TEMP/pr-guard_0.0.1_linux_amd64/pr-guard" doctor
@@ -103,7 +142,7 @@ jobs:
       # The code of the pull request runs after the scan, so it cannot change it.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version: '1.27.5'
+          go-version-file: go.mod
           cache: false
       - name: Test the documented secret scan
         shell: bash

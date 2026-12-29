@@ -15,16 +15,16 @@ assert rules.require_app_approval and rules.require_reviewed_head and rules.allo
 assert rules.gate_context == "review" and not rules.dependency_update_exemption
 assert rules.required_checks == ("checks", "public-content", "dependency-review")
 assert set(rules.ordinary_paths) == {
-    "README.md", "CHANGELOG.md", "docs/usage.md", "docs/usage/read-*.md", "docs/benchmarks.md",
+    "README.md", "CHANGELOG.md", "docs/benchmarks.md",
     "docs/change-path.md", "docs/cli.md", "docs/contract.md", "docs/quick-start.md",
     "docs/releases.md", "examples/backend/main.go",
-    "cmd/pr-guard-bench/main.go", "cmd/pr-guard-bench/latency_*_bench.go",
+    "cmd/pr-guard-bench/main.go",
     "internal/adapter/backend.go", "internal/adapter/example_test.go",
     "internal/contract/*.go", "internal/sandbox/*.go", "internal/sandbox/forge/*.go",
 }
-for path in ("docs/usage/read-status.md", "docs/benchmarks.md", "docs/change-path.md",
+for path in ("docs/benchmarks.md", "docs/change-path.md",
              "docs/quick-start.md", "docs/releases.md", "cmd/pr-guard-bench/main.go",
-             "cmd/pr-guard-bench/latency_status_bench.go", "internal/contract/contract.go",
+             "internal/contract/contract.go",
              "internal/contract/contract_test.go", "internal/sandbox/sandbox.go",
              "internal/sandbox/forge/forge.go", "internal/adapter/backend.go"):
     assert policy.ordinary(path, rules), path
@@ -164,7 +164,7 @@ assert not policy.same_refs(pr, dict(pr, head={"sha": "3" * 40}), rules)
 assert not policy.same_refs(pr, dict(pr, base=dict(pr["base"], sha="4" * 40)), rules)
 assert decision(checks=[dict(runs[0], conclusion="failure"), *runs[1:]]) == (
     False, "required_check_not_success")
-renamed = {"status": "renamed", "previous_filename": "scripts/review.py", "filename": "docs/usage/read-status.md"}
+renamed = {"status": "renamed", "previous_filename": "scripts/review.py", "filename": "docs/benchmarks.md"}
 assert decision(diff=dict(comparison, files=[renamed])) == (False, "sensitive_paths")
 mixed = [*comparison["files"], {"status": "modified", "filename": ".github/merge-guard.toml"}]
 assert decision(dict(pr, changed_files=2), diff=dict(comparison, files=mixed)) == (False, "sensitive_paths")
