@@ -1,0 +1,327 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"crypto/tls"
+	jsonv2 "encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/mikomiel/pr-guard/internal/contract"
+)
+
+const (
+	defaultCheckUpdateURL     = "https://api.github.com/repos/mikomiel/pr-guard/releases/latest"
+	canonicalReleaseTagPrefix = "https://github.com/mikomiel/pr-guard/releases/tag/"
+	checkUpdateTimeout        = 10 * time.Second
+	maxCheckUpdateBytes       = 1 << 20
+	maxVersionLen             = 64
+	maxReleaseURLLen          = 512
+)
+
+var (
+	semverPattern      = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$`)
+	errRedirectRefused = errors.New("redirects are refused")
+)
+
+type checkUpdateOptions struct {
+	CurrentVersion string
+	EndpointURL    string
+	HTTPClient     *http.Client
+	ExecutablePath string
+	FileExists     func(string) bool
+	Stdout, Stderr io.Writer
+}
+
+type checkUpdateResult struct {
+	Outcome         contract.Outcome `json:"outcome"`
+	CurrentVersion  string           `json:"current_version"`
+	LatestVersion   string           `json:"latest_version"`
+	Status          string           `json:"status"`
+	UpdateAvailable bool             `json:"update_available"`
+	ReleaseURL      string           `json:"release_url"`
+	InstallMethod   string           `json:"install_method"`
+	UpdateCommand   string           `json:"update_command"`
+}
+
+func refuseRedirect(*http.Request, []*http.Request) error { return errRedirectRefused }
+
+func defaultCheckUpdateClient() *http.Client {
+	transport := &http.Transport{}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		transport = base.Clone()
+	}
+	if transport.TLSClientConfig == nil {
+		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	} else {
+		tlsCfg := transport.TLSClientConfig.Clone()
+		tlsCfg.MinVersion = max(tlsCfg.MinVersion, tls.VersionTLS12)
+		transport.TLSClientConfig = tlsCfg
+	}
+	return &http.Client{Timeout: checkUpdateTimeout, Transport: transport, CheckRedirect: refuseRedirect}
+}
+
+func parseCheckUpdateArgs(args []string) (bool, error) {
+	var text bool
+	for _, arg := range args {
+		switch {
+		case arg == "--text" && !text:
+			text = true
+		case arg == "--text":
+			return false, errors.New("use --text only once")
+		case strings.HasPrefix(arg, "--text="):
+			return false, errors.New("--text takes no value")
+		default:
+			return false, errors.New("unexpected argument")
+		}
+	}
+	return text, nil
+}
+
+func validateCheckUpdateURL(raw string) (string, error) {
+	endpoint := strings.TrimSpace(raw)
+	if endpoint == "" {
+		endpoint = defaultCheckUpdateURL
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(endpoint, "#") {
+		return "", errors.New("endpoint URL must use HTTPS without query, fragment, or credentials")
+	}
+	return endpoint, nil
+}
+
+func validateReleaseURL(raw, latest string) (string, error) {
+	if strings.ContainsFunc(raw, unicode.IsControl) {
+		return "", errors.New("release URL contains control characters")
+	}
+	trimmed, want := strings.TrimSpace(raw), canonicalReleaseTagPrefix+"v"+latest
+	if trimmed == "" {
+		return want, nil
+	}
+	if len(trimmed) > maxReleaseURLLen || strings.ContainsFunc(trimmed, unicode.IsSpace) {
+		return "", errors.New("release URL is invalid")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme != "https" || u.Host != "github.com" || u.User != nil ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(trimmed, "#") ||
+		strings.Contains(u.Path, "..") || trimmed != want {
+		return "", errors.New("release URL does not match canonical release tag")
+	}
+	return trimmed, nil
+}
+
+func parseSemverString(raw string) ([3]uint64, bool) {
+	var out [3]uint64
+	if !semverPattern.MatchString(raw) {
+		return out, false
+	}
+	for i, part := range strings.SplitN(raw, ".", 3) {
+		v, err := strconv.ParseUint(part, 10, 64)
+		if err != nil {
+			return out, false
+		}
+		out[i] = v
+	}
+	return out, true
+}
+
+func resolveCheckStatus(currentVersion, latestVersion string) (string, bool) {
+	cur, ok := parseSemverString(strings.TrimPrefix(strings.TrimSpace(currentVersion), "v"))
+	if !ok {
+		return "dev_build", false
+	}
+	latest, ok := parseSemverString(latestVersion)
+	if !ok {
+		return "up_to_date", false
+	}
+	if cmp.Or(cmp.Compare(latest[0], cur[0]), cmp.Compare(latest[1], cur[1]), cmp.Compare(latest[2], cur[2])) > 0 {
+		return "update_available", true
+	}
+	return "up_to_date", false
+}
+
+func sanitizeVersion(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if !unicode.IsControl(r) && b.Len() < maxVersionLen {
+			b.WriteRune(r)
+		}
+	}
+	if v := strings.TrimPrefix(strings.TrimSpace(b.String()), "v"); v != "" {
+		return v
+	}
+	return "dev"
+}
+
+func pathExists(path string) bool { _, err := os.Stat(path); return err == nil }
+
+// detectInstallMethod infers the install method from the executable path and
+// container markers without writing to disk.
+func detectInstallMethod(exe string, fileExists func(string) bool, latest string) (string, string) {
+	p := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(exe)), "\\", "/")
+	switch {
+	case strings.Contains(p, "/uv/tools/"), strings.Contains(p, "/uv-tools/"), strings.Contains(p, "/uv/data/tools/"):
+		return "uv_tool", "uv tool upgrade pr-guard"
+	case strings.Contains(p, "/pipx/venvs/"):
+		return "pipx", "pipx upgrade pr-guard"
+	case strings.Contains(p, "/.claude/plugins/"),
+		strings.Contains(p, "/archive-v0/") && (strings.Contains(p, "/uv/cache/") || strings.Contains(p, "/uv-cache/") ||
+			strings.Contains(p, "/.cache/uv/") || strings.Contains(p, "/caches/uv/")):
+		return "claude_plugin", "claude plugin marketplace update pr-guard && claude plugin update pr-guard@pr-guard"
+	case strings.Contains(p, strings.Join([]string{"", "opt", "homebrew", ""}, "/")),
+		strings.Contains(p, strings.Join([]string{"", "home", "linuxbrew", ""}, "/")),
+		strings.Contains(p, "/cellar/"):
+		return "homebrew", "brew upgrade pr-guard"
+	case strings.Contains(p, "/nix/store/"):
+		return "nix", "Upgrade through your Nix package manager configuration"
+	case fileExists("/.dockerenv"), fileExists("/run/.containerenv"):
+		return "container", "Pull the new container image digest"
+	default:
+		return "standalone", "Install via uv tool install pr-guard, go install github.com/mikomiel/pr-guard/cmd/pr-guard@v" + latest + ", or download from GitHub Releases"
+	}
+}
+
+// runCheckUpdate implements the on-demand `pr-guard check-update [--text]` command.
+// It is never called during MCP server startup or tool execution.
+func runCheckUpdate(ctx context.Context, args []string, opts checkUpdateOptions) int {
+	out, stderr := opts.Stdout, opts.Stderr
+	if out == nil {
+		out = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	fail := func(outcome contract.Outcome, problem string) int {
+		if _, err := fmt.Fprintf(out, "{\"outcome\":%q}\n", outcome); err != nil {
+			fmt.Fprintln(stderr, "pr-guard: output failed")
+			return 4
+		}
+		fmt.Fprintln(stderr, "pr-guard:", problem)
+		switch outcome {
+		case contract.Invalid:
+			return 2
+		case contract.Refused:
+			return 3
+		case contract.Canceled:
+			return 130
+		default:
+			return 4
+		}
+	}
+	textOut, err := parseCheckUpdateArgs(args)
+	if err != nil {
+		return fail(contract.Invalid, err.Error()+helpHint)
+	}
+	endpoint, err := validateCheckUpdateURL(opts.EndpointURL)
+	if err != nil {
+		return fail(contract.Refused, err.Error())
+	}
+	current, client := sanitizeVersion(opts.CurrentVersion), opts.HTTPClient
+	if client == nil {
+		client = defaultCheckUpdateClient()
+	} else {
+		copied := *client
+		if copied.Timeout == 0 {
+			copied.Timeout = checkUpdateTimeout
+		}
+		if copied.CheckRedirect == nil {
+			copied.CheckRedirect = refuseRedirect
+		}
+		client = &copied
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return fail(contract.Refused, "failed to build update check request")
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "pr-guard/"+current)
+	resp, err := client.Do(req)
+	if err != nil {
+		netErr, isNetErr := errors.AsType[net.Error](err)
+		switch {
+		case errors.Is(err, context.Canceled):
+			return fail(contract.Canceled, "update check canceled")
+		case errors.Is(err, errRedirectRefused):
+			return fail(contract.Refused, "redirects are refused")
+		case errors.Is(err, context.DeadlineExceeded), isNetErr && netErr.Timeout():
+			return fail(contract.Refused, "update check timed out")
+		default:
+			return fail(contract.Refused, "update check request failed")
+		}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fail(contract.Refused, fmt.Sprintf("unexpected HTTP status %d", resp.StatusCode))
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCheckUpdateBytes+1))
+	if err != nil {
+		return fail(contract.Refused, "failed to read release response")
+	}
+	if len(body) > maxCheckUpdateBytes {
+		return fail(contract.Refused, "release response exceeds 1 MiB limit")
+	}
+	var release struct {
+		TagName string `json:"tag_name"`
+		HTMLURL string `json:"html_url"`
+	}
+	if err := jsonv2.Unmarshal(body, &release); err != nil {
+		return fail(contract.Refused, "invalid release JSON")
+	}
+	latest, hasV := strings.CutPrefix(release.TagName, "v")
+	if _, ok := parseSemverString(latest); !hasV || !ok {
+		return fail(contract.Refused, "invalid release tag format")
+	}
+	releaseURL, err := validateReleaseURL(release.HTMLURL, latest)
+	if err != nil {
+		return fail(contract.Refused, err.Error())
+	}
+	exe, exists := opts.ExecutablePath, opts.FileExists
+	if exe == "" {
+		if resolved, exeErr := os.Executable(); exeErr == nil {
+			if target, symErr := filepath.EvalSymlinks(resolved); symErr == nil {
+				resolved = target
+			}
+			exe = resolved
+		}
+	}
+	if exists == nil {
+		exists = pathExists
+	}
+	method, upgrade := detectInstallMethod(exe, exists, latest)
+	status, available := resolveCheckStatus(current, latest)
+	if !textOut {
+		encoded, err := jsonv2.Marshal(checkUpdateResult{contract.OK, current, latest, status, available, releaseURL, method, upgrade}, jsonv2.Deterministic(true))
+		if err != nil {
+			return fail(contract.Refused, "failed to encode update check output")
+		}
+		if _, err := out.Write(append(encoded, '\n')); err != nil {
+			fmt.Fprintln(stderr, "pr-guard: output failed")
+			return 4
+		}
+		return 0
+	}
+	msg := fmt.Sprintf("up to date: %s (latest %s)\ninstall method: %s\n", current, latest, method)
+	if status == "update_available" {
+		msg = fmt.Sprintf("update available: %s -> %s\ninstall method: %s\nupgrade: %s\nrelease: %s\n", current, latest, method, upgrade, releaseURL)
+	} else if status == "dev_build" {
+		msg = fmt.Sprintf("dev build: %s (latest release %s)\ninstall method: %s\nrelease: %s\n", current, latest, method, releaseURL)
+	}
+	if _, err := io.WriteString(out, msg); err != nil {
+		fmt.Fprintln(stderr, "pr-guard: output failed")
+		return 4
+	}
+	return 0
+}

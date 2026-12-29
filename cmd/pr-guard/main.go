@@ -100,6 +100,8 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 		return 0
 	case len(args) > 0 && args[0] == "install-skill":
 		result, res.Outcome, problem = installSkill(args[1:])
+	case len(args) > 0 && args[0] == "check-update":
+		return runCheckUpdate(ctx, args[1:], checkUpdateOptions{CurrentVersion: adapter.BuildVersion(), Stdout: out, Stderr: stderr})
 	case len(args) == 1 && args[0] == "doctor":
 		if program != nil {
 			program.Stderr = stderr

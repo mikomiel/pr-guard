@@ -108,7 +108,12 @@ func (f *waitForge) serve(w http.ResponseWriter, r *http.Request) {
 // waited is the reply to a wait for pull request 7. more holds more arguments.
 func waited(t *testing.T, cfg *config.Config, more string) string {
 	t.Helper()
-	return ask(t, cfg, "wait_event", `{"pull_request":7,`+more+`}`)
+	return waitedCtx(t, t.Context(), cfg, more)
+}
+
+func waitedCtx(t *testing.T, ctx context.Context, cfg *config.Config, more string) string {
+	t.Helper()
+	return askCtx(t, ctx, cfg, "wait_event", `{"pull_request":7,`+more+`}`)
 }
 
 func eventReply(head, event string, cursor int64) string {
@@ -129,7 +134,8 @@ func answers(suffix string, code int) func(*waitForge, int) {
 }
 
 func TestWaitUntilSettled(t *testing.T) {
-	shortPolls(t, time.Millisecond)
+	t.Parallel()
+	ctx := withHooks(t.Context(), hooks{pollInterval: time.Millisecond})
 	passed := func(f *waitForge, _ int) { f.required = "success" }
 	for name, test := range map[string]struct {
 		next func(*waitForge, int)
@@ -187,8 +193,9 @@ func TestWaitUntilSettled(t *testing.T) {
 		"a foreign cursor": {nil, `"after":1,"timeout_ms":1,"until":"settled"`, badCursor, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f, cfg := newWaitForge(t, test.next)
-			if got := waited(t, cfg, test.args); got != test.want {
+			if got := waitedCtx(t, ctx, cfg, test.args); got != test.want {
 				t.Errorf("got %s, want %s", got, test.want)
 			}
 			f.Lock()
@@ -203,8 +210,9 @@ func TestWaitUntilSettled(t *testing.T) {
 // Reads are pollInterval apart and the last one is at the timeout. A wait shorter
 // than the interval reads at once and at the timeout.
 func TestWaitInterval(t *testing.T) {
+	t.Parallel()
 	const interval = 200 * time.Millisecond
-	shortPolls(t, interval)
+	ctx := withHooks(t.Context(), hooks{pollInterval: interval})
 	for _, test := range []struct {
 		timeout time.Duration
 		reads   int
@@ -212,7 +220,7 @@ func TestWaitInterval(t *testing.T) {
 		var at []time.Time
 		_, cfg := newWaitForge(t, func(*waitForge, int) { at = append(at, time.Now()) })
 		start := time.Now()
-		got := waited(t, cfg, `"after":0,"until":"settled","timeout_ms":`+strconv.FormatInt(test.timeout.Milliseconds(), 10))
+		got := waitedCtx(t, ctx, cfg, `"after":0,"until":"settled","timeout_ms":`+strconv.FormatInt(test.timeout.Milliseconds(), 10))
 		took := time.Since(start)
 		if got != eventReply(head, "timeout", 0) || took < test.timeout {
 			t.Errorf("%v: %s after %v", test.timeout, got, took)
@@ -233,7 +241,8 @@ func TestWaitInterval(t *testing.T) {
 // A timeout comes from a read at the end: in a wait shorter than the interval,
 // and after a read that itself ends too late.
 func TestWaitLastRead(t *testing.T) {
-	shortPolls(t, time.Second)
+	t.Parallel()
+	ctx := withHooks(t.Context(), hooks{pollInterval: time.Second})
 	moved := eventReply(nextHead, "timeout", 0)
 	for name, test := range map[string]struct {
 		slow        time.Duration
@@ -252,7 +261,7 @@ func TestWaitLastRead(t *testing.T) {
 				f.head = nextHead
 			}
 		})
-		got := waited(t, cfg, `"after":`+test.after+`,"timeout_ms":200,"until":"settled"`)
+		got := waitedCtx(t, ctx, cfg, `"after":`+test.after+`,"timeout_ms":200,"until":"settled"`)
 		if got != test.want {
 			t.Errorf("%s: got %s, want %s", name, got, test.want)
 		}
@@ -260,6 +269,7 @@ func TestWaitLastRead(t *testing.T) {
 }
 
 func TestWaitArguments(t *testing.T) {
+	t.Parallel()
 	_, cfg := newWaitForge(t, nil)
 	for _, args := range []string{`"after":-1,"timeout_ms":1`, `"after":0,"timeout_ms":0`, `"after":0,"timeout_ms":7200001`,
 		`"after":0,"timeout_ms":1,"until":"other"`} {
@@ -276,13 +286,14 @@ func TestWaitArguments(t *testing.T) {
 // If isSettled aborts on context deadline or cancellation during the final poll,
 // await must not report a timeout.
 func TestWaitSettledFinalPollContextDone(t *testing.T) {
-	shortPolls(t, time.Millisecond)
+	t.Parallel()
 	for name, kind := range map[string]string{
 		"deadline": "deadline",
 		"canceled": "canceled",
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
+			t.Parallel()
+			ctx, cancel := context.WithCancel(withHooks(t.Context(), hooks{pollInterval: time.Millisecond}))
 			defer cancel()
 			f := &waitForge{head: head, state: "open", required: "pending", code: map[string]int{}}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -318,9 +329,11 @@ func TestWaitSettledFinalPollContextDone(t *testing.T) {
 // Oversized reviews or history replies fail fast in wait_event instead of
 // retrying every poll until timeout.
 func TestWaitOversizedReplyFailsFast(t *testing.T) {
-	shortPolls(t, time.Millisecond)
+	t.Parallel()
+	ctx := withHooks(t.Context(), hooks{pollInterval: time.Millisecond})
 	for _, path := range []string{"reviews", "timeline"} {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
 			f := &waitForge{head: head, state: "open", required: "success", code: map[string]int{}}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if path == "reviews" && strings.HasSuffix(r.URL.Path, "/reviews") {
@@ -353,11 +366,7 @@ func TestWaitOversizedReplyFailsFast(t *testing.T) {
 					t.Fatal(err)
 				}
 				sum := sha256.Sum256([]byte("owner/name#7"))
-				lock, err := records.Lock(fmt.Sprintf("p-%x", sum[:16]))
-				if err != nil {
-					records.Close()
-					t.Fatal(err)
-				}
+				lock := mustLock(t, records, fmt.Sprintf("p-%x", sum[:16]))
 				err = lock.Write(1, map[string]any{
 					"actor": 0, "asked": 1, "since": nil, "until": nil,
 					"holds": []map[string]any{{"id": 1, "owner": "bot", "mark": 0, "confirmed": true}},
@@ -371,7 +380,7 @@ func TestWaitOversizedReplyFailsFast(t *testing.T) {
 					strings.Replace(cfgText, "[forge]\n", "[forge]\nhold_label = \"hold\"\n", 1)
 			}
 			cfg, _ := load(t, cfgText)
-			if got := waited(t, cfg, settle); got != refused {
+			if got := waitedCtx(t, ctx, cfg, settle); got != refused {
 				t.Errorf("got %s, want %s", got, refused)
 			}
 			f.Lock()
@@ -414,8 +423,10 @@ func tokenCommand(t *testing.T, tokens ...string) (string, func() int) {
 }
 
 func TestWaitRefreshesCommandTokenOn401(t *testing.T) {
-	shortPolls(t, time.Millisecond)
+	t.Parallel()
+	ctx := withHooks(t.Context(), hooks{pollInterval: time.Millisecond})
 	t.Run("pulls_three_refreshes_then_settles", func(t *testing.T) {
+		t.Parallel()
 		var mu sync.Mutex
 		accepted := "tok-1"
 		expired := 0
@@ -457,7 +468,7 @@ func TestWaitRefreshesCommandTokenOn401(t *testing.T) {
 		t.Cleanup(server.Close)
 		tok, calls := tokenCommand(t, "tok-1", "tok-2", "tok-3", "tok-4", "tok-5")
 		cfg, _ := load(t, strings.Replace(forgeFile(server.URL, tok), `"test", "build"`, `"test"`, 1))
-		if got := waited(t, cfg, settle); !strings.Contains(got, `"event":"settled"`) {
+		if got := waitedCtx(t, ctx, cfg, settle); !strings.Contains(got, `"event":"settled"`) {
 			t.Fatalf("got %s, want settled", got)
 		}
 		if got := calls(); got != 4 {
@@ -465,6 +476,7 @@ func TestWaitRefreshesCommandTokenOn401(t *testing.T) {
 		}
 	})
 	t.Run("pulls_fourth_expiry_refused", func(t *testing.T) {
+		t.Parallel()
 		var mu sync.Mutex
 		accepted := "tok-1"
 		polls := 0
@@ -492,7 +504,7 @@ func TestWaitRefreshesCommandTokenOn401(t *testing.T) {
 		t.Cleanup(server.Close)
 		tok, calls := tokenCommand(t, "tok-1", "tok-2", "tok-3", "tok-4", "tok-5")
 		cfg, _ := load(t, strings.Replace(forgeFile(server.URL, tok), `"test", "build"`, `"test"`, 1))
-		if got := waited(t, cfg, settle); got != refused {
+		if got := waitedCtx(t, ctx, cfg, settle); got != refused {
 			t.Fatalf("got %s, want %s", got, refused)
 		}
 		if got := calls(); got != 4 {
@@ -500,6 +512,7 @@ func TestWaitRefreshesCommandTokenOn401(t *testing.T) {
 		}
 	})
 	t.Run("reviews_401_refreshes_and_settles", func(t *testing.T) {
+		t.Parallel()
 		f := &waitForge{head: head, state: "open", required: "success", code: map[string]int{}}
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasSuffix(r.URL.Path, "/reviews") && r.Header.Get("Authorization") != "token tok-2" {
@@ -511,7 +524,7 @@ func TestWaitRefreshesCommandTokenOn401(t *testing.T) {
 		t.Cleanup(server.Close)
 		tok, calls := tokenCommand(t, "tok-1", "tok-2")
 		cfg, _ := load(t, strings.Replace(forgeFile(server.URL, tok), `"test", "build"`, `"test"`, 1))
-		if got := waited(t, cfg, settle); !strings.Contains(got, `"event":"settled"`) {
+		if got := waitedCtx(t, ctx, cfg, settle); !strings.Contains(got, `"event":"settled"`) {
 			t.Fatalf("got %s, want settled", got)
 		}
 		if got := calls(); got != 2 {
@@ -521,7 +534,8 @@ func TestWaitRefreshesCommandTokenOn401(t *testing.T) {
 }
 
 func TestWaitTokenRefreshSkipsForbiddenRateLimitAndStatic(t *testing.T) {
-	shortPolls(t, time.Millisecond)
+	t.Parallel()
+	ctx := withHooks(t.Context(), hooks{pollInterval: time.Millisecond})
 	for name, tc := range map[string]struct {
 		code       int
 		retryAfter string
@@ -533,6 +547,7 @@ func TestWaitTokenRefreshSkipsForbiddenRateLimitAndStatic(t *testing.T) {
 		"401_static":      {code: http.StatusUnauthorized, static: true},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			var mu sync.Mutex
 			polls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -551,7 +566,7 @@ func TestWaitTokenRefreshSkipsForbiddenRateLimitAndStatic(t *testing.T) {
 				tok, calls = tokenCommand(t, "tok-1", "tok-2")
 			}
 			cfg, _ := load(t, strings.Replace(forgeFile(server.URL, tok), `"test", "build"`, `"test"`, 1))
-			if got := waited(t, cfg, settle); got != refused {
+			if got := waitedCtx(t, ctx, cfg, settle); got != refused {
 				t.Fatalf("got %s, want %s", got, refused)
 			}
 			mu.Lock()
@@ -568,7 +583,8 @@ func TestWaitTokenRefreshSkipsForbiddenRateLimitAndStatic(t *testing.T) {
 }
 
 func TestWaitTokenRefreshStopsOnUnchangedOrConsecutive401(t *testing.T) {
-	shortPolls(t, time.Millisecond)
+	t.Parallel()
+	ctx := withHooks(t.Context(), hooks{pollInterval: time.Millisecond})
 	for name, tc := range map[string]struct {
 		tokens    []string
 		wantPolls int
@@ -577,6 +593,7 @@ func TestWaitTokenRefreshStopsOnUnchangedOrConsecutive401(t *testing.T) {
 		"consecutive_401": {tokens: []string{"tok-1", "tok-2", "tok-3"}, wantPolls: 2},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			var mu sync.Mutex
 			polls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -588,7 +605,7 @@ func TestWaitTokenRefreshStopsOnUnchangedOrConsecutive401(t *testing.T) {
 			t.Cleanup(server.Close)
 			tok, calls := tokenCommand(t, tc.tokens...)
 			cfg, _ := load(t, strings.Replace(forgeFile(server.URL, tok), `"test", "build"`, `"test"`, 1))
-			if got := waited(t, cfg, settle); got != refused {
+			if got := waitedCtx(t, ctx, cfg, settle); got != refused {
 				t.Fatalf("got %s, want %s", got, refused)
 			}
 			mu.Lock()
@@ -605,9 +622,11 @@ func TestWaitTokenRefreshStopsOnUnchangedOrConsecutive401(t *testing.T) {
 }
 
 func TestWaitCompletedMatchesAttempt1CanceledJob(t *testing.T) {
-	shortPolls(t, time.Millisecond)
+	t.Parallel()
+	ctx := withHooks(t.Context(), hooks{pollInterval: time.Millisecond})
 	for _, attempt := range []int{1, 2} {
 		t.Run("attempt-"+strconv.Itoa(attempt), func(t *testing.T) {
+			t.Parallel()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				path := strings.TrimPrefix(r.URL.Path, "/api/v1/repos/owner/name/")
 				switch path {
@@ -631,7 +650,7 @@ func TestWaitCompletedMatchesAttempt1CanceledJob(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			cfg, _ := load(t, strings.Replace(forgeFile(server.URL, "%TOKEN%"), `"test", "build"`, `"CI / check (pull_request)"`, 1))
-			raw := waited(t, cfg, `"after":0,"timeout_ms":20`)
+			raw := waitedCtx(t, ctx, cfg, `"after":0,"timeout_ms":20`)
 			var res struct {
 				Outcome string         `json:"outcome"`
 				Data    contract.Event `json:"data"`

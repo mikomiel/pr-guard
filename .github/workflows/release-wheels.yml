@@ -1,0 +1,95 @@
+name: release wheels
+
+# Verifies before a release that the Unix wheels build and that every supported
+# platform installs and runs the packaged pr-guard binary. This is not a required
+# check because its path filter skips unrelated changes.
+on:
+  pull_request:
+    paths:
+      - .release-please-manifest.json
+      - scripts/build_wheels.py
+      - scripts/test_build_wheels.py
+      - go.mod
+      - .github/workflows/release.yml
+      - .github/workflows/release-wheels.yml
+      - .github/workflows/release-please.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  wheel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Test and build the wheels
+        run: |
+          python3 -I scripts/test_build_wheels.py
+          # The tag exists only on this runner. Go reads the program version from it.
+          git tag v0.0.1
+          python3 scripts/build_wheels.py 0.0.1 "$RUNNER_TEMP/dist"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checked-wheels
+          path: ${{ runner.temp }}/dist/*.whl
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+      - name: Run the program from the linux/amd64 wheel
+        env:
+          VERSION: 0.0.1
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --no-index \
+            "$RUNNER_TEMP"/dist/*-manylinux_*_x86_64.whl
+          "$RUNNER_TEMP/venv/bin/pr-guard" version | tee /dev/stderr |
+            jq --exit-status --arg version "$VERSION" '.version == $version'
+
+  # Only a program that starts proves that a platform accepts a cross-built binary.
+  platforms:
+    needs: wheel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            os: manylinux
+            arch: aarch64
+          - runner: macos-15-intel
+            os: macosx
+            arch: x86_64
+          - runner: macos-15
+            os: macosx
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: checked-wheels
+          path: dist/
+      - name: Install the wheel in a clean environment and run it
+        shell: bash
+        env:
+          VERSION: 0.0.1
+          WHEEL_OS: ${{ matrix.os }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --no-index \
+            dist/*-"$WHEEL_OS"_*"$ARCH".whl
+          "$RUNNER_TEMP/venv/bin/pr-guard" version | tee /dev/stderr |
+            jq --exit-status --arg version "$VERSION" '.version == $version'
