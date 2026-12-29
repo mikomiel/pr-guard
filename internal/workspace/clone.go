@@ -221,9 +221,9 @@ func (r Remote) fetch(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo,
 	// Git keeps the lock of the clone, also if this process is killed.
 	out, err := git.Run(ctx, gitcmd.Command{Repo: repo, Keep: lock,
 		Args:  []string{"fetch", "--porcelain", "--verbose", "--no-tags", "--no-write-fetch-head", r.URL, "refs/heads/" + r.Branch + ":" + ref},
-		Limit: fetchLimit,
+		Limit: getFetchLimit(ctx),
 		Config: []string{"http.lowSpeedLimit=1",
-			"http.lowSpeedTime=" + strconv.Itoa(int(stallLimit/time.Second))},
+			"http.lowSpeedTime=" + strconv.Itoa(int(getStallLimit(ctx)/time.Second))},
 		Env: r.Env(),
 	})
 	// One line for the one ref: a flag, the old commit, the new one and the ref.

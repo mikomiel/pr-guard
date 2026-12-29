@@ -39,7 +39,12 @@ func (f *retireFixture) cleanHooks(pullsErr map[string]error, missing map[string
 
 func (f *retireFixture) clean(hooks CleanHooks) (CleanResult, error) {
 	f.t.Helper()
-	res, err := Clean(f.t.Context(), f.git, f.state, f.setup.WorkspaceDir, f.setup.Principal, hooks)
+	return f.cleanCtx(f.t.Context(), hooks)
+}
+
+func (f *retireFixture) cleanCtx(ctx context.Context, hooks CleanHooks) (CleanResult, error) {
+	f.t.Helper()
+	res, err := Clean(ctx, f.git, f.state, f.setup.WorkspaceDir, f.setup.Principal, hooks)
 	for _, k := range res.Kept {
 		if strings.Contains(k.Reason, filepath.Dir(f.state)) || strings.Contains(k.Reason, "127.0.0.1") || strings.Contains(k.Reason, "synthetic-token") {
 			f.t.Errorf("private text in kept reason for %s: %q", k.Handle, k.Reason)
@@ -98,6 +103,7 @@ func findKept(t *testing.T, res CleanResult, handle string) Kept {
 }
 
 func TestCleanRemovesLanded(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	f.setup.Recreatable = []string{"cache"}
 
@@ -155,10 +161,8 @@ func TestCleanRemovesLanded(t *testing.T) {
 		}
 	}
 	// Handle cannot be reused after cleanup.
-	old := newHandle
-	defer func() { newHandle = old }()
-	newHandle = func() string { return merged }
-	f.refused(t.Context(), "", store.ErrTaken)
+	ctx := withHooks(t.Context(), hooks{newHandle: func() string { return merged }})
+	f.refused(ctx, "", store.ErrTaken)
 
 	k := findKept(t, res, ignored)
 	if k.Failed || !strings.Contains(k.Reason, "ignored files") {
@@ -167,6 +171,7 @@ func TestCleanRemovesLanded(t *testing.T) {
 }
 
 func TestCleanKeepsNoOwnCommitsAndUnlanded(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 
 	fresh, _ := f.lane()
@@ -214,6 +219,7 @@ func TestCleanKeepsNoOwnCommitsAndUnlanded(t *testing.T) {
 }
 
 func TestCleanKeepsProtectedStates(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	write := func(dir, name, content string) {
 		f.do(os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
@@ -355,6 +361,7 @@ func TestCleanKeepsProtectedStates(t *testing.T) {
 }
 
 func TestCleanFailureIsolation(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 
 	good, goodDir := f.lane()
@@ -392,8 +399,8 @@ func TestCleanFailureIsolation(t *testing.T) {
 }
 
 func TestCleanRechecksUnderLock(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
-	defer func() { step = func(string) {} }()
 	for _, tc := range []struct {
 		name string
 		act  func(dir string) func()
@@ -430,13 +437,12 @@ func TestCleanRechecksUnderLock(t *testing.T) {
 			f.releaseLease(h)
 			before := f.record(h)
 			cleanup := func() {}
-			step = func(now string) {
+			ctx := withHooks(t.Context(), hooks{step: func(now string) {
 				if now == "recorded" {
 					cleanup = tc.act(dir)
 				}
-			}
-			res, err := f.clean(f.cleanHooks(nil, nil))
-			step = func(string) {}
+			}})
+			res, err := f.cleanCtx(ctx, f.cleanHooks(nil, nil))
 			defer cleanup()
 			if err != nil {
 				t.Fatal(err)
@@ -507,6 +513,7 @@ func TestCleanKilled(t *testing.T) {
 }
 
 func TestCleanPrechecksSharedFetchDeleteAndUnstarted(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	serverRepo, cloneDir := filepath.Join(filepath.Dir(f.repo.Dir), "repo.git"), filepath.Join(f.state, "clones", "sample.git")
 	countLog := func() (porcelain, quiet int) {
@@ -629,6 +636,7 @@ func (f *retireFixture) killCleanEnv(at string, extra ...string) {
 }
 
 func TestCleanAfterKill(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	for _, at := range []string{"recorded", "moved", "detached", "looked", "proven", "emptying", "emptied", "removed", "pruned", "gone"} {
 		h, dir := f.lane()

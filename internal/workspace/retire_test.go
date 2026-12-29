@@ -126,6 +126,7 @@ func (f *retireFixture) edit(handle string, change func(*record)) {
 }
 
 func TestRetire(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	handle, _ := f.lane()
 	got, err := f.retire(handle, nil)
@@ -136,12 +137,12 @@ func TestRetire(t *testing.T) {
 	if _, err := f.retire(handle, nil); err != ErrUnknown {
 		t.Error("repeat:", err)
 	}
-	defer func(old func() string) { newHandle = old }(newHandle)
-	newHandle = func() string { return handle }
-	f.refused(t.Context(), "", store.ErrTaken)
+	ctx := withHooks(t.Context(), hooks{newHandle: func() string { return handle }})
+	f.refused(ctx, "", store.ErrTaken)
 }
 
 func TestRetireRefused(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	write := func(dir, name, content string) {
 		f.do(os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
@@ -245,6 +246,7 @@ func TestRetireRefused(t *testing.T) {
 
 // Work that is in the target branch or somewhere else does not stop a removal.
 func TestRetireCommits(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	remote := filepath.Join(filepath.Dir(f.state), "repo.git")
 
@@ -349,6 +351,7 @@ func TestRetireCommits(t *testing.T) {
 
 // A branch at an earlier commit is still there too, so kept names it.
 func TestRetireEarlierBranch(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	remote := filepath.Join(filepath.Dir(f.state), "repo.git")
 	begin := func(name string) (string, string) {
@@ -395,6 +398,7 @@ func TestRetireEarlierBranch(t *testing.T) {
 
 // The stash is of the whole clone, so each removal names it.
 func TestRetireStash(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	handle, dir := f.lane()
 	other, _ := f.lane()
@@ -408,19 +412,19 @@ func TestRetireStash(t *testing.T) {
 
 // While a removal runs, it is a running write, not an unresolved one.
 func TestRetireRunning(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
-	defer func() { step = func(string) {} }()
 	handle, _ := f.lane()
 	seen := 0
-	step = func(now string) {
+	ctx := withHooks(t.Context(), hooks{step: func(now string) {
 		if now == "recorded" || now == "detached" {
 			seen++
 			if _, err := Look(f.state, f.setup.WorkspaceDir, "agent", handle); err != store.ErrBusy {
 				t.Error(now, err)
 			}
 		}
-	}
-	got, err := f.retire(handle, nil)
+	}})
+	got, err := Retire(ctx, f.git, f.setup, testLabel, handle, "", pulls(nil))
 	f.gone(handle, got, err)
 	if seen != 2 {
 		t.Error(seen)
@@ -429,8 +433,8 @@ func TestRetireRunning(t *testing.T) {
 
 // A refusal leaves no lock of Git behind, and keeps one that was there.
 func TestRetireWorktreeLock(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
-	defer func() { step = func(string) {} }()
 	for _, mine := range []string{"", "mine\n"} {
 		handle, dir := f.lane()
 		file := filepath.Join(f.output(dir, "rev-parse", "--absolute-git-dir"), "locked")
@@ -438,12 +442,12 @@ func TestRetireWorktreeLock(t *testing.T) {
 			f.do(os.WriteFile(file, []byte(mine), 0o600))
 		}
 		before := f.record(handle)
-		step = func(now string) {
+		ctx := withHooks(t.Context(), hooks{step: func(now string) {
 			if now == "detached" {
 				f.do(os.WriteFile(filepath.Join(f.setup.WorkspaceDir, "."+handle+".removing", "late"), nil, 0o600))
 			}
-		}
-		_, err := f.retire(handle, nil)
+		}})
+		_, err := Retire(ctx, f.git, f.setup, testLabel, handle, "", pulls(nil))
 		f.whole(handle, before, err, "uncommitted changes")
 		if content, _ := os.ReadFile(file); string(content) != mine {
 			t.Errorf("the lock: %q, want %q", content, mine)
@@ -453,8 +457,8 @@ func TestRetireWorktreeLock(t *testing.T) {
 
 // What changes between the first look and the last one stays.
 func TestRetireLateWork(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
-	defer func() { step = func(string) {} }()
 	for _, test := range []struct {
 		at, want string
 		act      func(dir, moved string)
@@ -479,12 +483,12 @@ func TestRetireLateWork(t *testing.T) {
 	} {
 		handle, dir := f.lane()
 		before := f.record(handle)
-		step = func(now string) {
+		ctx := withHooks(t.Context(), hooks{step: func(now string) {
 			if now == test.at {
 				test.act(dir, filepath.Join(f.setup.WorkspaceDir, "."+handle+".removing"))
 			}
-		}
-		_, err := f.retire(handle, nil)
+		}})
+		_, err := Retire(ctx, f.git, f.setup, testLabel, handle, "", pulls(nil))
 		if test.want != "no longer the worktree" {
 			f.whole(handle, before, err, test.want)
 			continue
@@ -536,6 +540,7 @@ func (f *retireFixture) kill(at, handle string, discard ...string) {
 }
 
 func TestRetireAfterKill(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	for _, at := range []string{"recorded", "moved", "detached", "proven", "emptying", "emptied", "removed", "pruned", "gone"} {
 		handle, _ := f.lane()
@@ -572,6 +577,7 @@ func TestRetireAfterKill(t *testing.T) {
 
 // "git worktree prune" in the clone must not drop the entry of a stopped removal.
 func TestRetireAfterPrune(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	_, other := f.lane()
 	for _, at := range []string{"moved", "detached"} {
@@ -592,6 +598,7 @@ func TestRetireAfterPrune(t *testing.T) {
 
 // Git keeps the repository of a submodule in the entry of the worktree.
 func TestRetireSubmodule(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	sub := t.TempDir()
 	f.plain(sub, "init", "--quiet")
@@ -609,6 +616,7 @@ func TestRetireSubmodule(t *testing.T) {
 
 // A failure of Git is not the answer "not an ancestor".
 func TestRetireUnreadableHistory(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	handle, dir := f.lane()
 	f.commit(dir, "own")
@@ -625,6 +633,7 @@ func TestRetireUnreadableHistory(t *testing.T) {
 
 // A repeat that only deletes removes nothing but the directory that was made.
 func TestRetireDeletesOnlyItsDirectory(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	other := func(path string) string {
 		f.do(os.Mkdir(path, 0o700))
@@ -691,9 +700,8 @@ func TestRetireDeletesOnlyItsDirectory(t *testing.T) {
 	handle, _ = f.lane()
 	f.kill("proven", handle)
 	admin := filepath.Join(f.state, "clones", "sample.git", "worktrees", handle+".removing")
-	defer func(old func(*store.Lock) error) { removeRecord = old }(removeRecord)
-	removeRecord = func(*store.Lock) error { return fs.ErrPermission }
-	if _, err := f.retire(handle, nil); err != ErrUncertain {
+	ctx := withHooks(t.Context(), hooks{removeRecord: func(*store.Lock) error { return fs.ErrPermission }})
+	if _, err := Retire(ctx, f.git, f.setup, testLabel, handle, "", pulls(nil)); err != ErrUncertain {
 		t.Error(err)
 	}
 	if _, err := os.Lstat(admin); !errors.Is(err, fs.ErrNotExist) {
@@ -703,21 +711,20 @@ func TestRetireDeletesOnlyItsDirectory(t *testing.T) {
 
 // A file that cannot be deleted is never a success, and a repeat finishes.
 func TestRetireUndeletable(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root deletes every file")
 	}
 	f := newRetire(t)
-	defer func() { step = func(string) {} }()
 	handle, _ := f.lane()
 	moved := filepath.Join(f.setup.WorkspaceDir, "."+handle+".removing")
 	t.Cleanup(func() { os.Chmod(f.setup.WorkspaceDir, 0o700) })
-	step = func(now string) {
+	ctx := withHooks(t.Context(), hooks{step: func(now string) {
 		if now == "proven" {
 			f.do(os.Chmod(f.setup.WorkspaceDir, 0o500))
 		}
-	}
-	_, err := f.retire(handle, nil)
-	step = func(string) {}
+	}})
+	_, err := Retire(ctx, f.git, f.setup, testLabel, handle, "", pulls(nil))
 	if _, left := os.Lstat(moved); err != ErrUncertain || left != nil {
 		t.Fatal(err, left)
 	}
@@ -727,6 +734,7 @@ func TestRetireUndeletable(t *testing.T) {
 }
 
 func TestMakeDirsWritable(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	ext := t.TempDir()
 	if err := os.Chmod(ext, 0o500); err != nil {
@@ -802,6 +810,7 @@ func TestMakeDirsWritable(t *testing.T) {
 }
 
 func TestRetireAndCleanReadOnlyDir(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	h1, d1 := f.lane()
 	ro1 := filepath.Join(d1, "ro")
@@ -837,6 +846,7 @@ func TestRetireAndCleanReadOnlyDir(t *testing.T) {
 
 // A record of a removal that lacks a part of it is damaged.
 func TestDamagedRemoval(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	handle, _ := f.lane()
 	old := f.record(handle)
@@ -854,18 +864,19 @@ func TestDamagedRemoval(t *testing.T) {
 // A program in the workspace stops the removal at each of the two looks, and a
 // repeat of a removal that only deletes.
 func TestRetireInUse(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
-	defer func() { step = func(string) {} }()
 	for _, at := range []string{"", "detached", "proven"} {
 		handle, dir := f.lane()
 		moved := filepath.Join(f.setup.WorkspaceDir, "."+handle+".removing")
 		before := f.record(handle)
 		var end func()
+		var fn func(string)
 		switch at {
 		case "":
 			_, end = useStart(t, "wait", dir, "")
 		case "detached":
-			step = func(now string) {
+			fn = func(now string) {
 				if now == at {
 					_, end = useStart(t, "wait", moved, "")
 				}
@@ -876,10 +887,13 @@ func TestRetireInUse(t *testing.T) {
 		}
 		recorded := false
 		if at == "" {
-			step = func(string) { recorded = true }
+			fn = func(string) { recorded = true }
 		}
-		got, err := f.retire(handle, nil)
-		step = func(string) {}
+		ctx := t.Context()
+		if fn != nil {
+			ctx = withHooks(ctx, hooks{step: fn})
+		}
+		got, err := Retire(ctx, f.git, f.setup, testLabel, handle, "", pulls(nil))
 		switch {
 		case at != "proven":
 			f.whole(handle, before, err, "a program uses the files")
@@ -900,6 +914,7 @@ func TestRetireInUse(t *testing.T) {
 }
 
 func TestRetireDiscardInUse(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	handle, dir, snapshot := f.dirty()
 	before := f.record(handle)
@@ -917,12 +932,12 @@ func TestRetireDiscardInUse(t *testing.T) {
 // The last look comes after the check for programs, so it sees what a program
 // wrote before it ended.
 func TestRetireLateProgram(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
-	defer func() { step = func(string) {} }()
 	handle, dir := f.lane()
 	before := f.record(handle)
 	var end func()
-	step = func(now string) {
+	ctx := withHooks(t.Context(), hooks{step: func(now string) {
 		switch now {
 		case "recorded":
 			_, end = useStart(t, "wait", dir, "")
@@ -930,9 +945,8 @@ func TestRetireLateProgram(t *testing.T) {
 			f.do(os.WriteFile(filepath.Join(f.setup.WorkspaceDir, "."+handle+".removing", "late"), nil, 0o600))
 			end()
 		}
-	}
-	_, err := f.retire(handle, nil)
-	step = func(string) {}
+	}})
+	_, err := Retire(ctx, f.git, f.setup, testLabel, handle, "", pulls(nil))
 	end()
 	f.whole(handle, before, err, "a program uses the files")
 }
@@ -940,6 +954,7 @@ func TestRetireLateProgram(t *testing.T) {
 // In another workspace_dir, what a removal has moved is not found. That is not
 // a removal, and the record stays.
 func TestRetireOtherWorkspaceDir(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	old := f.setup.WorkspaceDir
 	for _, at := range []string{"moved", "proven", "emptying"} {
@@ -974,6 +989,7 @@ func TestRetireUseUnknown(t *testing.T) {
 // An unfinished publication stops the removal, unless its commit is proven on
 // the remote branch or in the target branch.
 func TestRetireUnfinished(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	remote := filepath.Join(filepath.Dir(f.state), "repo.git")
 	unfinished := func(handle, dir, commit string) {
@@ -1045,6 +1061,7 @@ func TestRetireUnfinished(t *testing.T) {
 
 // Only a refresh finishes its merge, also if the files show nothing of it.
 func TestRetireInterruptedMerge(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	handle, _ := f.lane()
 	base := f.record(handle).Base
@@ -1061,6 +1078,7 @@ func TestRetireInterruptedMerge(t *testing.T) {
 // A commit that only the record names is work, also without a ref or a reflog, and
 // after its publication was closed.
 func TestRetireRecorded(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	made := func(r *record, commit string) *Pending {
 		return &Pending{Request: contract.PublishRequest{Snapshot: "s", ExpectedTip: contract.TipAbsent}, Parent: r.Base, Commit: commit}
@@ -1089,6 +1107,7 @@ func TestRetireRecorded(t *testing.T) {
 // An unconfirmed push of a refresh is for refresh to finish, unless its commit
 // is on the remote branch or in the target branch.
 func TestRetireUnpushed(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	remote := filepath.Join(filepath.Dir(f.state), "repo.git")
 	for name, publish := range map[string]func(handle, dir string){
@@ -1118,6 +1137,7 @@ func TestRetireUnpushed(t *testing.T) {
 
 // A commit that only another name in the entry of the worktree has is work too.
 func TestRetireNamed(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	for name, set := range map[string]func(dir, commit string){
 		"ORIG_HEAD": func(dir, commit string) {},
@@ -1146,6 +1166,7 @@ func TestRetireNamed(t *testing.T) {
 // every write and refuses Occupy, and holding the record lock does not wipe
 // unresolved state on the view passed to callers or Settle.
 func TestInterruptedRetirePublishedUnresolved(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	handle, _ := f.lane()
 	f.edit(handle, func(r *record) {
@@ -1226,18 +1247,17 @@ func TestInterruptedRetirePublishedUnresolved(t *testing.T) {
 
 // What is kept stays written for the operator after the record is gone.
 func TestRetireNote(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	handle, dir := f.lane()
 	f.plain(dir, "branch", "task/kept", f.commit(dir, "kept"))
-	defer func() { step = func(string) {} }()
 	var first []contract.Kept
-	step = func(now string) {
+	ctx := withHooks(t.Context(), hooks{step: func(now string) {
 		if now == "recorded" {
 			first = f.record(handle).Removal.Kept
 		}
-	}
-	got, err := f.retire(handle, nil)
-	step = func(string) {}
+	}})
+	got, err := Retire(ctx, f.git, f.setup, testLabel, handle, "", pulls(nil))
 	f.gone(handle, got, err, "task/kept")
 	if !slices.Equal(first, got.Kept) {
 		t.Error("the first record of the removal:", first)
@@ -1299,6 +1319,7 @@ func (f *retireFixture) discarded(handle string, got contract.Retired, err error
 }
 
 func TestRetireDiscard(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	handle, dir, snapshot := f.dirty()
 	head := f.output(dir, "rev-parse", "HEAD")
@@ -1358,7 +1379,6 @@ func TestRetireDiscard(t *testing.T) {
 	f.do(os.Remove(archives))
 
 	// What changes after the archive stops the removal.
-	defer func() { step = func(string) {} }()
 	for name, act := range map[string]func(){
 		"a file": func() {
 			f.do(os.WriteFile(filepath.Join(f.setup.WorkspaceDir, "."+handle+".removing", "new"), []byte("late"), 0o600))
@@ -1373,13 +1393,12 @@ func TestRetireDiscard(t *testing.T) {
 		if name == "a commit" {
 			want = errChanged.Error()
 		}
-		step = func(now string) {
+		ctx := withHooks(t.Context(), hooks{step: func(now string) {
 			if now == "saved" {
 				act()
 			}
-		}
-		_, err = Retire(t.Context(), f.git, f.setup, testLabel, handle, f.snapshot(dir), pulls(nil))
-		step = func(string) {}
+		}})
+		_, err = Retire(ctx, f.git, f.setup, testLabel, handle, f.snapshot(dir), pulls(nil))
 		f.whole(handle, before, err, want)
 		if _, noteErr := os.Stat(filepath.Join(f.state, "retired", handle+".json")); !errors.Is(noteErr, fs.ErrNotExist) {
 			t.Errorf("%s: retired note written before re-check passed: %v", name, noteErr)
@@ -1390,6 +1409,7 @@ func TestRetireDiscard(t *testing.T) {
 // discard accepts a publication that stays unfinished, and names its commit if
 // the caller cannot see it at HEAD.
 func TestRetireDiscardUnfinished(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	// Also a commit below a newer publication that has made none yet.
 	for _, below := range []bool{false, true} {
@@ -1420,6 +1440,7 @@ func TestRetireDiscardUnfinished(t *testing.T) {
 
 // A commit that only a refresh recorded is archived and named once.
 func TestRetireDiscardRefreshed(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	for _, set := range []func(*record, string){
 		func(r *record, commit string) { r.Unpushed = commit },
@@ -1442,6 +1463,7 @@ func TestRetireDiscardRefreshed(t *testing.T) {
 // The age of an archive does not count while its removal is unfinished, and
 // starts again when a repeat finishes it.
 func TestRetireDiscardExpired(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	age := 30 * 24 * time.Hour
 	past := time.Now().Add(-2 * age)
@@ -1509,6 +1531,7 @@ func TestRetireDiscardExpired(t *testing.T) {
 // A kill at any step leaves the work in the workspace or in a complete archive,
 // and a repeat finishes.
 func TestRetireDiscardAfterKill(t *testing.T) {
+	t.Parallel()
 	f := newRetire(t)
 	for _, at := range []string{"recorded", "moved", "detached", "looked", "reading new", "written", "noted",
 		"proven", "emptying", "emptied", "removed", "pruned", "gone"} {
