@@ -102,10 +102,6 @@ func TestBackendOption(t *testing.T) {
 			want = ""
 		}
 		wantDiag := "pr-guard: " + tc.wantDiag + helpHint + "\n"
-		if tc.wantDiag == "--version must be an integer" {
-			want = "{\"outcome\":\"invalid_request\",\"reason\":\"unsupported_version\"}\n"
-			wantDiag = "pr-guard: " + tc.wantDiag + "\n"
-		}
 		if code, out, diag := run(tc.args...); code != 2 || out != want || diag != wantDiag || strings.Contains(diag, "synthetic-marker") {
 			t.Errorf("%v: exit %d, stdout %q, stderr %q (want %q)", tc.args, code, out, diag, wantDiag)
 		}

@@ -24,7 +24,9 @@ func TestMain(m *testing.M) {
 		main()
 		return
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	cleanupBuiltBinaries()
+	os.Exit(code)
 }
 
 type response struct {
