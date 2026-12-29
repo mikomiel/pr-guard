@@ -659,8 +659,7 @@ func TestMergeDamagedRecord(t *testing.T) {
 		f.do(err)
 		entry := f.record(f.handle)
 		change(&entry)
-		lock, err := records.Lock(f.handle)
-		f.do(err)
+		lock := mustLock(t, records, f.handle)
 		f.do(lock.Write(recordVersion, entry))
 		f.do(lock.Close())
 		if _, err := Look(f.state, f.setup.WorkspaceDir, f.setup.Principal, f.handle); !errors.Is(err, errDamaged) {
@@ -677,8 +676,7 @@ func (f *mergeFixture) setLease(end time.Time) time.Time {
 	defer records.Close()
 	rec := f.record(f.handle)
 	rec.LeaseEnd = end.UTC()
-	lock, err := records.Lock(f.handle)
-	f.do(err)
+	lock := mustLock(f.t, records, f.handle)
 	f.do(lock.Write(recordVersion, rec))
 	f.do(lock.Close())
 	return rec.LeaseEnd

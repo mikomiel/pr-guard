@@ -262,8 +262,7 @@ func TestCleanKeepsProtectedStates(t *testing.T) {
 	records, err := store.Open(f.state, recordKind)
 	f.do(err)
 	defer records.Close()
-	heldLock, err := records.Lock(locked)
-	f.do(err)
+	heldLock := mustLock(t, records, locked)
 	defer heldLock.Close()
 
 	badPrepare, _ := f.lane()

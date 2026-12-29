@@ -112,13 +112,25 @@ func (f *retireFixture) whole(handle string, before record, err error, want stri
 	}
 }
 
+// mustLock waits briefly for a record lock so a sibling test's fork cannot
+// make test setup fail with a transient store.ErrBusy (see store.Lock.Close).
+func mustLock(t *testing.T, dir *store.Dir, name string) *store.Lock {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	lock, err := waitLock(ctx, dir, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lock
+}
+
 func (f *retireFixture) edit(handle string, change func(*record)) {
 	f.t.Helper()
 	records, err := store.Open(f.state, recordKind)
 	f.do(err)
 	defer records.Close()
-	lock, err := records.Lock(handle)
-	f.do(err)
+	lock := mustLock(f.t, records, handle)
 	defer lock.Close()
 	entry := f.record(handle)
 	change(&entry)
@@ -232,8 +244,7 @@ func TestRetireRefused(t *testing.T) {
 	records, err := store.Open(f.state, recordKind)
 	f.do(err)
 	defer records.Close()
-	lock, err := records.Lock(handle)
-	f.do(err)
+	lock := mustLock(t, records, handle)
 	if _, err := f.retire(handle, nil); err != store.ErrBusy {
 		t.Error("running write:", err)
 	}
