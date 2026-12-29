@@ -56,12 +56,17 @@ func (f *mergeFixture) held() Merging {
 
 func (f *mergeFixture) abort() error {
 	f.t.Helper()
-	p := f.begin()
-	defer p.Close()
-	return p.Abort(f.t.Context(), f.git)
+	return f.abortCtx(f.t.Context())
 }
 
-// killed stops act at a step, as a kill would.
+func (f *mergeFixture) abortCtx(ctx context.Context) error {
+	f.t.Helper()
+	p := f.begin()
+	defer p.Close()
+	return p.Abort(ctx, f.git)
+}
+
+// killed stops act at a step, as a kill would. Kept for unconverted serial tests.
 func (f *mergeFixture) killed(step string, act func()) {
 	f.t.Helper()
 	old := mergeStep
@@ -77,6 +82,22 @@ func (f *mergeFixture) killed(step string, act func()) {
 		}
 	}
 	act()
+}
+
+// killedCtx stops act at a step using a context-scoped mergeStep hook.
+func (f *mergeFixture) killedCtx(step string, act func(context.Context)) {
+	f.t.Helper()
+	defer func() {
+		if recover() != step {
+			f.t.Fatal("did not stop at", step)
+		}
+	}()
+	ctx := withHooks(f.t.Context(), hooks{mergeStep: func(now string) {
+		if now == step {
+			panic(step)
+		}
+	}})
+	act(ctx)
 }
 
 func (f *mergeFixture) ref() string {
@@ -102,6 +123,7 @@ func (f *mergeFixture) stages() string {
 }
 
 func TestHoldAndAbort(t *testing.T) {
+	t.Parallel()
 	f := heldMerge(t)
 	f.put(f.dir, layout{"ign": "local\n"})
 	before := f.all()
@@ -147,6 +169,7 @@ func TestHoldAndAbort(t *testing.T) {
 
 // Abort gives up every edit in the files of the merge.
 func TestAbortEdits(t *testing.T) {
+	t.Parallel()
 	f := heldMerge(t)
 	before := f.all()
 	f.held()
@@ -164,6 +187,7 @@ func TestAbortEdits(t *testing.T) {
 
 // A file outside the merge stays, and abort refuses until it is as before.
 func TestAbortOutside(t *testing.T) {
+	t.Parallel()
 	for name, test := range map[string]struct {
 		change func(*mergeFixture)
 		file   string
@@ -183,6 +207,7 @@ func TestAbortOutside(t *testing.T) {
 		}, "mine"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := heldMerge(t)
 			f.held()
 			test.change(f)
@@ -200,6 +225,7 @@ func TestAbortOutside(t *testing.T) {
 // Abort restores a file that the target removes, also where a local file that
 // Git ignores is now. It overwrites no such file.
 func TestAbortInTheWay(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(*mergeFixture){
 		"ignored file": func(f *mergeFixture) { f.put(f.dir, layout{"ign": "mine\n"}) },
 		"below a directory": func(f *mergeFixture) {
@@ -211,6 +237,7 @@ func TestAbortInTheWay(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			theirs := layout{}
 			for name, content := range holdTheirs {
 				theirs[name] = content
@@ -243,6 +270,7 @@ func TestAbortInTheWay(t *testing.T) {
 
 // The hold overwrites no local file.
 func TestHoldInTheWay(t *testing.T) {
+	t.Parallel()
 	f := heldMerge(t)
 	f.put(f.dir, layout{"added": "mine\n"})
 	before := f.all()
@@ -257,11 +285,13 @@ func TestHoldInTheWay(t *testing.T) {
 // After a kill behind each step of the hold, a repeat finishes it, and an abort
 // brings back what was there.
 func TestHoldKilled(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"recorded", "applied", "staged"} {
 		t.Run(step, func(t *testing.T) {
+			t.Parallel()
 			f := heldMerge(t)
 			before := f.all()
-			f.killed(step, func() { f.held() })
+			f.killedCtx(step, func(ctx context.Context) { _, err := f.hold(ctx); f.do(err) })
 			f.open(true)
 			f.do(f.resume())
 			if rec := f.record(f.handle); !rec.Merge.Held || f.stages() == "" || f.output(f.dir, "rev-parse", "HEAD") != f.head {
@@ -272,7 +302,7 @@ func TestHoldKilled(t *testing.T) {
 
 			g := heldMerge(t)
 			before = g.all()
-			g.killed(step, func() { g.held() })
+			g.killedCtx(step, func(ctx context.Context) { _, err := g.hold(ctx); g.do(err) })
 			g.do(g.abort())
 			g.aborted(before)
 		})
@@ -281,8 +311,9 @@ func TestHoldKilled(t *testing.T) {
 
 // An edit after a hold that wrote no file yet cannot be told from a part of it.
 func TestHoldKilledThenEdited(t *testing.T) {
+	t.Parallel()
 	f := heldMerge(t)
-	f.killed("recorded", func() { f.held() })
+	f.killedCtx("recorded", func(ctx context.Context) { _, err := f.hold(ctx); f.do(err) })
 	f.put(f.dir, layout{"text": "mine\n"})
 	before := f.all()
 	if err := f.resume(); !errors.Is(err, ErrMergeUnresolved) || f.all() != before {
@@ -294,14 +325,16 @@ func TestHoldKilledThenEdited(t *testing.T) {
 }
 
 func TestAbortKilled(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"abort-staged", "restored"} {
 		t.Run(step, func(t *testing.T) {
+			t.Parallel()
 			f := heldMerge(t)
 			before := f.all()
 			f.held()
 			f.put(f.dir, layout{"text": "mine\n"})
 			f.plain(f.dir, "add", "text")
-			f.killed(step, func() { f.do(f.abort()) })
+			f.killedCtx(step, func(ctx context.Context) { f.do(f.abortCtx(ctx)) })
 			f.open(true)
 			p := f.begin()
 			if _, _, err := p.Held(t.Context(), f.git); !errors.Is(err, ErrInterrupted) {
@@ -335,14 +368,16 @@ func TestAbortKilled(t *testing.T) {
 // Work that is staged after a stopped abort can be newer than the restore, so a
 // repeat keeps it.
 func TestAbortKilledThenStaged(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"abort-staged", "restored"} {
 		// With "text" alone, the other conflicts keep their stages.
 		for _, add := range []string{"--all", "text"} {
 			t.Run(step+" "+add, func(t *testing.T) {
+				t.Parallel()
 				f := heldMerge(t)
 				before := f.all()
 				f.held()
-				f.killed(step, func() { f.do(f.abort()) })
+				f.killedCtx(step, func(ctx context.Context) { f.do(f.abortCtx(ctx)) })
 				kept := func(work string) {
 					t.Helper()
 					index := f.output(f.dir, "ls-files", "--stage")
@@ -371,10 +406,11 @@ func TestAbortKilledThenStaged(t *testing.T) {
 // Where the hold was never confirmed, a repeat still finishes an abort that has
 // written only a part of the files.
 func TestAbortKilledInPart(t *testing.T) {
+	t.Parallel()
 	f := heldMerge(t)
 	before := f.all()
-	f.killed("applied", func() { f.held() })
-	f.killed("abort-staged", func() { f.do(f.abort()) })
+	f.killedCtx("applied", func(ctx context.Context) { _, err := f.hold(ctx); f.do(err) })
+	f.killedCtx("abort-staged", func(ctx context.Context) { f.do(f.abortCtx(ctx)) })
 	f.put(f.dir, layout{"text": "a part\n"})
 	f.do(f.abort())
 	f.aborted(before)
@@ -382,6 +418,7 @@ func TestAbortKilledInPart(t *testing.T) {
 
 // Held names the files of the merge that nobody has changed.
 func TestHeldSame(t *testing.T) {
+	t.Parallel()
 	f := heldMerge(t)
 	f.held()
 	f.put(f.dir, layout{"added": "mine\n", "clean": "", "both": ""})
@@ -398,6 +435,7 @@ func TestHeldSame(t *testing.T) {
 // A commit by hand during a held merge is refused as any other
 // commit that pr-guard did not make.
 func TestHeldOtherCommit(t *testing.T) {
+	t.Parallel()
 	f := heldMerge(t)
 	before := f.all()
 	f.held()
@@ -415,6 +453,7 @@ func TestHeldOtherCommit(t *testing.T) {
 }
 
 func TestAbortIndexLocked(t *testing.T) {
+	t.Parallel()
 	f := heldMerge(t)
 	f.held()
 	before := f.all()
@@ -434,6 +473,7 @@ func TestAbortIndexLocked(t *testing.T) {
 // A stopped Git can leave the lock after it wrote a part of the files. Then the
 // mark stays, so that they cannot pass for a resolution.
 func TestAbortStoppedGit(t *testing.T) {
+	t.Parallel()
 	f := heldMerge(t)
 	f.held()
 	lock := filepath.Join(f.output(f.dir, "rev-parse", "--absolute-git-dir"), "index.lock")
@@ -451,15 +491,14 @@ func TestAbortStoppedGit(t *testing.T) {
 func (f *mergeFixture) lockedAbort() error {
 	f.t.Helper()
 	dir := f.output(f.dir, "rev-parse", "--absolute-git-dir")
-	old, reached := mergeStep, false
-	defer func() { mergeStep = old }()
-	mergeStep = func(now string) {
+	reached := false
+	ctx := withHooks(f.t.Context(), hooks{mergeStep: func(now string) {
 		if now == "abort-staged" {
 			reached = true
 			f.put(dir, layout{"index.lock": "x"})
 		}
-	}
-	err := f.abort()
+	}})
+	err := f.abortCtx(ctx)
 	if !reached {
 		f.t.Fatal("the abort did not reach its write")
 	}
@@ -468,6 +507,7 @@ func (f *mergeFixture) lockedAbort() error {
 }
 
 func TestHeldDamagedRecord(t *testing.T) {
+	t.Parallel()
 	f := heldMerge(t)
 	f.held()
 	records, err := store.Open(f.state, recordKind)
@@ -485,8 +525,7 @@ func TestHeldDamagedRecord(t *testing.T) {
 		change(&m)
 		damaged := rec
 		damaged.Merge = &m
-		lock, err := records.Lock(f.handle)
-		f.do(err)
+		lock := mustLock(t, records, f.handle)
 		f.do(lock.Write(recordVersion, damaged))
 		lock.Close()
 		if _, err := load(records, f.handle); !errors.Is(err, errDamaged) {
@@ -507,9 +546,14 @@ func (f *mergeFixture) conclude() Merging {
 
 func (f *mergeFixture) end(m Merging) error {
 	f.t.Helper()
+	return f.endCtx(f.t.Context(), m)
+}
+
+func (f *mergeFixture) endCtx(ctx context.Context, m Merging) error {
+	f.t.Helper()
 	p := f.begin()
 	defer p.Close()
-	return p.Merge(f.t.Context(), f.git, m)
+	return p.Merge(ctx, f.git, m)
 }
 
 // completed checks that the merge has ended with the commit.
@@ -525,11 +569,13 @@ func (f *mergeFixture) completed(commit string) {
 
 // After a kill behind each step of a completion, a repeat finishes it.
 func TestCompleteKilled(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"recorded", "indexed", "moved"} {
 		t.Run(step, func(t *testing.T) {
+			t.Parallel()
 			f := heldMerge(t)
 			move := f.conclude()
-			f.killed(step, func() { f.do(f.end(move)) })
+			f.killedCtx(step, func(ctx context.Context) { f.do(f.endCtx(ctx, move)) })
 			f.open(true)
 			if err := f.abort(); !errors.Is(err, ErrInterrupted) {
 				t.Error("abort:", err)
@@ -547,6 +593,7 @@ func TestCompleteKilled(t *testing.T) {
 
 // A completion that cannot write the index leaves the merge held.
 func TestCompleteIndexLocked(t *testing.T) {
+	t.Parallel()
 	f := heldMerge(t)
 	before := f.all()
 	move := f.conclude()
@@ -569,7 +616,9 @@ func TestCompleteIndexLocked(t *testing.T) {
 // cleanly. Without staging, protect refuses the untracked plain file as
 // InTheWayError rather than OutsideError.
 func TestAbortAfterMovingMadeName(t *testing.T) {
+	t.Parallel()
 	t.Run("our file moved over their dir", func(t *testing.T) {
+		t.Parallel()
 		f := newMerge(t, layout{"entry": "base\n", "other": "o\n"}, layout{"entry": "ours\n"}, layout{"entry": "", "entry/below": "theirs\n"})
 		before := f.all()
 		f.held()
@@ -592,6 +641,7 @@ func TestAbortAfterMovingMadeName(t *testing.T) {
 	})
 
 	t.Run("their file moved over our dir", func(t *testing.T) {
+		t.Parallel()
 		f := newMerge(t, layout{"other": "o\n"}, layout{"entry/below": "ours\n"}, layout{"entry": "theirs\n"})
 		before := f.all()
 		f.held()
@@ -614,6 +664,7 @@ func TestAbortAfterMovingMadeName(t *testing.T) {
 	})
 
 	t.Run("their file moved over our dir untracked descendant", func(t *testing.T) {
+		t.Parallel()
 		f := newMerge(t, layout{"other": "o\n"}, layout{"entry/below": "ours\n"}, layout{"entry": "theirs\n"})
 		f.held()
 		f.plain(f.dir, "rm", "--cached", "entry/below")
@@ -638,7 +689,9 @@ func TestAbortAfterMovingMadeName(t *testing.T) {
 // Abort succeeds after editing a stage-less conflict where HEAD and Tree agree,
 // both when the path is absent in both trees and when it is present in both.
 func TestAbortStagelessConflict(t *testing.T) {
+	t.Parallel()
 	t.Run("absent in both trees", func(t *testing.T) {
+		t.Parallel()
 		f := newMerge(t,
 			layout{"old": "some content\nof a file\n", "other": "o\n"},
 			layout{"old": "", "new1": "some content\nof a file\n"},
@@ -658,6 +711,7 @@ func TestAbortStagelessConflict(t *testing.T) {
 	})
 
 	t.Run("present in both trees", func(t *testing.T) {
+		t.Parallel()
 		f := heldMerge(t)
 		f.put(f.dir, layout{"ign": "local\n"})
 		before := f.all()
@@ -670,8 +724,7 @@ func TestAbortStagelessConflict(t *testing.T) {
 		rec.Merge.Conflicts = append(rec.Merge.Conflicts, "note")
 		slices.Sort(rec.Merge.Conflicts)
 		rec.Merge.Returned = nil
-		lock, err := records.Lock(f.handle)
-		f.do(err)
+		lock := mustLock(t, records, f.handle)
 		f.do(lock.Write(recordVersion, rec))
 		f.do(lock.Close())
 		records.Close()
@@ -681,6 +734,7 @@ func TestAbortStagelessConflict(t *testing.T) {
 	})
 
 	t.Run("truly stageless absent in both trees", func(t *testing.T) {
+		t.Parallel()
 		f := heldMerge(t)
 		before := f.all()
 		f.held()
@@ -690,8 +744,7 @@ func TestAbortStagelessConflict(t *testing.T) {
 		rec.Merge.Conflicts = append(rec.Merge.Conflicts, "ghost")
 		slices.Sort(rec.Merge.Conflicts)
 		rec.Merge.Returned = nil
-		lock, err := records.Lock(f.handle)
-		f.do(err)
+		lock := mustLock(t, records, f.handle)
 		f.do(lock.Write(recordVersion, rec))
 		f.do(lock.Close())
 		records.Close()
@@ -714,6 +767,7 @@ func TestAbortStagelessConflict(t *testing.T) {
 }
 
 func TestCompleteDistinctTreeSurvivesGC(t *testing.T) {
+	t.Parallel()
 	setup := func(t *testing.T) (*mergeFixture, string, Merging, Merging) {
 		t.Helper()
 		f := newMerge(t, layout{"text": "1\n"}, layout{"text": "ours\n"}, layout{"text": "theirs\n"})
@@ -733,8 +787,9 @@ func TestCompleteDistinctTreeSurvivesGC(t *testing.T) {
 	}
 
 	t.Run("killed before record write", func(t *testing.T) {
+		t.Parallel()
 		f, before, m, move := setup(t)
-		f.killed("pinned", func() { f.do(f.end(move)) })
+		f.killedCtx("pinned", func(ctx context.Context) { f.do(f.endCtx(ctx, move)) })
 		rec := f.record(f.handle)
 		if !rec.Merge.Waiting() || !rec.Merge.Held || rec.Merge.Tree != m.Tree {
 			t.Fatalf("record = %+v, want waiting held merge %s", rec.Merge, m.Tree)
@@ -749,6 +804,7 @@ func TestCompleteDistinctTreeSurvivesGC(t *testing.T) {
 	})
 
 	t.Run("refused with index lock", func(t *testing.T) {
+		t.Parallel()
 		f, before, m, move := setup(t)
 		dir := f.output(f.dir, "rev-parse", "--absolute-git-dir")
 		f.put(dir, layout{"index.lock": "x"})
@@ -771,8 +827,9 @@ func TestCompleteDistinctTreeSurvivesGC(t *testing.T) {
 	})
 
 	t.Run("killed after record write", func(t *testing.T) {
+		t.Parallel()
 		f, _, _, move := setup(t)
-		f.killed("recorded", func() { f.do(f.end(move)) })
+		f.killedCtx("recorded", func(ctx context.Context) { f.do(f.endCtx(ctx, move)) })
 		f.plain(f.dir, "gc", "--quiet", "--prune=now")
 		f.do(f.resume())
 		f.completed(move.Commit)
@@ -782,6 +839,7 @@ func TestCompleteDistinctTreeSurvivesGC(t *testing.T) {
 // A non-ErrIndexLocked failure in stage() must not persist Aborting=true, so a
 // later retry succeeds without a false EditedError.
 func TestAbortStageFailureLeavesAbortingFalse(t *testing.T) {
+	t.Parallel()
 	f := heldMerge(t)
 	before := f.all()
 	f.held()
@@ -809,6 +867,7 @@ func TestAbortStageFailureLeavesAbortingFalse(t *testing.T) {
 }
 
 func TestResolveInProgressRefused(t *testing.T) {
+	t.Parallel()
 	f, _ := toMove(t)
 	gitDir := f.output(f.dir, "rev-parse", "--absolute-git-dir")
 	f.do(os.Mkdir(filepath.Join(gitDir, "rebase-merge"), 0o700))
@@ -828,7 +887,9 @@ func TestResolveInProgressRefused(t *testing.T) {
 }
 
 func TestAbortRefusedPreservesLease(t *testing.T) {
+	t.Parallel()
 	t.Run("index locked", func(t *testing.T) {
+		t.Parallel()
 		f := heldMerge(t)
 		f.held()
 		wantLease := f.setLease(time.Now().Add(time.Minute))
@@ -842,6 +903,7 @@ func TestAbortRefusedPreservesLease(t *testing.T) {
 	})
 
 	t.Run("in the way", func(t *testing.T) {
+		t.Parallel()
 		theirs := layout{}
 		for name, content := range holdTheirs {
 			theirs[name] = content
@@ -870,6 +932,7 @@ func TestAbortRefusedPreservesLease(t *testing.T) {
 	})
 
 	t.Run("in the way after staging", func(t *testing.T) {
+		t.Parallel()
 		theirs := layout{}
 		for name, content := range holdTheirs {
 			theirs[name] = content
@@ -884,14 +947,12 @@ func TestAbortRefusedPreservesLease(t *testing.T) {
 		f.held()
 		f.plain(f.dir, "add", "--all")
 		wantLease := f.setLease(time.Now().Add(time.Minute))
-		old := mergeStep
-		mergeStep = func(now string) {
+		ctx := withHooks(t.Context(), hooks{mergeStep: func(now string) {
 			if now == "abort-staged" {
 				f.put(f.dir, layout{"ign": "mine\n"})
 			}
-		}
-		err := f.abort()
-		mergeStep = old
+		}})
+		err := f.abortCtx(ctx)
 		var blocked *InTheWayError
 		if !errors.As(err, &blocked) {
 			t.Fatalf("abort: %v, want InTheWayError", err)

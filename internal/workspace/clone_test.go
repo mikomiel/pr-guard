@@ -178,6 +178,7 @@ func TestFetchTarget(t *testing.T) {
 }
 
 func TestFetchRedirect(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	var requests atomic.Int32
 	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
@@ -194,6 +195,7 @@ func TestFetchRedirect(t *testing.T) {
 }
 
 func TestFetchRewrittenAndFailed(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	old := f.output(f.seed, "rev-parse", "main")
 	repo := f.want(old)
@@ -225,6 +227,7 @@ func TestFetchRewrittenAndFailed(t *testing.T) {
 }
 
 func TestFetchRefusedRemote(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	good := f.remote
 	for name, change := range map[string]func(r *Remote){
@@ -255,12 +258,12 @@ func TestFetchRefusedRemote(t *testing.T) {
 }
 
 func TestFetchWaitsForTheLock(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	locks, err := store.Open(f.state, "clones")
 	f.do(err)
 	defer locks.Close()
-	lock, err := locks.Lock("sample")
-	f.do(err)
+	lock := mustLock(t, locks, "sample")
 	leftover := filepath.Join(f.state, "clones", "sample.new-1")
 	f.do(os.Mkdir(leftover, 0700))
 
@@ -286,6 +289,7 @@ func TestFetchWaitsForTheLock(t *testing.T) {
 
 // A worktree of the clone can use a local branch with the name of the target.
 func TestFetchBesideAWorktree(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	tip := f.output(f.seed, "rev-parse", "main")
 	repo := f.want(tip)
@@ -297,6 +301,7 @@ func TestFetchBesideAWorktree(t *testing.T) {
 
 // Git takes a Unicode space in a branch name.
 func TestFetchUnicodeSpaceBranch(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	f.remote.Branch = "a\u00a0b"
 	f.plain(f.seed, "push", "--quiet", "../repo.git", "main:"+f.remote.Branch)
@@ -309,14 +314,14 @@ func TestFetchUnicodeSpaceBranch(t *testing.T) {
 }
 
 func TestFetchTimeLimit(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	release := make(chan struct{})
 	hang := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
 	defer hang.Close()
 	defer close(release)
-	defer func(limit time.Duration) { fetchLimit = limit }(fetchLimit)
-	fetchLimit, f.remote.URL = time.Second, hang.URL+"/repo.git"
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	f.remote.URL = hang.URL + "/repo.git"
+	ctx, cancel := context.WithTimeout(withHooks(t.Context(), hooks{fetchLimit: time.Second}), time.Minute)
 	defer cancel()
 	if err := f.refused(ctx); !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
 		t.Errorf("err = %v", err)
@@ -324,6 +329,7 @@ func TestFetchTimeLimit(t *testing.T) {
 }
 
 func TestFetchRemovesRefLock(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
 	f.remote.Branch = "a/b"
 	f.plain(f.seed, "push", "--quiet", "../repo.git", "main:a/b")
@@ -368,16 +374,16 @@ func TestFetchRemovesRefLock(t *testing.T) {
 
 // A server that says nothing does not keep Git, and so the lock, for ever.
 func TestFetchStalled(t *testing.T) {
+	t.Parallel()
 	f := newForge(t)
-	defer func(fetch, stall time.Duration) { fetchLimit, stallLimit = fetch, stall }(fetchLimit, stallLimit)
-	fetchLimit, stallLimit = 30*time.Second, time.Second
+	ctx := withHooks(t.Context(), hooks{fetchLimit: 30 * time.Second, stallLimit: time.Second})
 	release := make(chan struct{})
 	hang := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
 	defer hang.Close()
 	defer close(release)
 	f.remote.URL = hang.URL + "/repo.git"
 	var exit *gitcmd.ExitError
-	if err := f.refused(t.Context()); !errors.As(err, &exit) {
+	if err := f.refused(ctx); !errors.As(err, &exit) {
 		t.Errorf("err = %v", err)
 	}
 }
