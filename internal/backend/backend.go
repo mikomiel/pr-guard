@@ -55,7 +55,7 @@ var (
 		contract.OpRefresh: refresh,
 		contract.OpResolve: resolve,
 		contract.OpRetire:  retire,
-		// Refused without forge.hold_label.
+		// Offered only with forge.hold_label.
 		contract.OpHold:        placeHold,
 		contract.OpReleaseHold: releaseHold,
 	}
@@ -65,18 +65,23 @@ var errRequest = errors.New("cannot read the request")
 
 // The workspace operations that push, and resolve, which ends a refresh. They need a
 // choice about the secret scan.
-var pushes = []contract.Operation{contract.OpPublish, contract.OpRefresh, contract.OpResolve}
+var (
+	pushes = []contract.Operation{contract.OpPublish, contract.OpRefresh, contract.OpResolve}
+	holds  = []contract.Operation{contract.OpHold, contract.OpReleaseHold}
+)
 
 // Workspace returns the workspace operations that the MCP server offers with
 // cfg, which is nil if the file cannot be used. Those that push are left out
-// while no repository has a secret_scan.
+// while no repository has a secret_scan, and hold operations are left out
+// without forge.hold_label.
 func Workspace(cfg *config.Config) []contract.Operation {
 	if cfg == nil || (cfg.Forge != nil && !forge.CanWrite(cfg.Forge.Kind)) {
 		return nil
 	}
 	choice := slices.ContainsFunc(cfg.Repositories, func(r config.Repository) bool { return r.SecretScan != "" })
+	hold := cfg.Forge != nil && cfg.Forge.HoldLabel != ""
 	return slices.DeleteFunc(slices.Sorted(maps.Keys(workspaces)), func(op contract.Operation) bool {
-		return !choice && slices.Contains(pushes, op)
+		return (!choice && slices.Contains(pushes, op)) || (!hold && slices.Contains(holds, op))
 	})
 }
 
