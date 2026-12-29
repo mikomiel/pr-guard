@@ -326,10 +326,7 @@ func numInt(t *testing.T, v any) int64 {
 
 func TestBuiltInWorkflow(t *testing.T) {
 	f := newBuiltinWorkflowForge(t)
-	program := filepath.Join(t.TempDir(), "pr-guard")
-	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", program, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
+	program := builtPRGuard(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	noLeak := func(label, text string) {
