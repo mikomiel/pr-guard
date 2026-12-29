@@ -21,8 +21,8 @@ func TestSkillAndInstallSkill(t *testing.T) {
 	if code, out, diag := run("skill"); code != 0 || out != plugin.Skill || diag != "" {
 		t.Fatalf("skill: code=%d diag=%q len=%d", code, diag, len(out))
 	}
-	if code, _, diag := run("skill", "synthetic-marker"); code != 2 || !strings.Contains(diag, "unexpected argument") || strings.Contains(diag, "synthetic-marker") {
-		t.Fatalf("skill extra: code=%d diag=%q", code, diag)
+	if code, out, diag := run("skill", "synthetic-marker"); code != 2 || out != "{\"outcome\":\"invalid_request\"}\n" || !strings.Contains(diag, "unexpected argument") || strings.Contains(diag, "synthetic-marker") {
+		t.Fatalf("skill extra: code=%d out=%q diag=%q", code, out, diag)
 	}
 	for target, wantRel := range map[string]string{
 		"claude": ".claude/skills/pr-guard", "codex": ".codex/skills/pr-guard",
@@ -40,8 +40,8 @@ func TestSkillAndInstallSkill(t *testing.T) {
 		if got, err := os.ReadFile(res.Path); err != nil || string(got) != plugin.Skill {
 			t.Fatalf("%s: read err=%v", target, err)
 		}
-		if code, _, diag = run("install-skill", "--target", target, "--dir", dir); code != 3 || !strings.Contains(diag, "--force") {
-			t.Fatalf("%s overwrite refused: code=%d diag=%q", target, code, diag)
+		if code, out, diag = run("install-skill", "--target", target, "--dir", dir); code != 3 || out != "{\"outcome\":\"refused\"}\n" || !strings.Contains(diag, "--force") {
+			t.Fatalf("%s overwrite refused: code=%d out=%q diag=%q", target, code, out, diag)
 		}
 		_ = os.WriteFile(res.Path, []byte("old"), 0o644)
 		if code, _, diag = run("install-skill", "--target", target, "--dir", dir, "--force"); code != 0 || diag != "" {
@@ -59,8 +59,8 @@ func TestSkillAndInstallSkill(t *testing.T) {
 	_ = os.Symlink(realDir, symDir)
 	_ = os.Symlink(keep, filepath.Join(symFileDir, "SKILL.md"))
 	for _, dir := range []string{symDir, filepath.Join(symDir, "nested"), symFileDir} {
-		if code, _, diag := run("install-skill", "--target", "claude", "--dir", dir, "--force"); code != 3 || !strings.Contains(diag, "symlink") {
-			t.Errorf("symlink %s: code=%d diag=%q", dir, code, diag)
+		if code, out, diag := run("install-skill", "--target", "claude", "--dir", dir, "--force"); code != 3 || out != "{\"outcome\":\"refused\"}\n" || !strings.Contains(diag, "symlink") {
+			t.Errorf("symlink %s: code=%d out=%q diag=%q", dir, code, out, diag)
 		}
 	}
 	if got, _ := os.ReadFile(keep); string(got) != "keep" {
@@ -82,8 +82,8 @@ func TestSkillAndInstallSkill(t *testing.T) {
 		{[]string{"--target", "claude", "--force=true"}, "--force takes no value"},
 		{[]string{"--target", "claude", "synthetic-marker"}, "unexpected argument"},
 	} {
-		if code, _, diag := run(append([]string{"install-skill"}, tc.args...)...); code != 2 || !strings.Contains(diag, tc.wantDiag) || strings.Contains(diag, "synthetic-marker") {
-			t.Errorf("%v: code=%d diag=%q (want %q)", tc.args, code, diag, tc.wantDiag)
+		if code, out, diag := run(append([]string{"install-skill"}, tc.args...)...); code != 2 || out != "{\"outcome\":\"invalid_request\"}\n" || !strings.Contains(diag, tc.wantDiag) || strings.Contains(diag, "synthetic-marker") {
+			t.Errorf("%v: code=%d out=%q diag=%q (want %q)", tc.args, code, out, diag, tc.wantDiag)
 		}
 	}
 }

@@ -70,6 +70,7 @@ func installSkill(args []string) (any, contract.Outcome, string) {
 	if !ok {
 		return nil, contract.Invalid, "--target must be claude, codex, opencode or cursor" + helpHint
 	}
+	refused := map[string]contract.Outcome{"outcome": contract.Refused}
 	var destDir, checkFrom string
 	if sawDir {
 		if !filepath.IsAbs(dir) {
@@ -79,16 +80,16 @@ func installSkill(args []string) (any, contract.Outcome, string) {
 	} else {
 		home, err := os.UserHomeDir()
 		if err != nil || !filepath.IsAbs(home) {
-			return nil, contract.Refused, "cannot determine home directory"
+			return refused, contract.Refused, "cannot determine home directory"
 		}
 		destDir, checkFrom = filepath.Join(home, rel), home
 	}
 	if err := ensureRealDir(destDir, checkFrom); err != nil {
-		return nil, contract.Refused, err.Error()
+		return refused, contract.Refused, err.Error()
 	}
 	dest, err := writeSkillFile(destDir, force)
 	if err != nil {
-		return nil, contract.Refused, err.Error()
+		return refused, contract.Refused, err.Error()
 	}
 	return installSkillResult{contract.OK, target, dest, len(plugin.Skill)}, contract.OK, ""
 }
