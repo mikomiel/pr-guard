@@ -35,10 +35,15 @@ func collectPruneRoots(stateDir, alias, cloneDir string) (roots []string, inProg
 		return nil, false, errClone
 	}
 	var oids []string
-	add := func(oid string) {
-		if oid != "" && oid != zeroOID {
-			oids = append(oids, oid)
+	add := func(oid string) error {
+		if oid == "" || oid == zeroOID {
+			return nil
 		}
+		if !contract.IsCommit(oid) {
+			return errClone
+		}
+		oids = append(oids, oid)
+		return nil
 	}
 	if err := collectRecordRoots(stateDir, alias, add); err != nil {
 		return nil, false, err
@@ -89,7 +94,7 @@ func collectPruneRoots(stateDir, alias, cloneDir string) (roots []string, inProg
 		}
 		if busy {
 			inProgress = true
-		} else if !inProgress {
+		} else {
 			err = collectWorktreeRoots(admin, &visited, add)
 		}
 		admin.Close()
@@ -104,7 +109,7 @@ func collectPruneRoots(stateDir, alias, cloneDir string) (roots []string, inProg
 	return slices.Compact(oids), false, nil
 }
 
-func collectRecordRoots(stateDir, alias string, add func(string)) error {
+func collectRecordRoots(stateDir, alias string, add func(string) error) error {
 	records, err := store.OpenExisting(stateDir, recordKind)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -117,6 +122,14 @@ func collectRecordRoots(stateDir, alias string, add func(string)) error {
 	if err != nil {
 		return err
 	}
+	addAll := func(ids ...string) error {
+		for _, id := range ids {
+			if err := add(id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	for _, handle := range names {
 		entry, err := load(records, handle)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -128,23 +141,24 @@ func collectRecordRoots(stateDir, alias string, add func(string)) error {
 		if entry.Repository != alias {
 			continue
 		}
-		add(entry.Base)
-		for _, commit := range entry.commits() {
-			add(commit)
+		if err := addAll(append([]string{entry.Base}, entry.commits()...)...); err != nil {
+			return err
 		}
 		for p := entry.Publication; p != nil; p = p.Previous {
-			add(p.Parent)
+			if err := add(p.Parent); err != nil {
+				return err
+			}
 		}
 		for m := entry.Merge; m != nil; m = m.Next {
-			for _, id := range []string{m.Head, m.Commit, m.Base, m.Tree, m.Saved, m.Carried} {
-				add(id)
+			if err := addAll(m.Head, m.Commit, m.Base, m.Tree, m.Saved, m.Carried); err != nil {
+				return err
 			}
 		}
 	}
 	return nil
 }
 
-func collectWorktreeRoots(admin *os.Root, visited *int, add func(string)) error {
+func collectWorktreeRoots(admin *os.Root, visited *int, add func(string) error) error {
 	for _, name := range []string{"HEAD", "ORIG_HEAD", "BISECT_HEAD", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"} {
 		if err := readPruneRefFile(admin, name, add); err != nil {
 			return err
@@ -258,7 +272,7 @@ func openRegularBounded(root *os.Root, name string, maxSize int64) (*os.File, er
 	return f, nil
 }
 
-func readPruneRefFile(root *os.Root, name string, add func(string)) error {
+func readPruneRefFile(root *os.Root, name string, add func(string) error) error {
 	f, err := openRegularBounded(root, name, maxPruneRefSize)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -275,7 +289,9 @@ func readPruneRefFile(root *os.Root, name string, add func(string)) error {
 		switch trimmed := strings.TrimSpace(line); {
 		case trimmed == "", strings.HasPrefix(trimmed, "ref: "):
 		case contract.IsCommit(trimmed):
-			add(trimmed)
+			if err := add(trimmed); err != nil {
+				return err
+			}
 		default:
 			return errClone
 		}
@@ -283,7 +299,7 @@ func readPruneRefFile(root *os.Root, name string, add func(string)) error {
 	return nil
 }
 
-func readPruneLogFile(root *os.Root, name string, add func(string)) error {
+func readPruneLogFile(root *os.Root, name string, add func(string) error) error {
 	f, err := openRegularBounded(root, name, maxPruneLogSize)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -308,8 +324,12 @@ func readPruneLogFile(root *os.Root, name string, add func(string)) error {
 		if len(fields) < 2 || !contract.IsCommit(fields[0]) || !contract.IsCommit(fields[1]) {
 			return errClone
 		}
-		add(fields[0])
-		add(fields[1])
+		if err := add(fields[0]); err != nil {
+			return err
+		}
+		if err := add(fields[1]); err != nil {
+			return err
+		}
 	}
 	if scanner.Err() != nil {
 		return errClone
