@@ -52,13 +52,16 @@ const (
 // repository. Another read needs a name unless exactly one is visible: the
 // backend must report the field as missing, never choose.
 type Request struct {
-	Version     int
-	Operation   Operation
-	Repository  string
-	PullRequest int64
-	After       int64
-	TimeoutMS   int
-	Until       string // Empty or UntilSettled.
+	Version         int
+	Operation       Operation
+	Repository      string
+	PullRequest     int64
+	After           int64
+	TimeoutMS       int
+	Until           string // Empty or UntilSettled.
+	Compact         bool
+	IncludeExcerpts *bool
+	Holder          string
 }
 
 type Outcome string
@@ -98,9 +101,13 @@ type Backend func(context.Context, Request) Response
 func Read(ctx context.Context, backend Backend, version int, op Operation, args json.RawMessage) Response {
 	req := Request{Version: version, Operation: op}
 	bad := req.parse(args)
-	return dispatch(ctx, backend, version, req, bad, func(outcome Outcome, data Payload) bool {
+	res := dispatch(ctx, backend, version, req, bad, func(outcome Outcome, data Payload) bool {
 		return outcome == OK && req.matches(data)
 	})
+	if res.Outcome == OK {
+		res.Data = req.project(res.Data)
+	}
+	return res
 }
 
 // dispatch is the only path to a backend. It calls at most once and never
@@ -150,8 +157,14 @@ func (r *Request) parse(args json.RawMessage) problem {
 	fields := map[string]any{"repository": &r.Repository}
 	switch r.Operation {
 	case Lanes:
+		fields["holder"] = &r.Holder
+		fields["compact"] = &r.Compact
 	case Status, PublishRequirements, WorkflowStatus, CIStatus, WaitEvent:
 		fields["pull_request"] = &r.PullRequest
+		if r.Operation == CIStatus {
+			fields["compact"] = &r.Compact
+			fields["include_excerpts"] = &r.IncludeExcerpts
+		}
 		if r.Operation == WaitEvent {
 			fields["after"] = &r.After
 			fields["timeout_ms"] = &r.TimeoutMS
@@ -161,12 +174,14 @@ func (r *Request) parse(args json.RawMessage) problem {
 		return problem{reason: UnknownOperation}
 	}
 
-	if bad := decodeFields(args, fields, "repository", "until"); bad != (problem{}) {
+	if bad := decodeFields(args, fields, "repository", "until", "holder", "compact", "include_excerpts"); bad != (problem{}) {
 		return bad
 	}
 	switch {
 	case r.Repository != "" && !alias.MatchString(r.Repository):
 		return problem{InvalidValue, "repository"}
+	case r.Operation == Lanes && r.Holder != "" && !slices.Contains(holders, r.Holder):
+		return problem{InvalidValue, "holder"}
 	case r.Operation != Lanes && (r.PullRequest < 1 || r.PullRequest > maxInteger):
 		return problem{InvalidValue, "pull_request"}
 	case r.Operation == WaitEvent && (r.After < 0 || r.After > maxInteger):
