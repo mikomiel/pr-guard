@@ -40,7 +40,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
 	context.AfterFunc(ctx, stop) // A second signal ends the adapter at once.
-	if args, program, err, badConfig := backendOption(ctx, os.Args[1:]); err == nil && badConfig == nil && program != nil && len(args) == 1 && args[0] == "mcp" {
+	if args, program, _, err, badConfig := backendOption(ctx, os.Args[1:]); err == nil && badConfig == nil && program != nil && len(args) == 1 && args[0] == "mcp" {
 		if err := serveProgram(ctx, program); err != nil {
 			fmt.Fprintln(os.Stderr, "MCP session failed")
 			os.Exit(1)
@@ -53,7 +53,7 @@ func main() {
 }
 
 func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer, backend contract.Backend) int {
-	args, program, badBackend, badConfig := backendOption(ctx, args)
+	args, program, configPath, badBackend, badConfig := backendOption(ctx, args)
 	server := adapter.NewServer
 	if program != nil {
 		program.Failures = stderr
@@ -76,13 +76,22 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 	case badConfig != nil && len(args) == 1 && (args[0] == "mcp" || args[0] == "tools"):
 		res.Outcome = contract.Refused
 		result, problem = map[string]contract.Outcome{"outcome": contract.Refused}, badConfig.Error()
-	case badConfig != nil && len(args) == 1 && args[0] == "doctor":
+	case badConfig != nil && len(args) >= 1 && args[0] == "doctor":
+		probe, pErr := parseDoctorProbe(args)
+		if pErr != "" {
+			problem = pErr
+			break
+		}
 		c, _ := inspect(ctx, adapter.NewServer())
+		checks := map[string]contract.Outcome{"mcp_server": contract.Refused, "backend_read": contract.Refused}
+		if probe {
+			checks["forge_probe"] = contract.Refused
+		}
 		d := diagnosis{
 			Response: contract.Response{Version: contract.Version, Outcome: contract.Refused, Reason: contract.BackendUnavailable},
 			Build:    c.build, Go: runtime.Version(), Contract: contract.Version, Protocols: c.protocols,
 			Backend: "program",
-			Checks:  map[string]contract.Outcome{"mcp_server": contract.Refused, "backend_read": contract.Refused},
+			Checks:  checks,
 		}
 		res, result, problem = d.Response, d, badConfig.Error()
 	case len(args) == 1 && (args[0] == "version" || args[0] == "--version"):
@@ -104,11 +113,25 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 		return runCheckUpdate(ctx, args[1:], checkUpdateOptions{CurrentVersion: adapter.BuildVersion(), Stdout: out, Stderr: stderr})
 	case len(args) > 0 && args[0] == "update":
 		return runUpdate(ctx, args[1:], updateOptions{CurrentVersion: adapter.BuildVersion(), Stdout: out, Stderr: stderr})
-	case len(args) == 1 && args[0] == "doctor":
+	case len(args) >= 1 && args[0] == "doctor":
+		probe, pErr := parseDoctorProbe(args)
+		if pErr != "" {
+			problem = pErr
+			break
+		}
+		if probe && configPath == "" {
+			problem = "--probe requires --config FILE" + helpHint
+			break
+		}
 		if program != nil {
 			program.Stderr = stderr
 		}
-		d := doctor(ctx, server(), backend, program != nil)
+		var d diagnosis
+		if probe {
+			d = doctorWithProbe(ctx, server(), backend, configPath)
+		} else {
+			d = doctor(ctx, server(), backend, program != nil)
+		}
 		res, result = d.Response, d
 	case len(args) == 1 && args[0] == "tools":
 		c, err := inspect(ctx, server())
@@ -167,6 +190,10 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 		res = readCLI(ctx, in, backend, version, op)
 		result = res
 	case len(args) > 0 && args[0] == "config":
+		if len(args) >= 2 && args[1] == "init" {
+			result, res.Outcome, problem = runConfigInit(args[2:])
+			break
+		}
 		report, err := checkFile(ctx, args)
 		if err != nil {
 			problem = err.Error()
