@@ -184,6 +184,18 @@ func TestForgeHoldLabel(t *testing.T) {
 			t.Errorf("%s: %v", value, err)
 		}
 	}
+	for _, value := range []string{`"%"`, `"a%2fb"`, `"."`, `".."`, `"a/./b"`, `"a/../b"`} {
+		_, err := Load(write(t, head+kind+at+token+"hold_label = "+value))
+		if err == nil || err.Error() != "key forge.hold_label must not contain % or a . or .. part" {
+			t.Errorf("%s: %v", value, err)
+		}
+	}
+	for _, value := range []string{".hold", "a..b", "scope/hold"} {
+		cfg, err := Load(write(t, head+kind+at+token+fmt.Sprintf("hold_label = %q", value)))
+		if err != nil || cfg.Forge.HoldLabel != value {
+			t.Errorf("%q: %+v, %v", value, cfg, err)
+		}
+	}
 	github := head + "kind = \"github\"\nurl = \"https://github.com\"\n" + token + "hold_label = \"hold\""
 	if _, err := Load(write(t, github)); err == nil || err.Error() != "key forge.hold_label needs a forge that pr-guard can write to" {
 		t.Errorf("github: %v", err)

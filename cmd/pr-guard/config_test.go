@@ -95,14 +95,25 @@ repository = "owner/name"
 alias = "other"
 repository = "owner/other"
 `
+	const github = `version = 1
+[forge]
+kind = "github"
+url = "https://github.com"
+token = { file = "/etc/pr-guard/token" }
+[[repositories]]
+alias = "sample"
+repository = "owner/name"
+secret_scan = "off"
+`
 	for name, tc := range map[string]struct {
 		content string
 		pushes  int
+		reads   bool
 	}{
-		"no choice":         {head + other, 0},
-		"off":               {head + "secret_scan = \"off\"\n", 1},
-		"one of two":        {head + other + "secret_scan = \"off\"\n", 1},
-		"a file not usable": {head + "secret_scan = \"off\"\ntoken = 1\n", 0},
+		"no choice":  {head + other, 0, true},
+		"off":        {head + "secret_scan = \"off\"\n", 1, true},
+		"one of two": {head + other + "secret_scan = \"off\"\n", 1, true},
+		"github":     {github, 0, false},
 	} {
 		path := configFile(t)
 		if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
@@ -110,12 +121,115 @@ repository = "owner/other"
 		}
 		var out, diag bytes.Buffer
 		code := runCLI(t.Context(), []string{"tools", "--config", path}, nil, &out, &diag, nil)
-		for tool, count := range map[string]int{"lanes": 1, "prepare": 1, "claim": 1, "preview": 1, "hold": 1,
-			"release_hold": 1, "retire": 1, "publish": tc.pushes, "refresh": tc.pushes,
-			"resolve": tc.pushes} {
+		ws := 0
+		if tc.reads {
+			ws = 1
+		}
+		for tool, count := range map[string]int{"lanes": 1, "status": 1, "publish_requirements": 1,
+			"workflow_status": 1, "ci_status": 1, "wait_event": 1,
+			"prepare": ws, "claim": ws, "preview": ws, "hold": ws, "release_hold": ws, "retire": ws,
+			"publish": tc.pushes, "refresh": tc.pushes, "resolve": tc.pushes} {
 			if code != 0 || strings.Count(out.String(), `"name":"`+tool+`"`) != count {
 				t.Errorf("%s: exit %d, %s is not listed %d times", name, code, tool, count)
 			}
+		}
+	}
+	badPath := configFile(t)
+	badContent := strings.Replace(head, `{ file = "/etc/pr-guard/token" }`, "1", 1) + "secret_scan = \"off\"\n"
+	if err := os.WriteFile(badPath, []byte(badContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, diag bytes.Buffer
+	code := runCLI(t.Context(), []string{"tools", "--config", badPath}, nil, &out, &diag, nil)
+	if code != 3 || out.String() != "{\"outcome\":\"refused\"}\n" || diag.String() != "pr-guard: key forge.token must be a table with file or command\n" {
+		t.Errorf("unusable: exit %d, stdout %q, stderr %q", code, out.String(), diag.String())
+	}
+	// mcp --config rejects unusable files with exit 3 and no help hint.
+	out.Reset()
+	diag.Reset()
+	code = runCLI(t.Context(), []string{"mcp", "--config", badPath}, nil, &out, &diag, nil)
+	if code != 3 || out.Len() != 0 || !strings.HasPrefix(diag.String(), "pr-guard: ") || strings.Contains(diag.String(), helpHint) {
+		t.Errorf("mcp unusable: exit %d, stdout %q, stderr %q", code, out.String(), diag.String())
+	}
+	// mcp --config with github advertises only the 6 read tools.
+	ghPath := configFile(t)
+	if err := os.WriteFile(ghPath, []byte(github), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "mcp", "--config", ghPath)
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "example", Version: "1"}, nil).Connect(t.Context(), &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	list, err := cs.ListTools(t.Context(), nil)
+	if err != nil || len(list.Tools) != len(cases) {
+		t.Fatalf("github mcp tools: %+v, %v", list, err)
+	}
+	for _, tool := range list.Tools {
+		if !knownRead(contract.Operation(tool.Name)) {
+			t.Errorf("unexpected github tool %s", tool.Name)
+		}
+	}
+	// Hold label path/percent checks through config check and doctor.
+	for _, label := range []string{"a/../b", "a%2fb"} {
+		hp := configFile(t)
+		content := strings.Replace(head, "[[repositories]]", "hold_label = "+`"`+label+`"`+"\n[[repositories]]", 1)
+		if err := os.WriteFile(hp, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"config", "check", "--config", hp}, {"doctor", "--config", hp}} {
+			out.Reset()
+			diag.Reset()
+			code := runCLI(t.Context(), args, nil, &out, &diag, nil)
+			if code != 3 || !strings.Contains(diag.String(), "key forge.hold_label must not contain % or a . or .. part") {
+				t.Errorf("%v (%s): exit %d, stdout %q, stderr %q", args, label, code, out.String(), diag.String())
+			}
+		}
+	}
+	// --version keeps its argument out of backendOption flag parsing.
+	validPath := configFile(t)
+	program, _ := script(t, "")
+	for _, args := range [][]string{
+		{"read", "--version", "--config", validPath, "1", "lanes"},
+		{"read", "--version", "--backend", program, "1", "lanes"},
+		{"read", "--config", validPath, "--version", "--max-programs", "lanes"},
+	} {
+		out.Reset()
+		diag.Reset()
+		if code := runCLI(t.Context(), args, nil, &out, &diag, nil); code != 2 {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out.String(), diag.String())
+		}
+	}
+	// Unsupported version skips unknown-operation stderr hint.
+	out.Reset()
+	diag.Reset()
+	code = runCLI(t.Context(), []string{"read", "--version", "2", "synthetic-marker"}, nil, &out, &diag, nil)
+	if code != 2 || out.String() != `{"version":2,"outcome":"invalid_request","reason":"unsupported_version"}`+"\n" ||
+		diag.String() != "pr-guard: invalid_request\n" {
+		t.Errorf("unsupported version: exit %d, stdout %q, stderr %q", code, out.String(), diag.String())
+	}
+	// Single-flag limit overrides validate against the config file, not defaults;
+	// unusable configs still report invalid CLI limit conflicts as exit 2.
+	for _, tc := range []struct {
+		content string
+		args    []string
+		code    int
+		hint    bool
+	}{
+		{"version = 1\nmax_programs = 24\nmax_waits = 16\n", []string{"--max-waits", "20"}, 0, false},
+		{"version = 1\nmax_programs = 10\nmax_waits = 4\n", []string{"--max-programs", "6"}, 0, false},
+		{badContent, []string{"--max-programs", "10", "--max-waits", "12"}, 2, true},
+	} {
+		lp := configFile(t)
+		if err := os.WriteFile(lp, []byte(tc.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		diag.Reset()
+		args := append([]string{"tools", "--config", lp}, tc.args...)
+		if code := runCLI(t.Context(), args, nil, &out, &diag, nil); code != tc.code || tc.hint != strings.HasSuffix(diag.String(), helpHint+"\n") {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out.String(), diag.String())
 		}
 	}
 }

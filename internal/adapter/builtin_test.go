@@ -18,7 +18,7 @@ func TestProcessArguments(t *testing.T) {
 	const record = `printf '%s\n' "$@" >>"$d/args"; cat >>"$d/requests"`
 	recorder, dir := testProgram(t, record)
 	config := filepath.Join(dir, "config")
-	if err := os.WriteFile(config, nil, 0o600); err != nil {
+	if err := os.WriteFile(config, []byte("version = 1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	builtIn, err := NewBuiltIn(t.Context(), config)
