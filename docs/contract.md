@@ -747,7 +747,8 @@ A successful preview means the report is available, not that checks passed.
 Run `go test -race ./internal/backend ./internal/workspace -run
 'TestPreview|TestChanges|TestSnapshot|TestRefused|TestNested'`. The
 [built-in backend](../internal/workspace/snapshot.go) reports each configured check
-as `missing` and has no inputs. It runs the checks during `publish`. It reports the
+as `missing` and any `inputs` configured for the repository (`publish` validates
+supplied names, types, and required values against them). It runs the checks during `publish`. It reports the
 tip if it can read the remote branch. It compares against HEAD.
 If that is neither the prepared commit nor one that `publish` or `refresh` made, the first
 requirement is `failed` and names the commit. It reports a rename only for a staged
@@ -782,7 +783,11 @@ An open pull request also keeps its description, with the edits made on the forg
 when a publication moves its head. The exception is a backend whose operator has set it
 up to write the description for each head, for example with a command. Such a backend can
 also write the commit message and the title of a new pull request from `title`, `body`
-and `inputs`. It can then
+and `inputs` (receiving `handle`, `client`, `inputs`, `parent`, candidate `tree`, `paths`
+and any open `pull_request` metadata; commit checks receive `handle`, `client` and
+`inputs` when present). For later commits, `refresh` and `resolve` on an existing pull
+request, the description step keeps the PR-opening `title`, `body` and `inputs` alongside
+live `pull_request` metadata; omitting `body` keeps the existing description unchanged. It can then
 replace the description after `publish`, `refresh` or `resolve` has moved the head, and
 in a repeat that finishes such a write. This replaces edits made on the forge. The title
 stays. The backend reads the head again right before it writes, and never writes a text

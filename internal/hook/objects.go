@@ -45,15 +45,22 @@ type Runner struct {
 	// Keep is a lock file. A command and its children hold it, also after
 	// pr-guard is killed. Nil holds none.
 	Keep *os.File
+	// Handle, Client and Inputs add optional context to commit check hooks.
+	Handle string
+	Client string
+	Inputs map[string]any
 }
 
 type request struct {
-	Version    int      `json:"version"`
-	Check      string   `json:"check"`
-	Stage      string   `json:"stage"`
-	Repository string   `json:"repository"`
-	Commits    []commit `json:"commits"`
-	Texts      []text   `json:"texts,omitempty"`
+	Version    int            `json:"version"`
+	Check      string         `json:"check"`
+	Stage      string         `json:"stage"`
+	Repository string         `json:"repository"`
+	Handle     string         `json:"handle,omitempty"`
+	Client     string         `json:"client,omitempty"`
+	Inputs     map[string]any `json:"inputs,omitempty"`
+	Commits    []commit       `json:"commits"`
+	Texts      []text         `json:"texts,omitempty"`
 }
 
 // Text is one text of a publication that is not in a commit yet, or never will
@@ -153,6 +160,7 @@ type change struct {
 
 // fill writes the objects of the commits to dir and lists them in req.
 func (r *Runner) fill(ctx context.Context, dir string, ids []string, req *request) error {
+	req.Handle, req.Client, req.Inputs = r.Handle, r.Client, r.Inputs
 	// No commit would mean that a command passes without having seen anything.
 	if len(ids) == 0 || len(ids) > maxCommits {
 		return errors.New("there are no commits or too many")

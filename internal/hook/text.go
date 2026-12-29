@@ -42,13 +42,26 @@ func TextCommand(all []config.Check, repository config.Repository) (*Check, erro
 	return &Check{Name: repository.Text, Stage: "text", Args: all[at].Command, Limit: all[at].Limit}, nil
 }
 
+// TextPull describes the open pull request when a text command runs.
+type TextPull struct {
+	Number int64  `json:"number"`
+	Title  string `json:"title"`
+	Body   string `json:"body"`
+}
+
 // TextInput is what the command gets: the texts of the caller and the commits.
 type TextInput struct {
-	Base   string         `json:"base"`
-	Head   string         `json:"head,omitempty"` // Empty before the commit.
-	Title  string         `json:"title"`
-	Body   string         `json:"body"`
-	Inputs map[string]any `json:"inputs,omitempty"`
+	Base        string         `json:"base"`
+	Head        string         `json:"head,omitempty"` // Empty before the commit.
+	Handle      string         `json:"handle,omitempty"`
+	Client      string         `json:"client,omitempty"`
+	Parent      string         `json:"parent,omitempty"`
+	Tree        string         `json:"tree,omitempty"`
+	Paths       []string       `json:"paths,omitempty"`
+	Title       string         `json:"title"`
+	Body        string         `json:"body"`
+	Inputs      map[string]any `json:"inputs,omitempty"`
+	PullRequest *TextPull      `json:"pull_request,omitempty"`
 }
 
 // Texts are what the command wrote, within the limits of the contract. They are
@@ -68,7 +81,8 @@ func (r *Runner) Write(ctx context.Context, c Check, in TextInput) (Texts, Resul
 }
 
 func (r *Runner) write(ctx context.Context, c Check, in TextInput) (Texts, Result, error) {
-	if !objectID.MatchString(in.Base) || in.Head != "" && !objectID.MatchString(in.Head) {
+	if !objectID.MatchString(in.Base) || in.Head != "" && !objectID.MatchString(in.Head) ||
+		in.Parent != "" && !objectID.MatchString(in.Parent) || in.Tree != "" && !objectID.MatchString(in.Tree) {
 		return Texts{}, Result{}, errors.New("not a full commit ID")
 	}
 	out, err := r.start(ctx, c, maxTextOutput, func(string) (any, error) {
@@ -83,32 +97,43 @@ func (r *Runner) write(ctx context.Context, c Check, in TextInput) (Texts, Resul
 	if err != nil {
 		return Texts{}, Result{}, err
 	}
-	return parseTexts(out, in.Head != "")
+	return parseTextsPull(out, in.Head != "", in.PullRequest != nil)
 }
 
 func parseTexts(raw []byte, hasHead bool) (Texts, Result, error) {
+	return parseTextsPull(raw, hasHead, false)
+}
+
+func parseTextsPull(raw []byte, hasHead, keepBody bool) (Texts, Result, error) {
 	var a struct {
-		Version int    `json:"version"`
-		Result  string `json:"result"`
-		Text    string `json:"text"`
-		Message string `json:"message"`
-		Title   string `json:"title"`
-		Body    string `json:"body"`
+		Version int     `json:"version"`
+		Result  string  `json:"result"`
+		Text    string  `json:"text"`
+		Message string  `json:"message"`
+		Title   string  `json:"title"`
+		Body    *string `json:"body"`
 	}
 	// Version 2 also refuses invalid UTF-8.
 	err := jsonv2.Unmarshal(raw, &a, jsonv2.RejectUnknownMembers(true))
-	texts, reason := Texts{a.Message, a.Title, a.Body}, oneLine(a.Text)
+	body := ""
+	if a.Body != nil {
+		body = *a.Body
+	}
+	texts, reason := Texts{a.Message, a.Title, body}, oneLine(a.Text)
 	switch {
 	case err != nil || a.Version != 1:
+	// An existing open pull request keeps its description when body is omitted.
+	case a.Result == "passed" && a.Text == "" && hasHead && keepBody && a.Body == nil:
+		return Texts{}, Result{Passed: true}, nil
 	// After the push nothing can be undone and nothing uses the other two
 	// texts, so they cannot refuse there.
-	case a.Result == "passed" && a.Text == "" && hasHead && contract.IsBody(a.Body):
-		return Texts{Body: a.Body}, Result{Passed: true}, nil
+	case a.Result == "passed" && a.Text == "" && hasHead && a.Body != nil && contract.IsBody(body):
+		return Texts{Body: body}, Result{Passed: true}, nil
 	// Never cut: one text over its limit refuses all of the answer. A commit
 	// message has the limit of a description.
-	case a.Result == "passed" && a.Text == "" && contract.IsBody(a.Message) && contract.IsTitle(a.Title) && contract.IsBody(a.Body):
+	case a.Result == "passed" && a.Text == "" && a.Body != nil && contract.IsBody(a.Message) && contract.IsTitle(a.Title) && contract.IsBody(body):
 		return texts, Result{Passed: true}, nil
-	case a.Result == "refused" && reason != "" && texts == Texts{}:
+	case a.Result == "refused" && reason != "" && texts == Texts{} && a.Body == nil:
 		return Texts{}, Result{Text: reason}, nil
 	}
 	// Not err: it can quote the answer.

@@ -20,7 +20,10 @@ const maxPathBytes = 128 << 10
 func refresh(ctx context.Context, cfg *config.Config, req request) (contract.Response, error) {
 	handle := func(ctx context.Context, r contract.RefreshRequest) contract.Response {
 		res := underLock(cfg, req.Session, contract.OpRefresh, r.Handle, workspace.BeginRefreshIn,
-			func(p *publisher) contract.Response { return p.refresh(ctx) })
+			func(p *publisher) contract.Response {
+				p.client = req.Client
+				return p.refresh(ctx)
+			})
 		res.Version = r.Version // Refresh compares it with the request.
 		return res
 	}
@@ -130,6 +133,7 @@ func (p *publisher) bring(ctx context.Context, s settled, pull int64, head strin
 		if _, err := p.writer(ctx); err != nil {
 			return refuse(err.Error())
 		}
+		p.setHookContext(p.clientFor(s.record), recordInputs(s.record))
 		delivery = p.delivery
 		delivery.Commit, delivery.Expected = move.Commit, s.tip
 		verdict, err := publish.Judge(ctx, delivery)
@@ -263,8 +267,11 @@ func (p *publisher) resolving(ctx context.Context, s settled, pull int64, m work
 func (p *publisher) redescribed(ctx context.Context, record *workspace.Pending, pull int64, base, tip string,
 	res contract.Response) contract.Response {
 	if p.undescribed(record) {
-		body, err := p.description(ctx, record, base, tip)
-		if err == nil {
+		body, err := p.description(ctx, record, base, tip, p.pull)
+		if err == nil && body == "" {
+			record.Undescribed = false
+			err = p.turn.Store(record, false)
+		} else if err == nil {
 			err = p.describe(ctx, record, pull, tip, body)
 		}
 		if err != nil {
@@ -315,6 +322,7 @@ func (p *publisher) publishedPull(ctx context.Context, s settled) (int64, *contr
 	if p.text != nil && s.record != nil && len(open) > 1 {
 		return stop(ambiguous())
 	}
+	p.pull = singlePull(open)
 	return number(open), nil
 }
 

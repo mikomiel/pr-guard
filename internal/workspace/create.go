@@ -101,6 +101,10 @@ type Pending struct {
 	// Undescribed: a push moves the head, and nothing proves yet that the text
 	// command has described the pull request for it.
 	Undescribed bool `json:"undescribed,omitzero"`
+	// Client is the self-reported client name of this request (untrusted).
+	Client string `json:"client,omitzero"`
+	// Pull holds the PR-opening request so later commits keep its texts and inputs.
+	Pull *contract.PublishRequest `json:"pull,omitzero"`
 	// Previous is the closed publication below this one. It has none itself.
 	Previous *Pending `json:"previous,omitzero"`
 }

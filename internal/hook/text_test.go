@@ -126,10 +126,53 @@ func TestWrite(t *testing.T) {
 	if got, res, err := f.Write(t.Context(), failed, in); err == nil || res.Passed || got != (Texts{}) {
 		t.Errorf("exit status: %+v, %v", res, err)
 	}
-	for _, bad := range []TextInput{{Base: "main"}, {Base: base, Head: "HEAD"}, {}} {
+	for _, bad := range []TextInput{{Base: "main"}, {Base: base, Head: "HEAD"}, {Base: base, Parent: "bad"}, {Base: base, Tree: "bad"}, {}} {
 		_, _, err := f.Write(t.Context(), f.answerWith(answer("m", "t", "b")), bad)
 		if err == nil || !strings.HasSuffix(err.Error(), "not a full commit ID") {
 			t.Errorf("%+v: %v", bad, err)
+		}
+	}
+	// Optional context fields and omitted body with an existing pull request.
+	ctxIn := TextInput{Base: base, Head: f.ids("add")[0], Handle: "work-1", Client: "example",
+		Parent: base, Tree: strings.Repeat("a", 40), Paths: []string{"a.txt"}, Title: "t", Body: "b",
+		Inputs: map[string]any{"risk": "low"}, PullRequest: &TextPull{Number: 7, Title: "PR", Body: "old"}}
+	if got, res, err := f.Write(t.Context(), f.answerWith(`{"version":1,"result":"passed"}`), ctxIn); err != nil || !res.Passed || got != (Texts{}) {
+		t.Fatalf("omitted body with pull_request: %+v, %+v, %v", got, res, err)
+	}
+	for _, want := range []string{`"handle":"work-1"`, `"client":"example"`, `"parent":"` + base + `"`,
+		`"tree":"` + ctxIn.Tree + `"`, `"paths":["a.txt"]`, `"pull_request":{"number":7,"title":"PR","body":"old"}`} {
+		if !strings.Contains(f.read("stdin"), want) {
+			t.Errorf("stdin missing %s: %s", want, f.read("stdin"))
+		}
+	}
+	if _, _, err := f.Write(t.Context(), f.answerWith(`{"version":1,"result":"passed","body":""}`), ctxIn); err == nil {
+		t.Error("explicit empty body must fail")
+	}
+	if _, _, err := f.Write(t.Context(), f.answerWith(`{"version":1,"result":"refused","text":"no","body":""}`), ctxIn); err == nil {
+		t.Error("refused with empty body must fail")
+	}
+	ctxIn.PullRequest = nil
+	if _, _, err := f.Write(t.Context(), f.answerWith(`{"version":1,"result":"passed"}`), ctxIn); err == nil {
+		t.Error("omitted body without pull_request must fail")
+	}
+}
+
+func TestRunContext(t *testing.T) {
+	f := newFixture(t)
+	c := script(`cat >"$OUT/stdin"; echo '{"version":1,"result":"passed"}'`)
+	if _, err := f.Run(t.Context(), c, f.ids("add")); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.read("stdin"); strings.Contains(got, `"handle"`) || strings.Contains(got, `"client"`) || strings.Contains(got, `"inputs"`) {
+		t.Errorf("unexpected context fields: %s", got)
+	}
+	f.Handle, f.Client, f.Inputs = "work-1", "example", map[string]any{"risk": "low"}
+	if _, err := f.Run(t.Context(), c, f.ids("add")); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"handle":"work-1"`, `"client":"example"`, `"inputs":{"risk":"low"}`} {
+		if !strings.Contains(f.read("stdin"), want) {
+			t.Errorf("stdin missing %s: %s", want, f.read("stdin"))
 		}
 	}
 }
