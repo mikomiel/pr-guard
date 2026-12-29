@@ -61,6 +61,9 @@ func parseForge(value any) (*Forge, error) {
 		if !ok || !contract.IsName(name) || strings.TrimSpace(name) != name {
 			return nil, errors.New("key forge.hold_label must be a label name without space at the start or end")
 		}
+		if strings.Contains(name, "%") || slices.ContainsFunc(strings.Split(name, "/"), func(part string) bool { return part == "." || part == ".." }) {
+			return nil, errors.New("key forge.hold_label must not contain % or a . or .. part")
+		}
 		// Ignoring it would look like holds that are read.
 		if !forge.CanWrite(kind) {
 			return nil, errors.New("key forge.hold_label needs a forge that pr-guard can write to")
