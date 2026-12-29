@@ -20,7 +20,7 @@ import (
 
 func (f *publishing) refresh(parts ...string) string {
 	f.t.Helper()
-	got := call(f.t, f.loaded(), "one", "refresh", `{"handle":"`+f.handle+`"}`)
+	got := f.call(f.loaded(), "one", "refresh", `{"handle":"`+f.handle+`"}`)
 	if strings.Contains(got, writeMarker) || strings.Contains(got, f.root) {
 		f.t.Error("the reply shows too much:", got)
 	}
@@ -71,7 +71,8 @@ func publishedOnce(t *testing.T) *publishing {
 }
 
 func TestRefreshFastForward(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	f.refresh(`"outcome":"ok"`, `"state":"current"`, `"base":"`+f.base+`"`, `"head":"`+f.base+`"`)
 	target := f.advance("n.txt", "new\n")
 	// Uncommitted files stay, and no branch is made.
@@ -108,7 +109,8 @@ func TestRefreshFastForward(t *testing.T) {
 }
 
 func TestRefreshPublished(t *testing.T) {
-	f := publishedOnce(t)
+	t.Parallel()
+	f := publishedOnceParallel(t)
 	published := f.remote()
 	target := f.advance("n.txt", "new\n")
 	got := f.refresh(`"outcome":"ok"`, `"state":"updated"`, `"base":"`+target+`"`)
@@ -137,8 +139,10 @@ func TestRefreshPublished(t *testing.T) {
 }
 
 func TestRefreshRefused(t *testing.T) {
+	t.Parallel()
 	t.Run("uncommitted changes", func(t *testing.T) {
-		f := publishedOnce(t)
+		t.Parallel()
+		f := publishedOnceParallel(t)
 		f.advance("n.txt", "new\n")
 		f.put(filepath.Join(f.dir, "a.txt"), "more\n")
 		f.unmoved(func() { f.refresh(`"outcome":"refused"`, `"reason":"local_changes"`) })
@@ -147,12 +151,14 @@ func TestRefreshRefused(t *testing.T) {
 		}
 	})
 	t.Run("both have commits", func(t *testing.T) {
-		f := publishedOnce(t)
+		t.Parallel()
+		f := publishedOnceParallel(t)
 		f.moveBranch(f.base)
 		f.unmoved(func() { f.refresh(`"reason":"requirements_not_met"`, "both have commits") })
 	})
 	t.Run("published commit dropped by force-push", func(t *testing.T) {
-		f := publishedOnce(t)
+		t.Parallel()
+		f := publishedOnceParallel(t)
 		c1 := f.remote()
 		f.advance("n.txt", "new\n")
 		f.pulls[0].head, f.pulls[0].closed = c1, true
@@ -164,49 +170,57 @@ func TestRefreshRefused(t *testing.T) {
 		})
 	})
 	t.Run("own commit", func(t *testing.T) {
-		f := publishedOnce(t)
+		t.Parallel()
+		f := publishedOnceParallel(t)
 		f.advance("n.txt", "new\n")
 		f.git("-C", f.dir, "commit", "--quiet", "--amend", "-m", "amended")
 		f.unmoved(func() { f.refresh(`"reason":"requirements_not_met"`, "HEAD is not the commit") })
 	})
 	t.Run("closed pull request", func(t *testing.T) {
-		f := publishedOnce(t)
+		t.Parallel()
+		f := publishedOnceParallel(t)
 		f.advance("n.txt", "new\n")
 		f.pulls[0].closed = true
 		f.unmoved(func() { f.refresh(`"reason":"pull_request_closed","field":"handle"`) })
 	})
 	t.Run("pull requests cannot be read", func(t *testing.T) {
-		f := publishedOnce(t)
+		t.Parallel()
+		f := publishedOnceParallel(t)
 		f.advance("n.txt", "new\n")
 		f.refuseList = true
 		f.unmoved(func() { f.refresh(`"outcome":"refused"`, `"reason":"backend_unavailable"`) })
 	})
 	t.Run("remote branch is gone", func(t *testing.T) {
-		f := publishedOnce(t)
+		t.Parallel()
+		f := publishedOnceParallel(t)
 		f.advance("n.txt", "new\n")
 		f.git("-C", "owner/name.git", "update-ref", "-d", "refs/heads/"+f.handle)
 		f.unmoved(func() { f.refresh(`"reason":"requirements_not_met"`, "empty paths") })
 	})
 	t.Run("commit in the target branch", func(t *testing.T) {
-		f := publishedOnce(t)
+		t.Parallel()
+		f := publishedOnceParallel(t)
 		f.git("-C", "seed", "fetch", "--quiet", "../owner/name.git", f.handle)
 		f.git("-C", "seed", "merge", "--quiet", "FETCH_HEAD")
 		f.advance("n.txt", "new\n")
 		f.unmoved(func() { f.refresh(`"reason":"pull_request_closed"`) })
 	})
 	t.Run("no pull request yet", func(t *testing.T) {
-		f := newPublishing(t)
+		t.Parallel()
+		f := newParallelPublishing(t)
 		f.stop("pushed", f.request())
 		f.unmoved(func() { f.refresh(`"reason":"requirements_not_met"`, "empty paths") })
 	})
 	t.Run("commit without a remote branch", func(t *testing.T) {
-		f := newPublishing(t)
+		t.Parallel()
+		f := newParallelPublishing(t)
 		f.stop("committed", f.request())
 		f.advance("n.txt", "new\n")
 		f.unmoved(func() { f.refresh(`"reason":"requirements_not_met"`, "empty paths") })
 	})
 	t.Run("a check", func(t *testing.T) {
-		f := publishedOnce(t)
+		t.Parallel()
+		f := publishedOnceParallel(t)
 		f.advance("n.txt", "new\n")
 		f.script("rule", `echo '{"version":1,"result":"refused","text":"not now"}'`)
 		f.unmoved(func() { f.refresh(`"outcome":"refused"`, `"reason":"requirements_not_met"`, "not now") })
@@ -287,7 +301,8 @@ func (f *publishing) record() map[string]any {
 // A commit that an interrupted publication left in the workspace is pushed with
 // its checks, also if the target branch has not moved.
 func TestRefreshUnpushedCommit(t *testing.T) {
-	f := publishedOnce(t)
+	t.Parallel()
+	f := publishedOnceParallel(t)
 	f.put(filepath.Join(f.dir, "a.txt"), "more\n")
 	f.stop("committed", f.request())
 	commit := f.head()
@@ -304,9 +319,11 @@ func TestRefreshUnpushedCommit(t *testing.T) {
 
 // After a lost reply, a repeat goes on from the workspace and the remote branch.
 func TestRefreshInterrupted(t *testing.T) {
+	t.Parallel()
 	for at, state := range map[string]string{"merged": "updated", "pushed": "current"} {
 		t.Run(at, func(t *testing.T) {
-			f := publishedOnce(t)
+			t.Parallel()
+			f := publishedOnceParallel(t)
 			f.advance("n.txt", "new\n")
 			f.interrupt(at, func() { f.refresh() })
 			head := f.head()
@@ -322,7 +339,8 @@ func TestRefreshInterrupted(t *testing.T) {
 
 // A publication below an unpushed merge does not confirm the merge.
 func TestRefreshInterruptedOnUnpublished(t *testing.T) {
-	f := publishedOnce(t)
+	t.Parallel()
+	f := publishedOnceParallel(t)
 	f.put(filepath.Join(f.dir, "a.txt"), "more\n")
 	f.stop("committed", f.request())
 	commit, remote := f.head(), f.remote()
@@ -351,7 +369,8 @@ func TestRefreshInterruptedOnUnpublished(t *testing.T) {
 // Each write that reads the pushed commit on the remote branch ends the doubt,
 // also one that is refused.
 func TestRefreshPushSettled(t *testing.T) {
-	f := publishedOnce(t)
+	t.Parallel()
+	f := publishedOnceParallel(t)
 	f.advance("n.txt", "new\n")
 	f.interrupt("pushed", func() { f.refresh() })
 	want(t, f.publish("one", finishing(f.request())), `"outcome":"refused"`, "not the recorded one")
@@ -359,7 +378,8 @@ func TestRefreshPushSettled(t *testing.T) {
 }
 
 func TestRefreshUncertainPush(t *testing.T) {
-	f := publishedOnce(t)
+	t.Parallel()
+	f := publishedOnceParallel(t)
 	f.advance("n.txt", "new\n")
 	f.refusePush = true
 	got := f.refresh(`"outcome":"uncertain"`, `"state":"updated"`)
@@ -381,7 +401,8 @@ func TestRefreshUncertainPush(t *testing.T) {
 
 // A push that the forge refuses after the move is repeated by refresh, not publish.
 func TestRefreshRefusedPush(t *testing.T) {
-	f := publishedOnce(t)
+	t.Parallel()
+	f := publishedOnceParallel(t)
 	f.advance("n.txt", "new\n")
 	f.denyPush = http.StatusForbidden
 	f.refresh(`"outcome":"uncertain"`)
@@ -395,7 +416,8 @@ func TestRefreshRefusedPush(t *testing.T) {
 
 // A publication on top of an unpushed merge pushes both.
 func TestRefreshPublishOnTop(t *testing.T) {
-	f := publishedOnce(t)
+	t.Parallel()
+	f := publishedOnceParallel(t)
 	f.advance("n.txt", "new\n")
 	f.refusePush = true
 	f.refresh(`"outcome":"uncertain"`)
@@ -407,6 +429,7 @@ func TestRefreshPublishOnTop(t *testing.T) {
 
 // What changes while a check runs stops the refresh before it changes anything.
 func TestRefreshChangedByCheck(t *testing.T) {
+	t.Parallel()
 	for name, test := range map[string]struct {
 		target, script string
 		want           []string
@@ -420,7 +443,8 @@ func TestRefreshChangedByCheck(t *testing.T) {
 			[]string{`"reason":"busy"`}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := publishedOnce(t)
+			t.Parallel()
+			f := publishedOnceParallel(t)
 			base := f.advance("t.txt", "one\n")
 			f.refresh(`"state":"updated"`)
 			f.advance(test.target, "theirs\n")
@@ -438,7 +462,8 @@ func TestRefreshChangedByCheck(t *testing.T) {
 
 // A push of the target tip to the branch adds no commit, so no check runs.
 func TestRefreshBranchWithoutCommits(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	f.git("-C", "owner/name.git", "update-ref", "refs/heads/"+f.handle, f.base)
 	if err := os.Remove(filepath.Join(f.dir, "a.txt")); err != nil {
 		t.Fatal(err)
@@ -452,14 +477,16 @@ func TestRefreshBranchWithoutCommits(t *testing.T) {
 }
 
 func TestRefreshNotHolder(t *testing.T) {
-	f := newPublishing(t)
-	want(t, call(t, f.loaded(), "two", "refresh", `{"handle":"`+f.handle+`"}`), `"reason":"not_holder"`)
-	want(t, call(t, f.loaded(), "one", "refresh", `{"handle":"`+f.handle+`","base":"main"}`), `"outcome":"invalid_request"`)
+	t.Parallel()
+	f := newParallelPublishing(t)
+	want(t, f.call(f.loaded(), "two", "refresh", `{"handle":"`+f.handle+`"}`), `"reason":"not_holder"`)
+	want(t, f.call(f.loaded(), "one", "refresh", `{"handle":"`+f.handle+`","base":"main"}`), `"outcome":"invalid_request"`)
 }
 
 // A push can be refused by another ref before the workspace moves.
 func TestRefreshShadowed(t *testing.T) {
-	f := publishedOnce(t)
+	t.Parallel()
+	f := publishedOnceParallel(t)
 	f.advance("n.txt", "new\n")
 	f.git("-C", "owner/name.git", "update-ref", "refs/tags/refs/heads/"+f.handle, f.base)
 	f.unmoved(func() { f.refresh(`"outcome":"refused"`, "another ref of the remote") })
@@ -467,7 +494,8 @@ func TestRefreshShadowed(t *testing.T) {
 
 // A merge that a killed process left in the record is finished first.
 func TestRefreshResumes(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	target := f.advance("n.txt", "new\n")
 	// The files are moved already, HEAD is not.
 	f.git("-C", f.dir, "fetch", "--quiet", f.url+"/owner/name.git", "main")
@@ -482,11 +510,12 @@ func TestRefreshResumes(t *testing.T) {
 }
 
 func TestRefreshBranchMovesBeforePush(t *testing.T) {
-	f := publishedOnce(t)
+	t.Parallel()
+	f := publishedOnceParallel(t)
 	f.put(filepath.Join(f.dir, "a.txt"), "more\n")
 	f.stop("committed", f.request())
 	var tip string
-	publishStep = func(name string) {
+	f.hooks.publishStep = func(name string) {
 		if name == "merged" {
 			tip = f.moveBranch(f.base)
 		}
@@ -499,9 +528,10 @@ func TestRefreshBranchMovesBeforePush(t *testing.T) {
 
 // After the workspace has moved, a push that did not happen is uncertain.
 func TestRefreshBranchMovesAfterMerge(t *testing.T) {
-	f := publishedOnce(t)
+	t.Parallel()
+	f := publishedOnceParallel(t)
 	f.advance("n.txt", "new\n")
-	publishStep = func(name string) {
+	f.hooks.publishStep = func(name string) {
 		if name == "merged" {
 			f.moveBranch(f.base)
 		}
@@ -510,7 +540,8 @@ func TestRefreshBranchMovesAfterMerge(t *testing.T) {
 }
 
 func TestRefreshNeedsWriteToken(t *testing.T) {
-	f := publishedOnce(t)
+	t.Parallel()
+	f := publishedOnceParallel(t)
 	f.advance("n.txt", "new\n")
 	f.configuration = strings.Replace(f.configuration, "write_token = ", "# ", 1)
 	f.unmoved(func() { f.refresh(`"outcome":"refused"`) })
@@ -521,13 +552,15 @@ func TestRefreshNeedsWriteToken(t *testing.T) {
 
 // The backend refuses it also if a client got the tool from an earlier file.
 func TestRefreshNeedsScanChoice(t *testing.T) {
-	f := publishedOnce(t)
+	t.Parallel()
+	f := publishedOnceParallel(t)
 	f.advance("n.txt", "new\n")
 	f.configuration = strings.Replace(f.configuration, "secret_scan = \"scan\"\n", "", 1)
 	f.unmoved(func() { f.refresh(`"reason":"backend_unavailable"`, "has no secret_scan") })
 }
 
 func TestRefreshReplies(t *testing.T) {
+	t.Parallel()
 	for err, want := range map[error]contract.Response{
 		workspace.ErrMergeUnresolved: {Outcome: contract.Refused, Reason: contract.Unresolved},
 		errors.New("disk"):           {Outcome: contract.Uncertain},
