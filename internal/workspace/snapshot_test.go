@@ -298,6 +298,7 @@ func TestRefused(t *testing.T) {
 		"control":              {func(f *fixture) { f.write("a\nb", "x") }, "control or invisible"},
 		"control esc":          {func(f *fixture) { f.write("a\x1bb", "x") }, "control or invisible"},
 		"bidi":                 {func(f *fixture) { f.write("a\u202Eb", "x") }, "control or invisible"},
+		"nested git invisible": {func(f *fixture) { f.write("n/.git/a\u200B", "x") }, "control or invisible"},
 		"pipe":                 {func(f *fixture) { f.remove("a"); f.do(syscall.Mkfifo(f.path("a"), 0600)) }, "not a file"},
 		"unreadable":           {func(f *fixture) { unreadable(f, "a") }, "cannot read"},
 		"unreadable directory": {func(f *fixture) { f.write("new/x", "x"); unreadable(f, "new") }, "cannot read the directory"},

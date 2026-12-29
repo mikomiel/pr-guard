@@ -80,6 +80,9 @@ func PruneClone(ctx context.Context, git *gitcmd.Runner, stateDir, alias string,
 		}
 		return out, nil
 	}
+	if err := clearPruneLocks(final); err != nil {
+		return false, err
+	}
 	if err := clearPruneRefs(ctx, run); err != nil {
 		return false, err
 	}
@@ -119,6 +122,49 @@ func PruneClone(ctx context.Context, git *gitcmd.Runner, stateDir, alias string,
 		return false, unavailable(err)
 	}
 	return true, nil
+}
+
+func clearPruneLocks(cloneDir string) error {
+	root, err := os.OpenRoot(cloneDir)
+	if err != nil {
+		return errClone
+	}
+	defer root.Close()
+	sub := root
+	for part := range strings.SplitSeq(pruneRefs, "/") {
+		next, err := openSubdir(sub, part)
+		if sub != root {
+			sub.Close()
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		sub = next
+	}
+	defer sub.Close()
+	entries, err := fs.ReadDir(sub.FS(), ".")
+	if err != nil {
+		return errClone
+	}
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".lock") {
+			continue
+		}
+		info, err := sub.Lstat(entry.Name())
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil || info.Mode()&fs.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return errClone
+		}
+		if err := sub.Remove(entry.Name()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return errClone
+		}
+	}
+	return nil
 }
 
 func clearPruneRefs(ctx context.Context, run func(context.Context, []byte, ...string) ([]byte, error)) error {

@@ -3,6 +3,7 @@
 package backend
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -502,4 +503,48 @@ func TestWaitShownNameCollision(t *testing.T) {
 			}
 		}
 	})
+}
+
+type mixedJobReader struct {
+	forge.Reader
+	calls atomic.Int32
+}
+
+func (m *mixedJobReader) Pull(context.Context, string, int64) (forge.Pull, error) {
+	return forge.Pull{Number: 7, State: contract.StateOpen, Head: head, Base: "main", Conflict: forge.ConflictNone, Changed: time.Now().Add(-time.Minute)}, nil
+}
+
+func (m *mixedJobReader) Reviews(context.Context, string, int64) ([]forge.Review, error) {
+	return nil, nil
+}
+
+func (m *mixedJobReader) Statuses(context.Context, string, string) ([]forge.Status, error) {
+	m.calls.Add(1)
+	return []forge.Status{
+		{ID: 1, Name: "a", Conclusion: contract.ConclusionPending},
+		{ID: 2, Name: "b", Conclusion: contract.ConclusionPending},
+	}, nil
+}
+
+func (m *mixedJobReader) Jobs(context.Context, string, int64, string) func(forge.Status) (forge.Job, bool, error) {
+	return func(s forge.Status) (forge.Job, bool, error) {
+		if s.ID == 1 {
+			return forge.Job{}, false, forge.ErrUnavailable
+		}
+		return forge.Job{}, false, forge.ErrTooLarge
+	}
+}
+
+func (m *mixedJobReader) Log(context.Context, string, forge.Job, int) (string, error) {
+	return "", nil
+}
+
+func TestWaitMixedLateJobErrors(t *testing.T) {
+	shortPolls(t, time.Millisecond)
+	r := &mixedJobReader{}
+	repo := config.Repository{Repository: "owner/name", RequiredChecks: []string{"a", "b"}, StartLimit: time.Second}
+	got := await(t.Context(), &config.Config{Forge: &config.Forge{}}, r, repo, secret.Token{}, waitArguments{PullRequest: 7, Until: contract.UntilSettled, TimeoutMS: 10000}, time.Now().Add(10*time.Second))
+	if got != unavailable || r.calls.Load() != 1 {
+		t.Fatalf("got %+v after %d calls, want unavailable after 1", got, r.calls.Load())
+	}
 }

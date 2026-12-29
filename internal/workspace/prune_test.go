@@ -101,4 +101,25 @@ func TestPruneClone(t *testing.T) {
 		}
 		f.do(os.Remove(tc[0]))
 	}
+	// Stale prune ref lock is recovered; symlinked lock or dir fails closed.
+	pruneDir := filepath.Join(f.repo.Dir, "refs", "pr-guard", "prune")
+	f.do(os.MkdirAll(pruneDir, 0o700))
+	f.plain(f.repo.Dir, "update-ref", pruneRefs+"/"+f.tip, f.tip)
+	staleLock := filepath.Join(pruneDir, f.tip+".lock")
+	f.do(os.WriteFile(staleLock, nil, 0o600))
+	expect(f.forgeFixture, "stale lock", "sample", 0, true, nil)
+	if _, err := os.Lstat(staleLock); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("stale lock remained: %v", err)
+	}
+	if refs := f.output(f.repo.Dir, "for-each-ref", pruneRefs); refs != "" {
+		t.Fatalf("stale ref remained: %q", refs)
+	}
+	f.do(os.MkdirAll(pruneDir, 0o700))
+	symLock := filepath.Join(pruneDir, "bad.lock")
+	f.do(os.Symlink(filepath.Join(f.repo.Dir, "HEAD"), symLock))
+	expect(f.forgeFixture, "symlink lock", "sample", 0, false, errClone)
+	f.do(os.RemoveAll(pruneDir))
+	f.do(os.Symlink(filepath.Join(f.repo.Dir, "worktrees"), pruneDir))
+	expect(f.forgeFixture, "symlink prune dir", "sample", 0, false, errClone)
+	f.do(os.Remove(pruneDir))
 }
