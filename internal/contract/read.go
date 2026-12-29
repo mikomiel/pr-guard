@@ -37,6 +37,12 @@ const (
 	NextWait          = "wait"
 	NextAskMaintainer = "ask_maintainer"
 
+	ReasonConflictUnknown     = "conflict_unknown"
+	ReasonReviewsUnavailable  = "reviews_unavailable"
+	ReasonChecksUnavailable   = "checks_unavailable"
+	ReasonHoldUnavailable     = "hold_unavailable"
+	ReasonRequiredCheckUnread = "required_check_unread"
+
 	EventCompleted = "ci_completed"
 	// EventSettled ends a wait with UntilSettled. The pull request is not open, or
 	// its next step is known and is not NextWait.
@@ -60,10 +66,11 @@ const (
 )
 
 var (
-	states      = []string{StateOpen, StateClosed, StateMerged}
-	conclusions = []string{ConclusionPending, ConclusionSuccess, ConclusionFailure, ConclusionCanceled, ConclusionSkipped}
-	nextSteps   = []string{NextRefresh, NextFixChecks, NextAddressReview, NextReleaseHold, NextWait, NextAskMaintainer}
-	holders     = []string{HolderSelf, HolderOther, HolderNone}
+	states          = []string{StateOpen, StateClosed, StateMerged}
+	conclusions     = []string{ConclusionPending, ConclusionSuccess, ConclusionFailure, ConclusionCanceled, ConclusionSkipped}
+	nextSteps       = []string{NextRefresh, NextFixChecks, NextAddressReview, NextReleaseHold, NextWait, NextAskMaintainer}
+	nextStepReasons = []string{ReasonConflictUnknown, ReasonReviewsUnavailable, ReasonChecksUnavailable, ReasonHoldUnavailable, ReasonRequiredCheckUnread}
+	holders         = []string{HolderSelf, HolderOther, HolderNone}
 )
 
 // CheckSummary has one conclusion for all checks together.
@@ -109,9 +116,10 @@ type RequiredChecks struct {
 // the backend gives the first one in the order of the constants.
 type PullState struct {
 	Revision
-	State    string `json:"state" jsonschema:"open, closed or merged. A later version can add values."`
-	Draft    bool   `json:"draft"`
-	NextStep string `json:"next_step,omitempty" jsonschema:"What an open pull request needs from its author now: refresh, fix_checks, address_review, release_hold, wait (something still runs) or ask_maintainer. Absent if the backend does not say. A later version can add values. Treat an unknown one as ask_maintainer."`
+	State          string `json:"state" jsonschema:"open, closed or merged. A later version can add values."`
+	Draft          bool   `json:"draft"`
+	NextStep       string `json:"next_step,omitempty" jsonschema:"What an open pull request needs from its author now: refresh, fix_checks, address_review, release_hold, wait (something still runs) or ask_maintainer. Absent if the backend does not say. A later version can add values. Treat an unknown one as ask_maintainer."`
+	NextStepReason string `json:"next_step_reason,omitempty" jsonschema:"Why next_step is absent on an open pull request."`
 	// Findings is nil if they are not available, and empty if there are none.
 	Findings []Finding `json:"findings,omitzero" jsonschema:"Review findings about this head. Empty: no review so far has one. Absent: not available, which does not mean that there are none."`
 }
@@ -223,6 +231,7 @@ func (r Request) matches(data Payload) bool {
 	case PullState:
 		rev, valid = d.Revision, slices.Contains(states, d.State) &&
 			(d.NextStep == "" || d.State == StateOpen && slices.Contains(nextSteps, d.NextStep)) &&
+			(d.NextStepReason == "" || d.State == StateOpen && d.NextStep == "" && slices.Contains(nextStepReasons, d.NextStepReason)) &&
 			len(d.Findings) <= maxFindings && !slices.ContainsFunc(d.Findings, func(f Finding) bool { return !isText(f.Text, maxFinding) })
 	case CheckList:
 		excerpts := 0
@@ -238,6 +247,46 @@ func (r Request) matches(data Payload) bool {
 		return false
 	}
 	return valid && data.Operation() == r.Operation && rev.PullRequest == r.PullRequest && named(rev.Repository) && fullID.MatchString(rev.Head)
+}
+
+func (r Request) project(data Payload) Payload {
+	switch d := data.(type) {
+	case LaneList:
+		if r.Holder == "" && !r.Compact {
+			return d
+		}
+		lanes := make([]Lane, 0, len(d.Lanes))
+		for _, l := range d.Lanes {
+			if r.Holder != "" && l.Holder != r.Holder {
+				continue
+			}
+			if r.Compact {
+				l.Path = ""
+			}
+			lanes = append(lanes, l)
+		}
+		d.Lanes = lanes
+		return d
+	case CheckList:
+		omitExcerpts := r.IncludeExcerpts != nil && !*r.IncludeExcerpts
+		if !r.Compact && !omitExcerpts {
+			return d
+		}
+		checks := make([]Check, 0, len(d.Checks))
+		for _, c := range d.Checks {
+			if r.Compact && (c.Conclusion == ConclusionSuccess || c.Conclusion == ConclusionSkipped) {
+				continue
+			}
+			if r.Compact || omitExcerpts {
+				c.Excerpt = ""
+			}
+			checks = append(checks, c)
+		}
+		d.Checks = checks
+		return d
+	default:
+		return data
+	}
 }
 
 func (l Lane) valid(repositories []string) bool {
