@@ -19,7 +19,7 @@ const maxPathBytes = 128 << 10
 
 func refresh(ctx context.Context, cfg *config.Config, req request) (contract.Response, error) {
 	handle := func(ctx context.Context, r contract.RefreshRequest) contract.Response {
-		res := underLock(cfg, req, contract.OpRefresh, r.Handle, workspace.BeginRefreshIn,
+		res := underLock(ctx, cfg, req, contract.OpRefresh, r.Handle, workspace.BeginRefreshIn,
 			func(p *publisher) contract.Response { return p.refresh(ctx) })
 		res.Version = r.Version // Refresh compares it with the request.
 		return res
@@ -43,14 +43,14 @@ func (p *publisher) refresh(ctx context.Context) contract.Response {
 	// and a stopped abort is finished, so that the merge is planned again.
 	if m := p.turn.Merging(); m != nil && m.Aborting {
 		if err := p.turn.Abort(ctx, s.git); err != nil {
-			return notMoved(err)
+			return notMovedCtx(ctx, err)
 		}
 	}
 	m := p.turn.Merging()
 	resumed := m != nil && !m.Waiting()
 	if m != nil && !(m.Waiting() && m.Held && m.Next == nil) {
 		if err := p.turn.Resume(ctx, s.git); err != nil {
-			return notMoved(err)
+			return notMovedCtx(ctx, err)
 		}
 	}
 	// Before the first new change: it does not depend on HEAD.
@@ -63,11 +63,11 @@ func (p *publisher) refresh(ctx context.Context) contract.Response {
 	}
 	state, err := view.State(ctx, s.git, s.tip)
 	if err != nil {
-		return refusedPreview(err)
+		return refusedPreview(ctx, err)
 	}
 	head := state.Head
 	if !view.Own(head, s.record) {
-		return refusedPreview(workspace.ErrOtherHead)
+		return refusedPreview(ctx, workspace.ErrOtherHead)
 	}
 	if remote && len(state.Changes) > 0 {
 		return refusal(contract.LocalChanges, "",
@@ -79,12 +79,12 @@ func (p *publisher) refresh(ctx context.Context) contract.Response {
 	if remote && s.tip != head {
 		behind, err := p.delivery.Below(ctx, head, s.tip)
 		if err != nil {
-			return refuse("cannot fetch the remote branch")
+			return refuseCtx(ctx, "cannot fetch the remote branch")
 		}
 		if behind {
 			start = s.tip
 		} else if ahead, err := workspace.IsAncestor(ctx, s.git, view.Clone.Dir, s.tip, head); err != nil {
-			return refuse("cannot compare the workspace with the remote branch")
+			return refuseCtx(ctx, "cannot compare the workspace with the remote branch")
 		} else if !ahead {
 			return unmet("The workspace and its remote branch both have commits that the other does not have. " +
 				"Prepare a new workspace and copy the changes into it.")
@@ -100,9 +100,9 @@ func (p *publisher) refresh(ctx context.Context) contract.Response {
 	var blocked *workspace.InTheWayError
 	switch {
 	case errors.As(err, &blocked):
-		return p.inTheWay(head, blocked)
+		return p.inTheWayCtx(ctx, head, blocked)
 	case err != nil:
-		return refusedPreview(err)
+		return refusedPreview(ctx, err)
 	case move.Waiting():
 		return p.hold(ctx, s, pull, start, move)
 	}
@@ -123,19 +123,19 @@ func (p *publisher) bring(ctx context.Context, s settled, pull int64, head strin
 	if push {
 		switch {
 		case p.shadowed:
-			return notSent(publish.ErrShadowed)
+			return notSent(ctx, publish.ErrShadowed)
 		case p.cfg.Forge.WriteToken == nil:
-			return refuse("refresh needs forge.write_token to push")
+			return refuseCtx(ctx, "refresh needs forge.write_token to push")
 		}
 		if _, err := p.writer(ctx); err != nil {
-			return refuse(err.Error())
+			return refuseCtx(ctx, err.Error())
 		}
 		p.setHookContext(p.clientFor(s.record), recordInputs(s.record))
 		delivery = p.delivery
 		delivery.Commit, delivery.Expected = move.Commit, s.tip
 		verdict, err := publish.Judge(ctx, delivery)
 		if err != nil {
-			res := notSent(err)
+			res := notSent(ctx, err)
 			// The commit is in the workspace already, so a repeat gets the same.
 			if res.Reason == contract.RequirementsNotMet && p.turn.Unpushed() == head {
 				*res.Problems = append(*res.Problems, contract.ProblemEntry{
@@ -147,11 +147,11 @@ func (p *publisher) bring(ctx context.Context, s settled, pull int64, head strin
 	}
 	if err := p.turn.Merge(ctx, s.git, move); err != nil {
 		if errors.As(err, &blocked) {
-			return p.inTheWay(head, blocked)
+			return p.inTheWayCtx(ctx, head, blocked)
 		}
-		return notMoved(err)
+		return notMovedCtx(ctx, err)
 	}
-	publishStep("merged")
+	callPublishStep(ctx, "merged")
 
 	moved := resumed || move.Commit != head
 	result := contract.RefreshCurrent
@@ -174,18 +174,18 @@ func (p *publisher) bring(ctx context.Context, s settled, pull int64, head strin
 		}
 	}
 	tip, err := publish.Push(ctx, delivery)
-	publishStep("pushed")
+	callPublishStep(ctx, "pushed")
 	if err != nil {
-		tell(err.Error())
+		tellCtx(ctx, err.Error())
 		switch {
 		// Its own text sends to publish, which cannot push the result of a refresh.
 		case !moved && (errors.Is(err, publish.ErrRefused) || errors.Is(err, publish.ErrDenied)):
 			return unmet("The forge refused the push, and nothing was sent. " +
 				"Check the branch protection and forge.write_token, then call refresh again.")
 		case !moved && errors.Is(err, publish.ErrMoved):
-			return refuse("the remote branch has moved, call refresh again")
+			return refuseCtx(ctx, "the remote branch has moved, call refresh again")
 		case !moved && !errors.Is(err, publish.ErrUnknown):
-			return notSent(err)
+			return notSent(ctx, err)
 		}
 		return p.refreshed(contract.Uncertain, result, move.Commit, nil)
 	}
@@ -213,15 +213,15 @@ func (p *publisher) hold(ctx context.Context, s settled, pull int64, start strin
 			var blocked *workspace.InTheWayError
 			switch {
 			case i > 0: // The first move has changed the workspace.
-				tell("the merge has no confirmed end")
+				tellCtx(ctx, "the merge has no confirmed end")
 				return contract.Response{Outcome: contract.Uncertain}
 			case errors.As(err, &blocked):
-				return p.inTheWay(m.Head, blocked)
+				return p.inTheWayCtx(ctx, m.Head, blocked)
 			}
-			return notMoved(err)
+			return notMovedCtx(ctx, err)
 		}
 	}
-	publishStep("held")
+	callPublishStep(ctx, "held")
 	return p.resolving(ctx, s, pull, moves[len(moves)-1])
 }
 
@@ -238,7 +238,7 @@ func (p *publisher) stillResolving(ctx context.Context, s settled, pull int64, m
 		err = p.turn.MoveHeld(ctx, s.git, p.delivery.Target)
 	}
 	if err != nil {
-		return notMoved(err)
+		return notMovedCtx(ctx, err)
 	}
 	return p.resolving(ctx, s, pull, *p.turn.Merging())
 }
@@ -272,7 +272,7 @@ func (p *publisher) redescribed(ctx context.Context, record *workspace.Pending, 
 			err = p.describe(ctx, record, pull, tip, body)
 		}
 		if err != nil {
-			tell(err.Error())
+			tellCtx(ctx, err.Error())
 			res.Outcome = contract.Uncertain
 		}
 	}
@@ -288,7 +288,7 @@ func (p *publisher) publishedPull(ctx context.Context, s settled) (int64, *contr
 	}
 	pulls, err := p.pulls(ctx)
 	if err != nil {
-		return stop(refuse("cannot read from the forge"))
+		return stop(refuseCtx(ctx, "cannot read from the forge"))
 	}
 	commit := ""
 	if s.record != nil {
@@ -306,7 +306,7 @@ func (p *publisher) publishedPull(ctx context.Context, s settled) (int64, *contr
 		landed, err := workspace.IsAncestor(ctx, s.git, p.turn.View.Clone.Dir, commit, p.delivery.Target)
 		switch {
 		case err != nil:
-			return stop(refuse("cannot compare the commit with the target branch"))
+			return stop(refuseCtx(ctx, "cannot compare the commit with the target branch"))
 		case landed:
 			return stop(closedPull())
 		// Without a remote branch, its own commit allows no merge.
@@ -332,6 +332,10 @@ func number(open []forge.Pull) int64 {
 
 // notMoved is for an error of a move of the workspace.
 func notMoved(err error) contract.Response {
+	return notMovedCtx(nil, err)
+}
+
+func notMovedCtx(ctx context.Context, err error) contract.Response {
 	var blocked *workspace.InTheWayError
 	var outside workspace.OutsideError
 	var edited workspace.EditedError
@@ -344,18 +348,22 @@ func notMoved(err error) contract.Response {
 	case errors.As(err, &edited):
 		return refusal(contract.LocalChanges, "", edited.Error()+". Save your change and undo it.")
 	case errors.Is(err, workspace.ErrMergeUnresolved):
-		tell(err.Error())
+		tellCtx(ctx, err.Error())
 		return refusal(contract.Unresolved, "", err.Error())
 	case errors.As(err, &refused), errors.Is(err, gitcmd.ErrIndexLocked):
-		return refusedPreview(err)
+		return refusedPreview(ctx, err)
 	}
-	tell("the merge has no confirmed end")
+	tellCtx(ctx, "the merge has no confirmed end")
 	return contract.Response{Outcome: contract.Uncertain}
 }
 
 // inTheWay answers for local files that the move would change. With a change of
 // a tracked file it is a conflict, as in the contract.
 func (p *publisher) inTheWay(head string, blocked *workspace.InTheWayError) contract.Response {
+	return p.inTheWayCtx(nil, head, blocked)
+}
+
+func (p *publisher) inTheWayCtx(ctx context.Context, head string, blocked *workspace.InTheWayError) contract.Response {
 	var paths []string
 	for _, file := range blocked.Files {
 		if contract.IsPath(file.Path) {
@@ -364,7 +372,7 @@ func (p *publisher) inTheWay(head string, blocked *workspace.InTheWayError) cont
 	}
 	tracked := slices.ContainsFunc(blocked.Files, func(o workspace.Obstacle) bool { return o.Tracked })
 	if !tracked || len(paths) != len(blocked.Files) {
-		return notMoved(blocked)
+		return notMovedCtx(ctx, blocked)
 	}
 	return p.refreshed(contract.OK, contract.RefreshConflicted, head, paths)
 }
