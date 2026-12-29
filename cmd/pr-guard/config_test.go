@@ -210,16 +210,23 @@ secret_scan = "off"
 		t.Errorf("unsupported version: exit %d, stdout %q, stderr %q", code, out.String(), diag.String())
 	}
 	// Single-flag limit overrides validate against the config file, not defaults;
-	// unusable configs still report invalid CLI limit conflicts as exit 2.
+	// on unusable configs, single overrides preserve the config refusal (exit 3)
+	// while conflicting dual overrides still report exit 2 with helpHint.
+	badLabel := "hold_label = \"a/../b\"\n"
+	forgeHead := "[forge]\nkind = \"forgejo\"\nurl = \"https://forge.example\"\ntoken = { file = \"/etc/pr-guard/token\" }\n" + badLabel
 	for _, tc := range []struct {
+		cmd     string
 		content string
 		args    []string
 		code    int
 		hint    bool
+		want    string
 	}{
-		{"version = 1\nmax_programs = 24\nmax_waits = 16\n", []string{"--max-waits", "20"}, 0, false},
-		{"version = 1\nmax_programs = 10\nmax_waits = 4\n", []string{"--max-programs", "6"}, 0, false},
-		{badContent, []string{"--max-programs", "10", "--max-waits", "12"}, 2, true},
+		{"tools", "version = 1\nmax_programs = 24\nmax_waits = 16\n", []string{"--max-waits", "20"}, 0, false, ""},
+		{"tools", "version = 1\nmax_programs = 10\nmax_waits = 4\n", []string{"--max-programs", "6"}, 0, false, ""},
+		{"doctor", "version = 1\nmax_programs = 24\nmax_waits = 16\n" + forgeHead, []string{"--max-waits", "20"}, 3, false, "key forge.hold_label must not contain % or a . or .. part"},
+		{"doctor", "version = 1\nmax_programs = 10\nmax_waits = 4\n" + forgeHead, []string{"--max-programs", "6"}, 3, false, "key forge.hold_label must not contain % or a . or .. part"},
+		{"tools", badContent, []string{"--max-programs", "10", "--max-waits", "12"}, 2, true, ""},
 	} {
 		lp := configFile(t)
 		if err := os.WriteFile(lp, []byte(tc.content), 0o600); err != nil {
@@ -227,8 +234,9 @@ secret_scan = "off"
 		}
 		out.Reset()
 		diag.Reset()
-		args := append([]string{"tools", "--config", lp}, tc.args...)
-		if code := runCLI(t.Context(), args, nil, &out, &diag, nil); code != tc.code || tc.hint != strings.HasSuffix(diag.String(), helpHint+"\n") {
+		args := append([]string{tc.cmd, "--config", lp}, tc.args...)
+		if code := runCLI(t.Context(), args, nil, &out, &diag, nil); code != tc.code || tc.hint != strings.HasSuffix(diag.String(), helpHint+"\n") ||
+			tc.want != "" && !strings.Contains(diag.String(), tc.want) {
 			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out.String(), diag.String())
 		}
 	}

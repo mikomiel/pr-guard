@@ -152,6 +152,10 @@ func TestConformance(t *testing.T) {
 		if res.Outcome != contract.Refused || res.Reason != contract.UnknownWorkspace {
 			t.Errorf("got %+v, want refused with unknown_workspace", res)
 		}
+		if res := askSession(t, path, "", "preview", `{"handle":"pr-guard-does-not-exist"}`); res.Outcome != contract.Refused ||
+			(res.Reason != contract.UnknownWorkspace && res.Reason != contract.BackendUnavailable) {
+			t.Errorf("without a session: got %+v, want refused with unknown_workspace or backend_unavailable", res)
+		}
 	})
 	for op, args := range map[string]string{
 		"claim":        `{"handle":"pr-guard-does-not-exist"}`,
@@ -187,6 +191,7 @@ func TestConformance(t *testing.T) {
 			const target = `{"handle":"sample-1","head":"89abcdef0123456789abcdef0123456789abcdef"`
 			for _, tc := range []struct{ op, args, want string }{
 				{"hold", target + "}", "ok  "},
+				{"hold", target + `,"reason":"Wait for the release."}`, "ok  "},
 				{"release_hold", target + `,"hold":5}`, "ok  "},
 				{"release_hold", target + `,"hold":6}`, "refused not_found hold"},
 				{"publish", publish("sample-2", "absent", all+`,"title":"Example","inputs":{"risk":"None.","areas":["docs"]}`), "ok  "},
@@ -317,6 +322,17 @@ func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]
 		return
 	}
 	after := lanes()
+	if noSess := askSession(t, path, "", "lanes", "{}"); noSess.Outcome != contract.OK {
+		t.Errorf("lanes without a session: got %+v, want ok", noSess)
+	} else if list, ok := noSess.Data.(contract.LaneList); !ok {
+		t.Errorf("lanes without a session: got %+v, want LaneList", noSess)
+	} else {
+		for _, l := range list.Lanes {
+			if l.Holder == contract.HolderSelf {
+				t.Errorf("lanes without a session reports %s with holder self", l.Handle)
+			}
+		}
+	}
 	for _, w := range []contract.Prepared{created, other} {
 		if !slices.ContainsFunc(after, func(l contract.Lane) bool {
 			return l.Handle == w.Handle && l.Repository == repo && l.Base == base && l.Path == w.Path && l.Holder == contract.HolderSelf
@@ -338,6 +354,7 @@ func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]
 		want     []string
 	}{
 		{"hold", fmt.Sprintf(`{"handle":%q,"head":%q}`, created.Handle, base), unpublished},
+		{"hold", fmt.Sprintf(`{"handle":%q,"head":%q,"reason":"Wait for the release."}`, created.Handle, base), unpublished},
 		{"release_hold", fmt.Sprintf(`{"handle":%q,"head":%q,"hold":1}`, created.Handle, base), unpublished},
 		// The path does not exist either, so there is nothing that a faulty program could publish.
 		{"publish", fmt.Sprintf(`{"handle":%q,"base":%q,"expected_tip":"absent","snapshot":%q,"paths":["pr-guard-does-not-exist"]}`,
@@ -362,6 +379,16 @@ func checkWorkspace(t *testing.T, path, repo, base string, supported map[string]
 		}
 	}
 	first := preview()
+	if supported["preview"] && first.Handle != "" {
+		res := askSession(t, path, "", "preview", fmt.Sprintf(`{"handle":%q}`, created.Handle))
+		if report, ok := res.Data.(contract.Report); res.Outcome != contract.OK || !ok || report.Workspace != created.Workspace {
+			t.Errorf("preview without a session: got %+v, want ok for %+v", res, created.Workspace)
+		}
+	}
+	if supported["publish"] && first.Handle != "" {
+		checkRefused(t, path, "publish", fmt.Sprintf(`{"handle":%q,"base":%q,"expected_tip":"absent","snapshot":%q,"paths":[]}`,
+			created.Handle, created.Base, first.Snapshot), []string{"requirements_not_met ", "stale_revision expected_tip"})
+	}
 	retire := supported["retire"] && *backendPath != ""
 	if retire {
 		checkRetire(t, path, other.Handle, "")
@@ -526,6 +553,7 @@ case $request in
 	reply ok '"data":{"repository":"sample","base":"'$tip'","handle":"'$handle'","path":"'$new'"}' ;;
 *'"preview"'*) reply ok '"data":{"repository":"sample","base":"'$tip'","handle":"'$handle'","snapshot":"`+strings.Repeat("0", 64)+`","changes":[],"requirements":[]}' ;;
 *'"lanes"'*)
+	case $request in *'"session"'*) ;; *) holder=none ;; esac
 	list=$(lane mine "$d/mine")
 	[ -z "$n" ] || list=$list,$(lane w1 "$d/first")
 	[ "$n$handle" != 2w2 ] || list=$list,$(lane w2 "${shown:-$new}")
@@ -587,7 +615,7 @@ handle=${request#*'"handle":"'} handle=${handle%%'"'*}
 f="$d/$handle/pr-guard-conformance"
 size=0; [ ! -e "$f" ] || size=$(($(wc -c <"$f") + 1))
 snapshot=1$(printf %063d $size) # Never 64 zeros, which stand for a stale one.
-lane() { [ -e "$d/$1/gone" ] || [ ! -d "$d/$1" ] || echo '{"handle":"'$1'","repository":"sample","base":"'$tip'","created_at":"2026-01-01T00:00:00Z","holder":"self","unresolved":false,"path":"'$d/$1'"},'; }
+lane() { [ -e "$d/$1/gone" ] || [ ! -d "$d/$1" ] || echo '{"handle":"'$1'","repository":"sample","base":"'$tip'","created_at":"2026-01-01T00:00:00Z","holder":"'${holder:-self}'","unresolved":false,"path":"'$d/$1'"},'; }
 case $request in
 *'"retire"'*does-not-exist*)
 	case $request in *'"session"'*) reply refused '"reason":"unknown_workspace"' ;; esac
@@ -600,6 +628,7 @@ case $request in
 	mkdir "$d/$handle"
 	reply ok '"data":{"repository":"sample","base":"'$tip'","handle":"'$handle'","path":"'$d/$handle'"}' ;;
 *'"lanes"'*)
+	case $request in *'"session"'*) holder=self ;; *) holder=none ;; esac
 	list=$(lane w1)$(lane w2)
 	reply ok '"data":{"synthetic":false,"repositories":["sample"],"lanes":['"${list%,}"']}' ;;
 *'"preview"'*)

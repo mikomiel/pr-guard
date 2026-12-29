@@ -446,7 +446,7 @@ func TestNewProgramWithLimits(t *testing.T) {
 	for range 2 {
 		<-custom.slots
 	}
-	eventually(t, "waits did not run", func() bool { files, _ := os.ReadDir(dir); return len(files) >= 3 })
+	eventually(t, "waits did not run", func() bool { files, _ := os.ReadDir(dir); return len(files) >= 4 })
 	cancel()
 	for range 3 {
 		if got := <-done; got != contract.Canceled {
@@ -490,6 +490,32 @@ func TestNewBuiltInWithLimits(t *testing.T) {
 	p, err = NewBuiltInWithLimits(t.Context(), minimalPath, ProgramLimits{MaxPrograms: 20, MaxWaits: 10})
 	if err != nil || cap(p.slots) != 20 || cap(p.waits) != 10 {
 		t.Fatalf("minimal config with overrides: err=%v, slots=%d, waits=%d", err, cap(p.slots), cap(p.waits))
+	}
+}
+
+func TestStdinBackpressure(t *testing.T) {
+	base := strings.Repeat("a", 40)
+	commit := strings.Repeat("b", 40)
+	snap := strings.Repeat("0", 64)
+	paths := make([]string, 300)
+	for i := range paths {
+		paths[i] = "dir/" + strings.Repeat("p", 30) + "-" + strconv.Itoa(i)
+	}
+	req := contract.PublishRequest{
+		Version: 1, Handle: "work-1", Base: base, ExpectedTip: contract.TipAbsent, Snapshot: snap,
+		Paths: paths, Title: "Large", Body: strings.Repeat("x", 60000),
+	}
+	okReply := `{"version":1,"outcome":"ok","data":{"handle":"work-1","base":"` + base + `","expected_tip":"absent","snapshot":"` + snap + `","commit":"` + commit + `","remote_tip":"` + commit + `"}}`
+	p, _ := testProgram(t, `sleep 0.1; n=$(wc -c); [ "$n" -ge 70000 ] || exit 2; printf '%s\n' '`+okReply+`'`)
+	if got := p.publish(t.Context(), Identity{1}, req); got.Outcome != contract.OK {
+		t.Fatalf("delayed drain: got %+v, want ok", got)
+	}
+	early, _ := testProgram(t, `exit 0`)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	if got := early.publish(ctx, Identity{1}, req); got.Outcome != contract.Uncertain || time.Since(start) >= 2*time.Second {
+		t.Fatalf("early exit: got %+v after %v, want uncertain promptly", got, time.Since(start))
 	}
 }
 
