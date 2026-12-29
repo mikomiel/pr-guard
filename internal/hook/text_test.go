@@ -183,13 +183,13 @@ func TestRunContext(t *testing.T) {
 	}
 }
 
-// The example text command of docs/cli.md works as the page says.
+// The example text command of docs/configuration.md works as the page says.
 func TestDocumentedTextCommand(t *testing.T) {
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("no python3")
 	}
-	page, err := os.ReadFile("../../docs/cli.md")
+	page, err := os.ReadFile("../../docs/configuration.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestDocumentedTextCommand(t *testing.T) {
 
 // The configuration example of the same section loads, with its time limits.
 func TestDocumentedTextConfiguration(t *testing.T) {
-	page, err := os.ReadFile("../../docs/cli.md")
+	page, err := os.ReadFile("../../docs/configuration.md")
 	if err != nil {
 		t.Fatal(err)
 	}

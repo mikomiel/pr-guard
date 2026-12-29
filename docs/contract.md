@@ -9,6 +9,27 @@ To write a backend that only reads, use the sections from
 [A program that writes](#a-program-that-writes) and everything from
 [Workspace operations](#workspace-operations) on.
 
+## Contents
+
+- [Read operations](#read-operations) ([Repositories](#repositories), [Limits](#limits), [Results](#results), [Text from a backend](#text-from-a-backend), [Next step](#next-step), [Findings and excerpts](#findings-and-excerpts), [Waiting for events](#waiting-for-events), [Waiting until settled](#waiting-until-settled))
+- [Outcomes](#outcomes) and [Reasons](#reasons)
+- [Contract version](#contract-version), [Protocol revisions](#protocol-revisions), and [Backend compatibility](#backend-compatibility)
+- [Backend programs](#backend-programs)
+- [Built-in backend capabilities](#built-in-backend-capabilities)
+- [Workspace operations](#workspace-operations) ([Holder and lease](#holder-and-lease), [Preparation](#preparation), [Preview](#preview), [Publication](#publication), [Forge writes](#forge-writes), [Holds](#holds), [Refresh and resolve](#refresh-and-resolve), [Retire](#retire))
+
+## Built-in backend capabilities
+
+| Capability | Forgejo 17+ | github.com |
+| --- | --- | --- |
+| Read operations (`lanes`, `status`, `publish_requirements`, `workflow_status`, `ci_status`, `wait_event` `settled`/`timeout`) | Yes | Yes |
+| `wait_event` `ci_completed` | Yes | No (`settled` or `timeout` only) |
+| `ci_status` `run`, `attempt`, and `excerpt` | Yes | No (omitted) |
+| Workspaces (`prepare`, `claim`, `preview`, `retire`, `cleanup`, `run`) | Yes (requires `state_dir`, `workspace_dir`, `principal`) | No (all 9 workspace tools hidden in `mcp --config`) |
+| Push tools (`publish`, `refresh`, `resolve`) | Yes (requires `secret_scan`, `write_token`) | No |
+| Holds (`hold`, `release_hold`) | Yes (only when `forge.hold_label` is configured) | No (`hold_label` rejected) |
+| Remote branch deletion (`delete_landed_branch`) | Yes (with `write_token`) | No |
+
 ## Read operations
 
 All six operations are read-only. The values below are those of the built-in
@@ -18,11 +39,11 @@ report observations, not permission to publish or merge.
 
 | Operation | Arguments | Other result fields |
 | --- | --- | --- |
-| `lanes` | `{}` | `repositories`: `["example"]`, and `lanes`: one [workspace](#results) with `handle` `example` |
+| `lanes` | `{}` (optional `holder`, `compact`) | `repositories`: `["example"]`, and `lanes`: one [workspace](#results) with `handle` `example` |
 | `status` | `{"pull_request":1}` | `conclusion`: one result for all checks together (`success`) |
 | `publish_requirements` | `{"pull_request":1}` | `required_checks`: `[{"name":"test"}]` |
-| `workflow_status` | `{"pull_request":1}` | `state` (`open`) and `draft` (`false`). A backend can add [`next_step`](#next-step) and [`findings`](#findings-and-excerpts). |
-| `ci_status` | `{"pull_request":1}` | `checks`: one entry with `name` (`test`), `run` and `attempt` (both 1) and `conclusion` (`success`). A backend can add an [`excerpt`](#findings-and-excerpts) to a failed or canceled check. |
+| `workflow_status` | `{"pull_request":1}` | `state` (`open`) and `draft` (`false`). A backend can add [`next_step`](#next-step), `next_step_reason` (when `next_step` is absent on an open PR), and [`findings`](#findings-and-excerpts). |
+| `ci_status` | `{"pull_request":1}` (optional `compact`, `include_excerpts`) | `checks`: one entry with `name` (`test`), `run` and `attempt` (both 1) and `conclusion` (`success`). A backend can add an [`excerpt`](#findings-and-excerpts) to a failed or canceled check. |
 | `wait_event` | `{"pull_request":1,"after":0,"timeout_ms":100}` | `cursor` and `event`. For `ci_completed`, also `run` and `attempt`. Accepts an optional [`until`](#waiting-until-settled). |
 
 Every operation also accepts an optional [`repository`](#repositories). Missing
@@ -93,13 +114,18 @@ connection.
   `2026-01-01T00:00:00Z`), `holder` and `unresolved` (an earlier write has no
   confirmed end). An optional [`path`](#preparation) says where its files are.
   `pull_request` and `head` are both absent if the workspace has no pull request.
+  Optional arguments: `holder` (`self`, `other`, or `none`) filters the returned
+  `lanes` list; `compact: true` omits `path` from each entry.
   A backend without workspaces returns an empty list.
 - **`status`:** the backend decides how it combines all checks into one
   `conclusion`. Without any check, it is `pending`, never `success`.
 - **`publish_requirements`:** different required checks can have the same `name`.
 - **`ci_status`:** `checks` has only the current result of each check. Superseded
   attempts and statuses are left out. Entries with the same `name` are different
-  checks. `run` and `attempt` are both absent if the check has no run. A skipped
+  checks. `run` and `attempt` are both absent if the check has no run. Optional
+  arguments: `include_excerpts: false` omits log excerpts without fetching logs;
+  `compact: true` omits `success` and `skipped` checks and excerpts without fetching
+  logs. A skipped
   result of a run that only the closing of a pull request started does not replace a
   finished one, if the forge proves this. This holds for every operation that uses the
   results.
@@ -158,7 +184,17 @@ A backend gives `ask_maintainer`, never `wait`, for a state that it does not kno
 It can also give `ask_maintainer` for a required check that has not started for too
 long, if the forge says that it has not started. Such a check stays `pending`.
 If it cannot read everything that the step depends on, it leaves `next_step` out.
-A closed or merged pull request has none.
+When `next_step` is absent on an open pull request, `next_step_reason` can explain why:
+
+| `next_step_reason` | Meaning |
+| --- | --- |
+| `conflict_unknown` | The forge did not report whether the pull request has a merge conflict. |
+| `reviews_unavailable` | Reviews could not be read. |
+| `checks_unavailable` | Check statuses could not be read. |
+| `hold_unavailable` | Hold state could not be read. |
+| `required_check_unread` | A required check result or its run lookup could not be read. |
+
+A closed or merged pull request has neither `next_step` nor `next_step_reason`.
 
 ### Findings and excerpts
 
@@ -556,10 +592,11 @@ exit status. Both can contain private data.
 
 With a [backend program](#backend-programs), the MCP server also offers the tools
 `prepare`, `claim`, `preview`, `publish`, `hold`, `release_hold`, `refresh`, `resolve` and
-`retire`. With [`--config`](cli.md#built-in-backend), it offers only those that the
-built-in backend implements, so far `prepare`, `claim`, `preview`, `publish`, `refresh`,
-`resolve`, `hold`, `release_hold` and [`retire`](cli.md#retire). It offers `publish`,
-`refresh` and `resolve` only if a repository has a choice about the secret scan. They have
+`retire`. With [`--config`](cli.md#built-in-backend), it hides all 9 workspace tools for
+`kind = "github"`; for Forgejo it offers `prepare`, `claim`, `preview` and
+[`retire`](workspaces.md#retire), offers `publish`, `refresh` and `resolve` only if a
+repository sets `secret_scan`, and offers `hold` and `release_hold` only when
+`forge.hold_label` is configured. They have
 no command line form. The [ownership design](design/ownership-recovery.md) explains why
 the rules below exist. A backend must check these conditions in this order, before those
 of the operation itself:
@@ -651,7 +688,7 @@ intended write before its first effect, and its end only when the evidence shows
 it. Without that end, and with no write running, the workspace is `unresolved`.
 
 The operator of the built-in backend can hold this lock for another program with
-[`run`](cli.md#run-a-program-in-a-workspace). `claim` and writes then get `busy`.
+[`run`](workspaces.md#run-a-program-in-a-workspace). `claim` and writes then get `busy`.
 
 Run `go test -race ./internal/backend ./internal/workspace` to exercise two
 principals, several connections, leases that are too long after a clock change,

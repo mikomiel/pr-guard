@@ -569,7 +569,7 @@ func TestLanesAllOrNothing(t *testing.T) {
 func TestDocumentedConfig(t *testing.T) {
 	t.Parallel()
 	f := newParallelFixture(t)
-	page, err := os.ReadFile("../../docs/cli.md")
+	page, err := os.ReadFile("../../docs/configuration.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -583,7 +583,7 @@ func TestDocumentedConfig(t *testing.T) {
 // The example configuration for writes is complete and loads.
 func TestDocumentedWriteConfig(t *testing.T) {
 	t.Parallel()
-	page, err := os.ReadFile("../../docs/cli.md")
+	page, err := os.ReadFile("../../docs/workspaces.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -597,10 +597,10 @@ func TestDocumentedWriteConfig(t *testing.T) {
 	}
 }
 
-// manual returns the sh blocks of a part of docs/cli.md, with the paths of f.
+// manual returns the sh blocks of a part of docs/workspaces.md, with the paths of f.
 func (f *fixture) manual(heading, handle string) (blocks []string) {
 	f.t.Helper()
-	doc, err := os.ReadFile("../../docs/cli.md")
+	doc, err := os.ReadFile("../../docs/workspaces.md")
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -612,7 +612,7 @@ func (f *fixture) manual(heading, handle string) (blocks []string) {
 		blocks = append(blocks, paths.Replace(block[1]))
 	}
 	if blocks == nil {
-		f.t.Fatal("no commands in docs/cli.md below ", heading)
+		f.t.Fatal("no commands in docs/workspaces.md below ", heading)
 	}
 	return blocks
 }
