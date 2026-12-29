@@ -138,6 +138,81 @@ func parseSemverString(raw string) ([3]uint64, bool) {
 	return out, true
 }
 
+// fetchLatestRelease queries the HTTPS latest-release endpoint and validates
+// the returned semver tag and canonical GitHub release URL.
+func fetchLatestRelease(ctx context.Context, client *http.Client, endpoint, currentVersion string) (latest, releaseURL string, outcome contract.Outcome, problem string) {
+	endpoint, err := validateCheckUpdateURL(endpoint)
+	if err != nil {
+		return "", "", contract.Refused, err.Error()
+	}
+	if client == nil {
+		client = defaultCheckUpdateClient()
+	} else {
+		copied := *client
+		if copied.Timeout == 0 {
+			copied.Timeout = checkUpdateTimeout
+		}
+		if copied.CheckRedirect == nil {
+			copied.CheckRedirect = refuseRedirect
+		}
+		client = &copied
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", "", contract.Refused, "failed to build update check request"
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "pr-guard/"+currentVersion)
+	resp, err := client.Do(req)
+	if err != nil {
+		netErr, isNetErr := errors.AsType[net.Error](err)
+		switch {
+		case errors.Is(err, context.Canceled), errors.Is(ctx.Err(), context.Canceled):
+			return "", "", contract.Canceled, "update check canceled"
+		case errors.Is(err, errRedirectRefused):
+			return "", "", contract.Refused, "redirects are refused"
+		case errors.Is(err, context.DeadlineExceeded), isNetErr && netErr.Timeout():
+			return "", "", contract.Refused, "update check timed out"
+		default:
+			return "", "", contract.Refused, "update check request failed"
+		}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", "", contract.Refused, fmt.Sprintf("unexpected HTTP status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCheckUpdateBytes+1))
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			return "", "", contract.Canceled, "update check canceled"
+		}
+		return "", "", contract.Refused, "failed to read release response"
+	}
+	if len(body) > maxCheckUpdateBytes {
+		return "", "", contract.Refused, "release response exceeds 1 MiB limit"
+	}
+	var release struct {
+		TagName string `json:"tag_name"`
+		HTMLURL string `json:"html_url"`
+	}
+	if err := jsonv2.Unmarshal(body, &release); err != nil {
+		return "", "", contract.Refused, "invalid release JSON"
+	}
+	latest, hasV := strings.CutPrefix(release.TagName, "v")
+	if _, ok := parseSemverString(latest); !hasV || !ok {
+		return "", "", contract.Refused, "invalid release tag format"
+	}
+	releaseURL, err = validateReleaseURL(release.HTMLURL, latest)
+	if err != nil {
+		return "", "", contract.Refused, err.Error()
+	}
+	return latest, releaseURL, contract.OK, ""
+}
+
+func compareSemver(a, b [3]uint64) int {
+	return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1]), cmp.Compare(a[2], b[2]))
+}
+
 func resolveCheckStatus(currentVersion, latestVersion string) (string, bool) {
 	cur, ok := parseSemverString(strings.TrimPrefix(strings.TrimSpace(currentVersion), "v"))
 	if !ok {
@@ -147,7 +222,7 @@ func resolveCheckStatus(currentVersion, latestVersion string) (string, bool) {
 	if !ok {
 		return "up_to_date", false
 	}
-	if cmp.Or(cmp.Compare(latest[0], cur[0]), cmp.Compare(latest[1], cur[1]), cmp.Compare(latest[2], cur[2])) > 0 {
+	if compareSemver(latest, cur) > 0 {
 		return "update_available", true
 	}
 	return "up_to_date", false
@@ -225,68 +300,10 @@ func runCheckUpdate(ctx context.Context, args []string, opts checkUpdateOptions)
 	if err != nil {
 		return fail(contract.Invalid, err.Error()+helpHint)
 	}
-	endpoint, err := validateCheckUpdateURL(opts.EndpointURL)
-	if err != nil {
-		return fail(contract.Refused, err.Error())
-	}
-	current, client := sanitizeVersion(opts.CurrentVersion), opts.HTTPClient
-	if client == nil {
-		client = defaultCheckUpdateClient()
-	} else {
-		copied := *client
-		if copied.Timeout == 0 {
-			copied.Timeout = checkUpdateTimeout
-		}
-		if copied.CheckRedirect == nil {
-			copied.CheckRedirect = refuseRedirect
-		}
-		client = &copied
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return fail(contract.Refused, "failed to build update check request")
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "pr-guard/"+current)
-	resp, err := client.Do(req)
-	if err != nil {
-		netErr, isNetErr := errors.AsType[net.Error](err)
-		switch {
-		case errors.Is(err, context.Canceled):
-			return fail(contract.Canceled, "update check canceled")
-		case errors.Is(err, errRedirectRefused):
-			return fail(contract.Refused, "redirects are refused")
-		case errors.Is(err, context.DeadlineExceeded), isNetErr && netErr.Timeout():
-			return fail(contract.Refused, "update check timed out")
-		default:
-			return fail(contract.Refused, "update check request failed")
-		}
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return fail(contract.Refused, fmt.Sprintf("unexpected HTTP status %d", resp.StatusCode))
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCheckUpdateBytes+1))
-	if err != nil {
-		return fail(contract.Refused, "failed to read release response")
-	}
-	if len(body) > maxCheckUpdateBytes {
-		return fail(contract.Refused, "release response exceeds 1 MiB limit")
-	}
-	var release struct {
-		TagName string `json:"tag_name"`
-		HTMLURL string `json:"html_url"`
-	}
-	if err := jsonv2.Unmarshal(body, &release); err != nil {
-		return fail(contract.Refused, "invalid release JSON")
-	}
-	latest, hasV := strings.CutPrefix(release.TagName, "v")
-	if _, ok := parseSemverString(latest); !hasV || !ok {
-		return fail(contract.Refused, "invalid release tag format")
-	}
-	releaseURL, err := validateReleaseURL(release.HTMLURL, latest)
-	if err != nil {
-		return fail(contract.Refused, err.Error())
+	current := sanitizeVersion(opts.CurrentVersion)
+	latest, releaseURL, outcome, problem := fetchLatestRelease(ctx, opts.HTTPClient, opts.EndpointURL, current)
+	if outcome != contract.OK {
+		return fail(outcome, problem)
 	}
 	exe, exists := opts.ExecutablePath, opts.FileExists
 	if exe == "" {
