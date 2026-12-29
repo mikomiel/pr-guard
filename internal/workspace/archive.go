@@ -175,7 +175,7 @@ func saveArchive(ctx context.Context, git *gitcmd.Runner, stateDir string, limit
 	if err := s.writeTail(p); err != nil {
 		return "", hide(err)
 	}
-	step("written")
+	callStep(ctx, "written")
 	if err := errors.Join(s.tar.Close(), file.Sync(), file.Close()); err != nil {
 		return "", hide(err)
 	}
@@ -519,7 +519,7 @@ func (s *saver) add(name string, mode int64, content []byte) error {
 
 // file adds a file or a link only with the content that the snapshot saw.
 func (s *saver) file(name string, want File) error {
-	step("reading " + name)
+	callStep(s.ctx, "reading "+name)
 	if err := s.ctx.Err(); err != nil {
 		return err
 	}

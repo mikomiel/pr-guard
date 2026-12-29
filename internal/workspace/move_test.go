@@ -3,6 +3,7 @@
 package workspace
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"os"
@@ -34,9 +35,14 @@ func toMove(t *testing.T) (f *mergeFixture, before string) {
 
 func (f *mergeFixture) moveHeld() error {
 	f.t.Helper()
+	return f.moveHeldCtx(f.t.Context())
+}
+
+func (f *mergeFixture) moveHeldCtx(ctx context.Context) error {
+	f.t.Helper()
 	p := f.begin()
 	defer p.Close()
-	return p.MoveHeld(f.t.Context(), f.git, f.target)
+	return p.MoveHeld(ctx, f.git, f.target)
 }
 
 // moved checks that the workspace is as after a new hold of the target, and that
@@ -55,6 +61,7 @@ func (f *mergeFixture) moved(before string) {
 
 // A refusal changes nothing, also for an edit that is made at a step of the move.
 func TestMoveRefused(t *testing.T) {
+	t.Parallel()
 	const input, edited, outside, inWay = "a file that you have edited", "have changed during the refresh", "outside the merge", "in the way"
 	for name, test := range map[string]struct {
 		edit    layout
@@ -85,6 +92,7 @@ func TestMoveRefused(t *testing.T) {
 		"no conflict":      {nil, "", "has no conflict", nil, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f, _ := toMove(t)
 			if test.theirs != nil {
 				f, _ = toCarry(t, test.theirs)
@@ -92,8 +100,7 @@ func TestMoveRefused(t *testing.T) {
 				f.target = f.head
 			}
 			index, tree, files := f.output(f.dir, "ls-files", "--stage"), f.record(f.handle).Merge.Tree, layout(nil)
-			defer func(old func(string)) { mergeStep = old }(mergeStep)
-			mergeStep = func(step string) {
+			stepHook := func(step string) {
 				if step == test.step {
 					if test.act != nil {
 						test.act(f)
@@ -105,8 +112,9 @@ func TestMoveRefused(t *testing.T) {
 					}
 				}
 			}
-			mergeStep("")
-			if err := f.moveHeld(); err == nil || !strings.Contains(err.Error(), test.message) {
+			stepHook("")
+			ctx := withHooks(t.Context(), hooks{mergeStep: stepHook})
+			if err := f.moveHeldCtx(ctx); err == nil || !strings.Contains(err.Error(), test.message) {
 				t.Errorf("error %v", err)
 			}
 			now, rec := f.output(f.dir, "ls-files", "--stage"), f.record(f.handle).Merge
@@ -122,11 +130,13 @@ func TestMoveRefused(t *testing.T) {
 // After a stop behind each step only a repeat ends the move. New work since then
 // stays, also in the index, until it is undone as docs/cli.md says.
 func TestMoveKilled(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"move-recorded", "move-indexed", "move-indexed in part", "move-applied", "move-staged"} {
 		t.Run(step, func(t *testing.T) {
+			t.Parallel()
 			f, before := toMove(t)
 			at, inPart := strings.CutSuffix(step, " in part")
-			f.killed(at, func() { f.do(f.moveHeld()) })
+			f.killedCtx(at, func(ctx context.Context) { f.do(f.moveHeldCtx(ctx)) })
 			if inPart { // Git has written some files.
 				f.put(f.dir, layout{"clean": "3\n", "stay": "2\n", "added": "", "added/below": "new\n"})
 			}
@@ -160,17 +170,16 @@ func TestMoveKilled(t *testing.T) {
 // A lock before the first write leaves the old merge. After it, Git can have
 // written files, so the record stays for a repeat.
 func TestMoveIndexLocked(t *testing.T) {
+	t.Parallel()
 	for step, later := range map[string]bool{"move-recorded": false, "move-indexed": true, "move-applied": true} {
 		f, before := toMove(t)
 		lock := filepath.Join(f.output(f.dir, "rev-parse", "--absolute-git-dir"), "index.lock")
-		old := mergeStep
-		mergeStep = func(now string) {
+		ctx := withHooks(t.Context(), hooks{mergeStep: func(now string) {
 			if now == step {
 				f.do(os.WriteFile(lock, nil, 0o600))
 			}
-		}
-		err := f.moveHeld()
-		mergeStep = old
+		}})
+		err := f.moveHeldCtx(ctx)
 		f.do(os.Remove(lock))
 		if err == nil || errors.Is(err, gitcmd.ErrIndexLocked) == later || (f.record(f.handle).Merge.Next != nil) != later {
 			t.Error(step, err)
@@ -181,16 +190,15 @@ func TestMoveIndexLocked(t *testing.T) {
 }
 
 func TestMoveRefusedPreservesLease(t *testing.T) {
+	t.Parallel()
 	f, _ := toMove(t)
 	wantLease := f.setLease(time.Now().Add(time.Minute))
-	old := mergeStep
-	mergeStep = func(step string) {
+	ctx := withHooks(t.Context(), hooks{mergeStep: func(step string) {
 		if step == "move-recorded" {
 			f.put(f.dir, layout{"text": "newer\n"})
 		}
-	}
-	err := f.moveHeld()
-	mergeStep = old
+	}})
+	err := f.moveHeldCtx(ctx)
 	if err == nil || !strings.Contains(err.Error(), "have changed during the refresh") {
 		t.Fatalf("moveHeld: %v", err)
 	}

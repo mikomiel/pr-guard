@@ -51,6 +51,7 @@ func (f *retireFixture) put(dir string, names ...string) {
 }
 
 func TestRetireRecreatable(t *testing.T) {
+	t.Parallel()
 	f := newRecreatable(t, "node_modules", "build/out", "only", "one.log", "mixed")
 	link := func(dir, name string) { f.do(os.Symlink(f.outside, filepath.Join(dir, name))) }
 	f.put(f.outside, ".env") // Nobody looks behind a link.
@@ -81,8 +82,7 @@ func TestRetireRecreatable(t *testing.T) {
 		f.gone(handle, got, err)
 	}
 
-	defer func() { step = func(string) {} }()
-	step = func(now string) { t.Error("the first look did not refuse:", now) }
+	ctx := withHooks(t.Context(), hooks{step: func(now string) { t.Error("the first look did not refuse:", now) }})
 	for want, act := range map[string]func(dir string){
 		`the workspace has ignored files, move or delete them "a.log", or ask the operator to list them in recreatable`: func(dir string) {
 			f.put(dir, "a.log", "node_modules/a")
@@ -119,10 +119,10 @@ func TestRetireRecreatable(t *testing.T) {
 		handle, dir := f.lane()
 		before := f.record(handle)
 		act(dir)
-		_, err := f.retire(handle, nil)
+		_, err := Retire(ctx, f.git, f.setup, testLabel, handle, "", pulls(nil))
 		f.whole(handle, before, err, want)
 		if !strings.Contains(want, "uncommitted") {
-			_, err = Retire(t.Context(), f.git, f.setup, testLabel, handle, f.snapshot(dir), pulls(nil))
+			_, err = Retire(ctx, f.git, f.setup, testLabel, handle, f.snapshot(dir), pulls(nil))
 			f.whole(handle, before, err, want)
 		}
 	}
@@ -137,7 +137,7 @@ func TestRetireRecreatable(t *testing.T) {
 		if name == "node_modules/" {
 			f.put(dir, "node_modules/a")
 		}
-		_, err := f.retire(handle, nil)
+		_, err := Retire(ctx, f.git, f.setup, testLabel, handle, "", pulls(nil))
 		f.whole(handle, before, err, fmt.Sprintf("move or delete %s %q", map[bool]string{true: "them", false: "it"}[list == nil], name))
 	}
 }
@@ -145,6 +145,7 @@ func TestRetireRecreatable(t *testing.T) {
 // The archive has the work, also a tracked file in a listed directory, but no
 // ignored file.
 func TestRetireRecreatableDiscard(t *testing.T) {
+	t.Parallel()
 	f := newRecreatable(t, "node_modules")
 	handle, dir, _ := f.dirty()
 	f.put(dir, "node_modules/tracked", "node_modules/ignored")
@@ -160,6 +161,7 @@ func TestRetireRecreatableDiscard(t *testing.T) {
 // Git names each ignored file of a directory that also has a tracked one, and not
 // the directory. The rules for the directory hold there too.
 func TestRetireRecreatableMixed(t *testing.T) {
+	t.Parallel()
 	f := newRecreatable(t, "mixed")
 	for want, act := range map[string]func(dir string){
 		`nested repository, move or delete it "mixed/.git"`: func(dir string) {
@@ -181,13 +183,13 @@ func TestRetireRecreatableMixed(t *testing.T) {
 
 // Each look applies the rule, so a file that appears later stops the removal.
 func TestRetireRecreatableLate(t *testing.T) {
+	t.Parallel()
 	f := newRecreatable(t, "node_modules")
-	defer func() { step = func(string) {} }()
 	for _, at := range []string{"recorded", "detached", "saved"} {
 		handle, dir, snapshot := f.dirty()
 		f.put(dir, "node_modules/a")
 		before := f.record(handle)
-		step = func(now string) {
+		ctx := withHooks(t.Context(), hooks{step: func(now string) {
 			if now != at {
 				return
 			}
@@ -195,13 +197,14 @@ func TestRetireRecreatableLate(t *testing.T) {
 				dir = filepath.Join(f.setup.WorkspaceDir, "."+handle+".removing")
 			}
 			f.put(dir, "node_modules/.git")
-		}
-		_, err := Retire(t.Context(), f.git, f.setup, testLabel, handle, snapshot, pulls(nil))
+		}})
+		_, err := Retire(ctx, f.git, f.setup, testLabel, handle, snapshot, pulls(nil))
 		f.whole(handle, before, err, `nested repository, move or delete it "node_modules/.git"`)
 	}
 }
 
 func TestUncovered(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	closed := filepath.Join(dir, "real", "closed")
 	if err := errors.Join(os.MkdirAll(closed, 0o700), os.Symlink("real", filepath.Join(dir, "link")),
@@ -309,6 +312,7 @@ func syntheticPEM(t *testing.T) (certPEM, pubPEM, privPEM []byte) {
 }
 
 func TestRetireAndCleanRecreatablePublicCA(t *testing.T) {
+	t.Parallel()
 	certPEM, pubPEM, privPEM := syntheticPEM(t)
 	bundle := append([]byte("# Issuer: CN=Example Root CA\nExample Root CA\n===============\n"), certPEM...)
 	bundle = append(bundle, '\n')
@@ -320,6 +324,7 @@ func TestRetireAndCleanRecreatablePublicCA(t *testing.T) {
 		"node_modules/pub/key.pem":                                       pubPEM,
 	} {
 		t.Run("retire/"+name, func(t *testing.T) {
+			t.Parallel()
 			f := newRecreatable(t, "node_modules")
 			handle, dir := f.lane()
 			full := filepath.Join(dir, name)
@@ -332,6 +337,7 @@ func TestRetireAndCleanRecreatablePublicCA(t *testing.T) {
 
 	// Also allowed through Clean.
 	t.Run("clean/cacert", func(t *testing.T) {
+		t.Parallel()
 		f := newRecreatable(t, "node_modules")
 		handle, dir := f.lane()
 		f.landMerge(dir, "work.txt", "work\n")
@@ -370,6 +376,7 @@ func TestRetireAndCleanRecreatablePublicCA(t *testing.T) {
 	}
 	for name, content := range badFiles {
 		t.Run("refused/"+name, func(t *testing.T) {
+			t.Parallel()
 			f := newRecreatable(t, "node_modules")
 			handle, dir := f.lane()
 			before := f.record(handle)
@@ -382,6 +389,7 @@ func TestRetireAndCleanRecreatablePublicCA(t *testing.T) {
 	}
 
 	t.Run("refused/symlink", func(t *testing.T) {
+		t.Parallel()
 		f := newRecreatable(t, "node_modules")
 		handle, dir := f.lane()
 		before := f.record(handle)
@@ -394,6 +402,7 @@ func TestRetireAndCleanRecreatablePublicCA(t *testing.T) {
 	})
 
 	t.Run("refused/nested_git", func(t *testing.T) {
+		t.Parallel()
 		f := newRecreatable(t, "node_modules")
 		handle, dir := f.lane()
 		before := f.record(handle)
@@ -404,6 +413,7 @@ func TestRetireAndCleanRecreatablePublicCA(t *testing.T) {
 }
 
 func TestIsPublicPEMBundle(t *testing.T) {
+	t.Parallel()
 	certPEM, pubPEM, privPEM := syntheticPEM(t)
 	cases := map[string]struct {
 		raw  []byte
@@ -424,6 +434,7 @@ func TestIsPublicPEMBundle(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if got := isPublicPEMBundle(tc.raw); got != tc.want {
 				t.Errorf("%s: got %v, want %v", name, got, tc.want)
 			}

@@ -222,7 +222,7 @@ func (v *View) Renew(label string) error {
 	if label == "" {
 		return nil
 	}
-	records, err := store.Open(v.stateDir, recordKind)
+	records, err := store.OpenExisting(v.stateDir, recordKind)
 	if err != nil {
 		return unavailable(err)
 	}

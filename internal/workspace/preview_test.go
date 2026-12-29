@@ -280,3 +280,64 @@ func TestReadOnlyOpsAvoidCreatingSubdir(t *testing.T) {
 		t.Fatalf("missing parent Lanes: %v", err)
 	}
 }
+
+func TestViewRenew(t *testing.T) {
+	f, view, _ := lane(t)
+	past := time.Now().UTC().Add(-time.Minute)
+	records, err := store.OpenExisting(f.state, recordKind)
+	f.do(err)
+	lock := mustLock(t, records, view.Handle)
+	entry := f.record(view.Handle)
+	entry.LeaseEnd = past
+	f.do(lock.Write(recordVersion, entry))
+	f.do(lock.Close())
+	records.Close()
+
+	if err := view.Renew(testLabel); err != nil {
+		t.Fatalf("Renew: %v", err)
+	}
+	if got := f.record(view.Handle).LeaseEnd; !got.After(time.Now().UTC()) {
+		t.Fatalf("LeaseEnd not renewed: %v", got)
+	}
+
+	// Missing records directory must fail without recreating it.
+	recDir := filepath.Join(f.state, recordKind)
+	f.do(os.RemoveAll(recDir))
+	err = view.Renew(testLabel)
+	if !errors.Is(err, ErrUnavailable) || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing records dir Renew: got %v, want ErrUnavailable+ErrNotExist", err)
+	}
+	if _, statErr := os.Lstat(recDir); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("Renew recreated missing records dir: %v", statErr)
+	}
+
+	// Missing state directory must fail without recreating it.
+	missingState := filepath.Join(filepath.Dir(f.state), "missing-state")
+	missingView := *view
+	missingView.stateDir = missingState
+	err = missingView.Renew(testLabel)
+	if !errors.Is(err, ErrUnavailable) || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing state dir Renew: got %v, want ErrUnavailable+ErrNotExist", err)
+	}
+	if _, statErr := os.Lstat(missingState); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("Renew recreated missing state dir: %v", statErr)
+	}
+
+	// Symlink state directory must be refused.
+	symState := filepath.Join(filepath.Dir(f.state), "sym-state")
+	f.do(os.Symlink(f.state, symState))
+	symView := *view
+	symView.stateDir = symState
+	if err := symView.Renew(testLabel); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("symlink state dir Renew: got %v, want ErrUnavailable", err)
+	}
+
+	// Unreadable records directory (non-root only).
+	if os.Geteuid() != 0 {
+		f.do(os.Mkdir(recDir, 0o000))
+		t.Cleanup(func() { os.Chmod(recDir, 0o700) })
+		if err := view.Renew(testLabel); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("unreadable records dir Renew: got %v, want ErrUnavailable", err)
+		}
+	}
+}

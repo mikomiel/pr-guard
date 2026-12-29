@@ -50,7 +50,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version: '1.27.5'
+          go-version-file: go.mod
           cache: false
       # The benchmark command builds only on Linux, so ./... leaves it out here.
       - name: Build and test
@@ -81,7 +81,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version: '1.27.5'
+          go-version-file: go.mod
           cache: false
       - name: Fuzz the request decoders
         run: |
@@ -102,7 +102,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version: '1.27.5'
+          go-version-file: go.mod
           cache: false
       # One download of the whole database avoids the request limit of the server.
       - name: Check called code for known vulnerabilities
