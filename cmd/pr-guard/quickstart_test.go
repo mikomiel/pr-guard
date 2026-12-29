@@ -43,8 +43,8 @@ func TestQuickStart(t *testing.T) {
 	defer server.Close()
 	bin, home := t.TempDir(), t.TempDir()
 	program := filepath.Join(bin, "pr-guard")
-	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", program, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
+	if err := os.Symlink(builtPRGuard(t), program); err != nil {
+		t.Fatal(err)
 	}
 	config := filepath.Join(home, ".config", "pr-guard", "config.toml")
 	tokenFile := filepath.Join(filepath.Dir(config), "token")

@@ -553,6 +553,89 @@ func TestStdinBackpressure(t *testing.T) {
 	}
 }
 
+func TestChildEnvAndGoMemLimit(t *testing.T) {
+	for _, tc := range []struct {
+		val  string
+		want bool
+	}{
+		{"64MiB", true},
+		{"1GiB", true},
+		{"1024B", true},
+		{"1048576", true},
+		{"off", true},
+		{"9223372036854775807", true},
+		{"8388607TiB", true},
+		{"", false},
+		{"0", false},
+		{"0MiB", false},
+		{"-1MiB", false},
+		{"+1MiB", false},
+		{"64MB", false},
+		{"64MiB\nFOO=1", false},
+		{"64MiB\x00", false},
+		{"64MiB=1", false},
+		{"99999999999999999999TiB", false},
+		{"9223372036854775808", false},
+		{"8388608TiB", false},
+		{" 64MiB", false},
+		{"64MiB ", false},
+		{"MiB", false},
+	} {
+		if got := validGoMemLimit(tc.val); got != tc.want {
+			t.Errorf("validGoMemLimit(%q) = %v, want %v", tc.val, got, tc.want)
+		}
+	}
+
+	const basePath = "PATH=/usr/local/bin:/usr/bin:/bin"
+	for _, tc := range []struct {
+		name    string
+		builtIn bool
+		vars    map[string]string
+		want    []string
+	}{
+		{"external strips valid", false, map[string]string{"GOMEMLIMIT": "64MiB", "SYNTHETIC_MARKER": "1"}, []string{basePath}},
+		{"external unset", false, map[string]string{"SYNTHETIC_MARKER": "1"}, []string{basePath}},
+		{"builtin forwards valid", true, map[string]string{"GOMEMLIMIT": "128MiB", "SYNTHETIC_MARKER": "1"}, []string{basePath, "GOMEMLIMIT=128MiB"}},
+		{"builtin default when unset", true, map[string]string{"SYNTHETIC_MARKER": "1"}, []string{basePath, "GOMEMLIMIT=256MiB"}},
+		{"builtin default when invalid", true, map[string]string{"GOMEMLIMIT": "64MB", "SYNTHETIC_MARKER": "1"}, []string{basePath, "GOMEMLIMIT=256MiB"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lookup := func(k string) (string, bool) { v, ok := tc.vars[k]; return v, ok }
+			if got := childEnv(tc.builtIn, lookup); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	// Integration: child process receives validated GOMEMLIMIT only for built-in
+	// programs and never receives unrelated parent environment variables.
+	t.Setenv("SYNTHETIC_MARKER", "1")
+	script := `printf '%s %s\n' "${GOMEMLIMIT-unset}" "${SYNTHETIC_MARKER-unset}" > "$d/env"; echo '` + statusReply + `'`
+	for _, tc := range []struct {
+		name       string
+		builtIn    bool
+		memLimit   string
+		wantOutput string
+	}{
+		{"external", false, "128MiB", "unset unset\n"},
+		{"builtin valid", true, "128MiB", "128MiB unset\n"},
+		{"builtin invalid fallback", true, "bad-limit", "256MiB unset\n"},
+	} {
+		t.Run("exec/"+tc.name, func(t *testing.T) {
+			t.Setenv("GOMEMLIMIT", tc.memLimit)
+			p, dir := testProgram(t, script)
+			p.builtIn = tc.builtIn
+			if r := p.Read(t.Context(), statusRequest); r.Outcome != contract.OK {
+				t.Fatalf("read: %+v", r)
+			}
+			got, err := os.ReadFile(filepath.Join(dir, "env"))
+			if err != nil || string(got) != tc.wantOutput {
+				t.Fatalf("env = %q (err=%v), want %q", got, err, tc.wantOutput)
+			}
+		})
+	}
+}
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {

@@ -26,9 +26,7 @@ import (
 // ownership and publication rules.
 func TestBuiltWorkflow(t *testing.T) {
 	dir := t.TempDir()
-	if out, err := exec.CommandContext(t.Context(), "go", "build", "-o", dir+"/", ".", "../../examples/backend").CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
+	program, backend := builtPRGuard(t), builtExampleBackend(t)
 	// For the workflow only: a build with an empty cache can take long.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -38,16 +36,15 @@ func TestBuiltWorkflow(t *testing.T) {
 	script := fmt.Sprintf(`#!/bin/sh
 request=$(cat)
 printf '%%s\n' "$request" >>'%[1]s/requests'
-reply=$(printf '%%s' "$request" | '%[1]s/backend') || exit
+reply=$(printf '%%s' "$request" | '%[2]s') || exit
 case $request in
 *'"operation":"publish"'*) mkdir '%[1]s/lost' 2>/dev/null && exit 1 ;;
 esac
 printf '%%s\n' "$reply"
-`, dir)
+`, dir, backend)
 	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	program := filepath.Join(dir, "pr-guard")
 	connect := func() *mcp.ClientSession {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, program, "mcp", "--backend", wrapper)
