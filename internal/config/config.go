@@ -86,6 +86,8 @@ type Repository struct {
 	Recreatable []string
 	// DeleteLandedBranch lets retire delete the remote branch of landed work.
 	DeleteLandedBranch bool
+	// Inputs are declared values a publication can accept from the client.
+	Inputs []Input
 }
 
 // WorkspaceDirFor returns the workspace directory configured for alias, falling
@@ -245,7 +247,7 @@ func parse(raw []byte) (*Config, error) {
 			return nil, errors.New("key repositories must be a list of [[repositories]] tables")
 		}
 		where := fmt.Sprintf(" in entry %d of repositories", i+1)
-		if err := knownKeys(entry, where, "alias", "workspace_dir", "repository", "required_checks", "checks", "secret_scan", "text", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds", "recreatable", "delete_landed_branch"); err != nil {
+		if err := knownKeys(entry, where, "alias", "workspace_dir", "repository", "required_checks", "checks", "secret_scan", "text", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds", "recreatable", "delete_landed_branch", "inputs"); err != nil {
 			return nil, err
 		}
 		alias, ok := entry["alias"].(string)
@@ -278,7 +280,7 @@ func parse(raw []byte) (*Config, error) {
 			repoWorkDirs = append(repoWorkDirs, next.WorkspaceDir)
 		}
 		if cfg.Forge == nil {
-			for _, key := range []string{"repository", "required_checks", "checks", "secret_scan", "text", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds", "recreatable", "delete_landed_branch"} {
+			for _, key := range []string{"repository", "required_checks", "checks", "secret_scan", "text", "target_branch", "max_workspaces", "waiting_checks", "start_limit_seconds", "recreatable", "delete_landed_branch", "inputs"} {
 				if _, found := entry[key]; found {
 					return nil, errors.New("key " + key + where + " needs a [forge] table")
 				}
@@ -334,6 +336,9 @@ func parse(raw []byte) (*Config, error) {
 				next.Recreatable = names
 			}
 			if err := parseDelete(entry, where, cfg.Forge, &next); err != nil {
+				return nil, err
+			}
+			if err := parseInputs(entry, where, &next); err != nil {
 				return nil, err
 			}
 		}

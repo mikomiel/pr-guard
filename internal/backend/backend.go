@@ -27,6 +27,7 @@ const maxRequest = 1 << 20 // The limit of the adapter, also for a reply.
 type request struct {
 	Version   int                `json:"version"`
 	Session   string             `json:"session"` // The label of the connection.
+	Client    string             `json:"client"`  // Untrusted self-reported client name.
 	Operation contract.Operation `json:"operation"`
 	Arguments jsontext.Value     `json:"arguments"`
 }
@@ -96,6 +97,9 @@ func Serve(cfg *config.Config, in io.Reader, out io.Writer, watch func() (contex
 	// Version 2 of encoding/json rejects repeated names and respects their case.
 	if err != nil || len(raw) > maxRequest || jsonv2.Unmarshal(raw, &req) != nil {
 		return errRequest
+	}
+	if req.Client != "" && !contract.IsClientName(req.Client) {
+		req.Client = ""
 	}
 	ctx, stop := watch()
 	defer stop()

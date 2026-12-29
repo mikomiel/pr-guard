@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -447,5 +448,38 @@ func TestPreviewLongProblem(t *testing.T) {
 	if got.Reason != contract.RequirementsNotMet || got.Problems == nil ||
 		!strings.HasPrefix((*got.Problems)[0].Message, "Git LFS content is not supported") {
 		t.Error(got.Reason, got.Problems)
+	}
+}
+
+func TestPreviewDeclaredInputs(t *testing.T) {
+	_, cfg, _, argument, _ := lane(t)
+	raw := call(t, cfg, "one", "preview", argument)
+	if strings.Contains(raw, `"inputs"`) {
+		t.Fatalf("unexpected inputs key when none declared: %s", raw)
+	}
+	cfg.Repositories[0].Inputs = []config.Input{
+		{Name: "risk", Description: "What can go wrong.", Required: true, Value: "low"},
+		{Name: "areas", Description: "Affected areas.", Many: true, Value: []string{"core", "docs"}},
+		{Name: "note", Description: "Optional note."},
+	}
+	report := reported(t, cfg, "one", argument)
+	want := []contract.Input{
+		{Name: "risk", Description: "What can go wrong.", Required: true, Value: "low"},
+		{Name: "areas", Description: "Affected areas.", Value: []any{"core", "docs"}},
+		{Name: "note", Description: "Optional note."},
+	}
+	if !reflect.DeepEqual(report.Inputs, want) {
+		t.Fatalf("inputs=%+v, want %+v", report.Inputs, want)
+	}
+	// Verify reportInputs clones []string so callers cannot mutate config state.
+	cloned := reportInputs(cfg.Repositories[0].Inputs)
+	clonedList, ok := cloned[1].Value.([]string)
+	if !ok {
+		t.Fatalf("cloned value type=%T, want []string", cloned[1].Value)
+	}
+	clonedList[0] = "changed"
+	origList, ok := cfg.Repositories[0].Inputs[1].Value.([]string)
+	if !ok || origList[0] != "core" {
+		t.Fatalf("config slice mutated: %+v", cfg.Repositories[0].Inputs[1].Value)
 	}
 }
