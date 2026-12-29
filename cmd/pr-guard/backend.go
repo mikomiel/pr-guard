@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,6 +27,44 @@ func parseLimitFlag(raw, flag string, least, most int) (int, error) {
 		return 0, fmt.Errorf("%s must be a number from %d to %d", flag, least, most)
 	}
 	return n, nil
+}
+
+func joinedFlagError(arg string, flags ...string) error {
+	for _, flag := range flags {
+		if strings.HasPrefix(arg, flag+"=") {
+			kind := "the number"
+			switch flag {
+			case "--backend", "--config":
+				kind = "the path"
+			case "--version":
+				kind = "the version number"
+			}
+			return fmt.Errorf("write %s and %s as two arguments", flag, kind)
+		}
+	}
+	return nil
+}
+
+func checkCleanupArgs(args []string) error {
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--config":
+			if i+1 == len(args) {
+				return errors.New("--config needs a path")
+			}
+			i++
+		case "--unstarted-max-age-seconds":
+			if i+1 == len(args) {
+				return errors.New("--unstarted-max-age-seconds needs a number")
+			}
+			i++
+		default:
+			if err := joinedFlagError(args[i], "--config", "--unstarted-max-age-seconds"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // backendOption takes "--backend PATH" or "--config FILE" and optional
@@ -83,6 +122,9 @@ func backendOption(ctx context.Context, args []string) ([]string, *adapter.Progr
 			limits.MaxWaits, sawWaits = n, true
 			i++
 		default:
+			if err := joinedFlagError(args[i], "--backend", "--config", "--max-programs", "--max-waits"); err != nil {
+				return args, nil, err, nil
+			}
 			rest = append(rest, args[i])
 		}
 	}
@@ -116,7 +158,16 @@ func backendOption(ctx context.Context, args []string) ([]string, *adapter.Progr
 // for --config.
 func runBackend(args []string, in io.Reader, out, stderr io.Writer) int {
 	if len(args) != 2 || args[0] != "--config" || !filepath.IsAbs(args[1]) {
-		fmt.Fprintln(stderr, "pr-guard: backend needs --config FILE with an absolute path and nothing else"+helpHint)
+		msg := "backend needs --config FILE with an absolute path and nothing else"
+		switch {
+		case len(args) == 1 && args[0] == "--config":
+			msg = "--config needs a path"
+		case len(args) >= 1 && joinedFlagError(args[0], "--config") != nil:
+			msg = joinedFlagError(args[0], "--config").Error()
+		case len(args) > 2 && args[0] == "--config":
+			msg = "unexpected argument"
+		}
+		fmt.Fprintln(stderr, "pr-guard: "+msg+helpHint)
 		return 2
 	}
 	cfg, err := config.Load(args[1])
@@ -143,7 +194,16 @@ func runBackend(args []string, in io.Reader, out, stderr io.Writer) int {
 // can be read. It drops the tokens. It runs no check command.
 func checkFile(ctx context.Context, args []string) (fileReport, error) {
 	if len(args) != 4 || args[1] != "check" || args[2] != "--config" || !filepath.IsAbs(args[3]) {
-		return fileReport{Outcome: contract.Invalid}, errors.New("use config check --config FILE with an absolute path" + helpHint)
+		msg := "use config check --config FILE with an absolute path"
+		switch {
+		case len(args) == 3 && args[1] == "check" && args[2] == "--config":
+			msg = "--config needs a path"
+		case len(args) >= 3 && args[1] == "check" && joinedFlagError(args[2], "--config") != nil:
+			msg = joinedFlagError(args[2], "--config").Error()
+		case len(args) > 4 && args[1] == "check" && args[2] == "--config":
+			msg = "unexpected argument"
+		}
+		return fileReport{Outcome: contract.Invalid}, errors.New(msg + helpHint)
 	}
 	cfg, err := config.Load(args[3])
 	if err != nil {

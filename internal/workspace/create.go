@@ -130,7 +130,7 @@ func Create(ctx context.Context, git *gitcmd.Runner, setup Setup, label, base st
 	if label == "" || !contract.IsAlias(setup.Principal) {
 		return none, ErrUnavailable
 	}
-	ctx, cancel := context.WithTimeout(ctx, createLimit)
+	ctx, cancel := context.WithTimeout(ctx, getCreateLimit(ctx))
 	defer cancel()
 	restrictUmask()
 	records, err := store.Open(setup.StateDir, recordKind)
@@ -173,7 +173,7 @@ func Create(ctx context.Context, git *gitcmd.Runner, setup Setup, label, base st
 	case base != "" && base != tip:
 		return none, ErrStaleBase
 	}
-	handle := newHandle()
+	handle := genHandle(ctx)
 	path, admin := filepath.Join(setup.WorkspaceDir, handle), filepath.Join(repo.Dir, "worktrees", handle)
 	// Git would give the worktree another name, and undo would remove this entry.
 	if _, err := os.Lstat(admin); !errors.Is(err, fs.ErrNotExist) {
@@ -196,7 +196,7 @@ func Create(ctx context.Context, git *gitcmd.Runner, setup Setup, label, base st
 	}
 	// failed ends a request that has left nothing in the workspace directory.
 	failed := func(cause error) (contract.Prepared, error) {
-		if removeRecord(lock) != nil {
+		if dropRecord(ctx, lock) != nil {
 			return kept(cause)
 		}
 		return none, unavailable(cause)
@@ -212,7 +212,7 @@ func Create(ctx context.Context, git *gitcmd.Runner, setup Setup, label, base st
 	if err != nil {
 		return kept(errDirectory)
 	}
-	_, err = git.Run(ctx, gitcmd.Command{Repo: repo, Keep: lock.File(), Limit: createLimit,
+	_, err = git.Run(ctx, gitcmd.Command{Repo: repo, Keep: lock.File(), Limit: getCreateLimit(ctx),
 		Args: []string{"worktree", "add", "--quiet", "--detach", path, tip}})
 	switch {
 	case err != nil:

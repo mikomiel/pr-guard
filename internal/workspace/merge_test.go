@@ -138,6 +138,7 @@ var (
 )
 
 func TestMergeClean(t *testing.T) {
+	t.Parallel()
 	f := newMerge(t, mergeBase, ourSide, theirSide)
 	f.put(f.dir, layout{"other": "untracked", "keep": "edited\n"})
 	m, conflicts, err := f.merge(t.Context())
@@ -162,6 +163,7 @@ func TestMergeClean(t *testing.T) {
 }
 
 func TestMergeFastForward(t *testing.T) {
+	t.Parallel()
 	f := newMerge(t, mergeBase, nil, theirSide)
 	m, _, err := f.merge(t.Context())
 	if rec := f.record(f.handle); err != nil || m.Commit != f.target || rec.Base != f.target || rec.Refreshed != "" {
@@ -171,6 +173,7 @@ func TestMergeFastForward(t *testing.T) {
 }
 
 func TestMergeConflict(t *testing.T) {
+	t.Parallel()
 	f := newMerge(t, mergeBase, layout{"a": "ours\n", "b": ""}, theirSide)
 	before := f.all()
 	_, conflicts, err := f.merge(t.Context())
@@ -182,6 +185,7 @@ func TestMergeConflict(t *testing.T) {
 
 // A file with a directory in its place has the name that Git gives it.
 func TestMergeConflictPaths(t *testing.T) {
+	t.Parallel()
 	file, dir := layout{"a.txt": "file\n"}, layout{"a.txt/y": "below\n"}
 	split := layout{"d/b": "", "d/1": "", "d/2": "", "d/3": "", "d/4": "",
 		"e/1": "content of 1\n", "e/2": "content of 2\n", "g/3": "content of 3\n", "g/4": "content of 4\n"}
@@ -208,6 +212,7 @@ func TestMergeConflictPaths(t *testing.T) {
 		"directory split": {layout{"d/1": "content of 1\n", "d/2": "content of 2\n", "d/3": "content of 3\n", "d/4": "content of 4\n"}, split, layout{"d/new": "new\n"}, "d"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newMerge(t, test.base, test.ours, test.theirs)
 			before := f.all()
 			_, conflicts, err := f.merge(t.Context())
@@ -233,6 +238,7 @@ func (f *mergeFixture) shim(word, script string) {
 }
 
 func TestMergeConflictWithoutPath(t *testing.T) {
+	t.Parallel()
 	f := newMerge(t, mergeBase, ourSide, theirSide)
 	f.shim("merge-tree", "printf '%040d\\0' 1; exit 1")
 	if _, _, err := f.merge(t.Context()); !errors.Is(err, errNoPath) {
@@ -243,6 +249,7 @@ func TestMergeConflictWithoutPath(t *testing.T) {
 
 // What changes between the plan and the merge leaves no record.
 func TestMergeChangedSincePlan(t *testing.T) {
+	t.Parallel()
 	for name, test := range map[string]struct {
 		change func(*mergeFixture)
 		is     func(error) bool
@@ -263,6 +270,7 @@ func TestMergeChangedSincePlan(t *testing.T) {
 		}, func(err error) bool { return errors.Is(err, gitcmd.ErrIndexLocked) }},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newMerge(t, mergeBase, ourSide, layout{"a": "", "b": "new\n", "c": "added\n"})
 			p := f.begin()
 			defer p.Close()
@@ -280,6 +288,7 @@ func TestMergeChangedSincePlan(t *testing.T) {
 
 // Another Git command can take the index just before pr-guard writes it.
 func TestMergeIndexLockedByGit(t *testing.T) {
+	t.Parallel()
 	f := newMerge(t, mergeBase, ourSide, theirSide)
 	lock := filepath.Join(f.output(f.dir, "rev-parse", "--absolute-git-dir"), "index.lock")
 	before := f.all()
@@ -296,6 +305,7 @@ func TestMergeIndexLockedByGit(t *testing.T) {
 
 // A stopped Git can leave the lock after it wrote a part of the files.
 func TestMergeStoppedGit(t *testing.T) {
+	t.Parallel()
 	f := newMerge(t, mergeBase, ourSide, layout{"b": "new\n", "c": "added\n"})
 	lock := filepath.Join(f.output(f.dir, "rev-parse", "--absolute-git-dir"), "index.lock")
 	f.shim("read-tree", "printf 'new\\n' >'"+filepath.Join(f.dir, "b")+"'; : >'"+lock+"'; kill -9 $$")
@@ -312,6 +322,7 @@ func TestMergeStoppedGit(t *testing.T) {
 
 // The files have changed when HEAD is still to move, so this is no ErrIndexLocked.
 func TestMergeLockBeforeHead(t *testing.T) {
+	t.Parallel()
 	f := newMerge(t, mergeBase, ourSide, theirSide)
 	lock := filepath.Join(f.output(f.dir, "rev-parse", "--absolute-git-dir"), "index.lock")
 	f.shim("update-ref HEAD", ": >'"+lock+"'; exit 1")
@@ -331,6 +342,7 @@ func TestMergeLockBeforeHead(t *testing.T) {
 
 // Also a plan that changes nothing is refused if HEAD has moved.
 func TestMergeNothingHeadMoved(t *testing.T) {
+	t.Parallel()
 	f := newMerge(t, mergeBase, ourSide, theirSide)
 	m, _, err := f.merge(t.Context())
 	f.do(err)
@@ -352,23 +364,21 @@ func TestMergeNothingHeadMoved(t *testing.T) {
 // A move that must be pushed leaves the workspace unresolved, also after an
 // interrupted move, until the push is confirmed. It does not stop a publication.
 func TestMergeUnpushed(t *testing.T) {
+	t.Parallel()
 	f := newMerge(t, mergeBase, ourSide, theirSide)
 	p := f.begin()
 	m, err := p.PlanMerge(t.Context(), f.git, f.head, f.head, f.target, mergeEnv)
 	f.do(err)
 	m.Send = true
-	old := mergeStep
-	defer func() { mergeStep = old }()
-	mergeStep = func(now string) {
+	ctx := withHooks(t.Context(), hooks{mergeStep: func(now string) {
 		if now == "recorded" {
 			panic("kill")
 		}
-	}
+	}})
 	func() {
 		defer func() { recover() }()
-		f.do(p.Merge(t.Context(), f.git, m))
+		f.do(p.Merge(ctx, f.git, m))
 	}()
-	mergeStep = old
 	p.Close()
 	f.do(f.resume())
 
@@ -397,6 +407,7 @@ func TestMergeUnpushed(t *testing.T) {
 
 // A local file that the move would change stops it before the first change.
 func TestMergeRefused(t *testing.T) {
+	t.Parallel()
 	for name, test := range map[string]struct {
 		change  func(*mergeFixture)
 		file    string
@@ -412,6 +423,7 @@ func TestMergeRefused(t *testing.T) {
 		"ignored":               {func(f *mergeFixture) { f.put(f.dir, layout{"ign": "mine\n"}) }, "ign", false, layout{"ign/x": "new\n"}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			theirs := test.theirs
 			if theirs == nil {
 				theirs = layout{"b": "new\n", "c": "added\n"}
@@ -435,6 +447,7 @@ func TestMergeRefused(t *testing.T) {
 }
 
 func TestMergeUnmergedIndex(t *testing.T) {
+	t.Parallel()
 	f := newMerge(t, mergeBase, ourSide, theirSide)
 	id := f.output(f.dir, "rev-parse", "HEAD:keep")
 	cmd := f.command(f.dir, "update-index", "--index-info")
@@ -449,6 +462,7 @@ func TestMergeUnmergedIndex(t *testing.T) {
 // .gitattributes of either side and of the files on disk do not change the
 // merge.
 func TestMergeAttributes(t *testing.T) {
+	t.Parallel()
 	base := layout{"u": "one\n", ".gitattributes": "u merge=union\n"}
 	f := newMerge(t, base, layout{"u": "ours\n"}, layout{"u": "theirs\n"})
 	if _, conflicts, err := f.merge(t.Context()); err != nil || !slices.Equal(conflicts, []string{"u"}) {
@@ -459,22 +473,20 @@ func TestMergeAttributes(t *testing.T) {
 // interrupted merges and stops at a step, as a kill would.
 func (f *mergeFixture) interrupted(step string) Merging {
 	f.t.Helper()
-	old := mergeStep
-	defer func() { mergeStep = old }()
-	mergeStep = func(now string) {
+	ctx := withHooks(f.t.Context(), hooks{mergeStep: func(now string) {
 		if now == step {
 			panic(step)
 		}
-	}
+	}})
 	var m Merging
 	func() {
 		defer func() { recover() }()
 		p := f.begin()
 		defer p.Close()
 		var err error
-		m, err = p.PlanMerge(f.t.Context(), f.git, f.head, f.head, f.target, mergeEnv)
+		m, err = p.PlanMerge(ctx, f.git, f.head, f.head, f.target, mergeEnv)
 		f.do(err)
-		f.do(p.Merge(f.t.Context(), f.git, m))
+		f.do(p.Merge(ctx, f.git, m))
 		f.t.Error("the step did not come")
 	}()
 	return m
@@ -488,8 +500,10 @@ func (f *mergeFixture) resume() error {
 }
 
 func TestMergeInterrupted(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"recorded", "applied", "moved"} {
 		t.Run(step, func(t *testing.T) {
+			t.Parallel()
 			f := newMerge(t, mergeBase, ourSide, theirSide)
 			f.put(f.dir, layout{"other": "untracked\n"})
 			m := f.interrupted(step)
@@ -514,8 +528,10 @@ func TestMergeInterrupted(t *testing.T) {
 // An edit after an interrupted move cannot be told from a file that Git removed
 // or wrote in part, so nothing is changed.
 func TestMergeEditAfterInterrupted(t *testing.T) {
+	t.Parallel()
 	for name, content := range map[string]string{"an edit": "mine\n", "a removed file": ""} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newMerge(t, mergeBase, ourSide, theirSide)
 			f.interrupted("recorded")
 			f.put(f.dir, layout{"b": content})
@@ -530,16 +546,15 @@ func TestMergeEditAfterInterrupted(t *testing.T) {
 
 // HEAD moves only from the commit that was merged.
 func TestMergeHeadMoves(t *testing.T) {
+	t.Parallel()
 	f := newMerge(t, mergeBase, ourSide, theirSide)
 	other := f.output(f.dir, "commit-tree", "-m", "other", "-p", f.head, f.head+"^{tree}")
-	old := mergeStep
-	defer func() { mergeStep = old }()
-	mergeStep = func(now string) {
+	ctx := withHooks(t.Context(), hooks{mergeStep: func(now string) {
 		if now == "applied" {
 			f.plain(f.dir, "update-ref", "HEAD", other)
 		}
-	}
-	if _, _, err := f.merge(t.Context()); err == nil || f.output(f.dir, "rev-parse", "HEAD") != other {
+	}})
+	if _, _, err := f.merge(ctx); err == nil || f.output(f.dir, "rev-parse", "HEAD") != other {
 		t.Errorf("error %v", err)
 	}
 	f.open(true)
@@ -549,6 +564,7 @@ func TestMergeHeadMoves(t *testing.T) {
 }
 
 func TestMergePathNotUTF8(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("the disk takes only UTF-8 names")
 	}
@@ -561,8 +577,10 @@ func TestMergePathNotUTF8(t *testing.T) {
 }
 
 func TestMergePathUnsafe(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"a\u200B", "a\x1bb"} {
 		t.Run(strings.ReplaceAll(strings.ReplaceAll(name, "\u200B", "zwsp"), "\x1b", "esc"), func(t *testing.T) {
+			t.Parallel()
 			f := newMerge(t, layout{name: "one\n"}, layout{name: "ours\n"}, layout{name: "theirs\n"})
 			before := f.all()
 			if _, _, err := f.merge(t.Context()); !errors.Is(err, errMergeUnsafePath) || f.all() != before {
@@ -576,6 +594,7 @@ func TestMergePathUnsafe(t *testing.T) {
 // HEAD can be the result of a refresh or of a later publication, but not a commit
 // that pr-guard did not make.
 func TestMergeOtherHead(t *testing.T) {
+	t.Parallel()
 	f := newMerge(t, mergeBase, ourSide, theirSide)
 	p := f.begin()
 	published := &Pending{Request: contract.PublishRequest{Snapshot: "s", ExpectedTip: "absent"}, Parent: f.head, Commit: f.head}
@@ -609,6 +628,7 @@ func TestMergeOtherHead(t *testing.T) {
 // Git holds the lock of the record while it writes, also if this process is
 // killed.
 func TestMergeKeepsLock(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("reads the open files of Git")
 	}
@@ -628,6 +648,7 @@ func TestMergeKeepsLock(t *testing.T) {
 }
 
 func TestMergeDamagedRecord(t *testing.T) {
+	t.Parallel()
 	f := newMerge(t, mergeBase, ourSide, theirSide)
 	for name, change := range map[string]func(*record){
 		"merge":     func(r *record) { r.Merge = &Merging{Head: f.head, Commit: "HEAD", Base: f.target} },
@@ -638,8 +659,7 @@ func TestMergeDamagedRecord(t *testing.T) {
 		f.do(err)
 		entry := f.record(f.handle)
 		change(&entry)
-		lock, err := records.Lock(f.handle)
-		f.do(err)
+		lock := mustLock(t, records, f.handle)
 		f.do(lock.Write(recordVersion, entry))
 		f.do(lock.Close())
 		if _, err := Look(f.state, f.setup.WorkspaceDir, f.setup.Principal, f.handle); !errors.Is(err, errDamaged) {
@@ -656,14 +676,14 @@ func (f *mergeFixture) setLease(end time.Time) time.Time {
 	defer records.Close()
 	rec := f.record(f.handle)
 	rec.LeaseEnd = end.UTC()
-	lock, err := records.Lock(f.handle)
-	f.do(err)
+	lock := mustLock(f.t, records, f.handle)
 	f.do(lock.Write(recordVersion, rec))
 	f.do(lock.Close())
 	return rec.LeaseEnd
 }
 
 func TestMergeInProgress(t *testing.T) {
+	t.Parallel()
 	f := newMerge(t, mergeBase, ourSide, theirSide)
 	gitDir := f.output(f.dir, "rev-parse", "--absolute-git-dir")
 	f.do(os.Mkdir(filepath.Join(gitDir, "rebase-merge"), 0o700))
@@ -685,8 +705,10 @@ func TestMergeInProgress(t *testing.T) {
 }
 
 func TestMergePinsNonWaitingRef(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"recorded", "applied"} {
 		t.Run(step, func(t *testing.T) {
+			t.Parallel()
 			f := newMerge(t, mergeBase, ourSide, theirSide)
 			p := f.begin()
 			defer p.Close()
@@ -696,14 +718,12 @@ func TestMergePinsNonWaitingRef(t *testing.T) {
 				t.Fatal("expected clean merge")
 			}
 			var seen string
-			old := mergeStep
-			mergeStep = func(now string) {
+			ctx := withHooks(t.Context(), hooks{mergeStep: func(now string) {
 				if now == step {
 					seen = f.output(f.dir, "for-each-ref", "--format=%(objectname)", "refs/pr-guard/commit/"+f.handle)
 				}
-			}
-			err = p.Merge(t.Context(), f.git, m)
-			mergeStep = old
+			}})
+			err = p.Merge(ctx, f.git, m)
 			f.do(err)
 			if seen != m.Commit {
 				t.Fatalf("at %s: commit ref = %q, want %q", step, seen, m.Commit)
@@ -715,6 +735,7 @@ func TestMergePinsNonWaitingRef(t *testing.T) {
 	}
 
 	t.Run("dropped on refusal", func(t *testing.T) {
+		t.Parallel()
 		f := newMerge(t, mergeBase, ourSide, theirSide)
 		p := f.begin()
 		defer p.Close()
@@ -722,14 +743,12 @@ func TestMergePinsNonWaitingRef(t *testing.T) {
 		f.do(err)
 		f.put(f.dir, layout{"c": "mine\n"})
 		var seen string
-		old := mergeStep
-		mergeStep = func(now string) {
+		ctx := withHooks(t.Context(), hooks{mergeStep: func(now string) {
 			if now == "recorded" {
 				seen = f.output(f.dir, "for-each-ref", "--format=%(objectname)", "refs/pr-guard/commit/"+f.handle)
 			}
-		}
-		err = p.Merge(t.Context(), f.git, m)
-		mergeStep = old
+		}})
+		err = p.Merge(ctx, f.git, m)
 		var blocked *InTheWayError
 		if !errors.As(err, &blocked) {
 			t.Fatalf("Merge: %v, want InTheWayError", err)
@@ -744,6 +763,7 @@ func TestMergePinsNonWaitingRef(t *testing.T) {
 }
 
 func TestMergeRefusedPreservesLease(t *testing.T) {
+	t.Parallel()
 	f := newMerge(t, mergeBase, ourSide, theirSide)
 	p := f.begin()
 	m, err := p.PlanMerge(t.Context(), f.git, f.head, f.head, f.target, mergeEnv)

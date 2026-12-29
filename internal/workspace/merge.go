@@ -311,12 +311,12 @@ func (p *Publication) Merge(ctx context.Context, git *gitcmd.Runner, m Merging) 
 	if _, err := git.Run(ctx, gitcmd.Command{Repo: p.View.Clone, Args: []string{"update-ref", ref, m.result()}}); err != nil {
 		return hideMerge(ctx, err)
 	}
-	mergeStep("pinned")
+	callMergeStep(ctx, "pinned")
 	p.turn.entry.Merge = &m
 	if err := p.turn.write(); err != nil {
 		return err
 	}
-	mergeStep("recorded")
+	callMergeStep(ctx, "recorded")
 	return p.move(ctx, git, true)
 }
 
@@ -419,7 +419,7 @@ func (p *Publication) advance(ctx context.Context, git *gitcmd.Runner, repo gitc
 		case err != nil:
 			return err
 		}
-		mergeStep("indexed")
+		callMergeStep(ctx, "indexed")
 		return p.moveHead(ctx, git, repo, m)
 	}
 	f, err := readMove(ctx, git, repo, m)
@@ -462,12 +462,12 @@ func (p *Publication) advance(ctx context.Context, git *gitcmd.Runner, repo gitc
 			return err
 		}
 	}
-	mergeStep("applied")
+	callMergeStep(ctx, "applied")
 	if m.Waiting() {
 		if err := p.stage(ctx, git, repo, m, ""); err != nil {
 			return err
 		}
-		mergeStep("staged")
+		callMergeStep(ctx, "staged")
 		return nil
 	}
 	return p.moveHead(ctx, git, repo, m)
@@ -479,7 +479,7 @@ func (p *Publication) moveHead(ctx context.Context, git *gitcmd.Runner, repo git
 		Args: []string{"update-ref", "HEAD", m.Commit, m.Head}}); err != nil {
 		return errMerge // Not an ErrIndexLocked: the files have changed.
 	}
-	mergeStep("moved")
+	callMergeStep(ctx, "moved")
 	return nil
 }
 
