@@ -61,7 +61,7 @@ func scan(cfg *config.Config, checks []hook.Check, git *gitcmd.Runner) func(stri
 				return &scanFailed{true, fmt.Sprintf("check %s, the secret scan, refused %s", check.Name, what)}
 			}
 			failed := func(err error) error {
-				tell("the secret scan: " + err.Error())
+				tellCtx(ctx, "the secret scan: "+err.Error())
 				return &scanFailed{false, fmt.Sprintf("check %s, the secret scan, could not run", check.Name)}
 			}
 			if len(files) > 0 {
@@ -119,14 +119,14 @@ func (retireRefusal) Error() string { return "retire refused" }
 // landed work.
 func retireRequest(ctx context.Context, cfg *config.Config, session string, r contract.RetireRequest) contract.Response {
 	if cfg.Forge == nil || cfg.StateDir == "" || !cfg.HasWorkspaceDir() || cfg.Principal == "" {
-		return refuse("retire needs [forge], state_dir, workspace_dir and principal")
+		return refuseCtx(ctx, "retire needs [forge], state_dir, workspace_dir and principal")
 	}
 	if session == "" {
 		return unavailable
 	}
 	git, err := newGit()
 	if err != nil {
-		return refuse(err.Error())
+		return refuseCtx(ctx, err.Error())
 	}
 	setup := workspace.Setup{StateDir: cfg.StateDir, Principal: cfg.Principal}
 	branch := workspace.Branch(r.Handle)
@@ -135,11 +135,11 @@ func retireRequest(ctx context.Context, cfg *config.Config, session string, r co
 			var none workspace.Setup
 			repository, missing := find(cfg, alias)
 			if missing != nil {
-				return none, retireRefusal{refuse("the repository of the workspace is not configured")}
+				return none, retireRefusal{refuseCtx(ctx, "the repository of the workspace is not configured")}
 			}
 			workDir := cfg.WorkspaceDirFor(repository.Alias)
 			if workDir == "" {
-				return none, retireRefusal{refuse("retire needs [forge], state_dir, workspace_dir and principal")}
+				return none, retireRefusal{refuseCtx(ctx, "retire needs [forge], state_dir, workspace_dir and principal")}
 			}
 			var checks []hook.Check
 			if r.Discard != "" { // Only an archive needs the scan.
@@ -147,24 +147,24 @@ func retireRequest(ctx context.Context, cfg *config.Config, session string, r co
 				checks, _, err = hook.Configured(cfg.Checks, repository)
 				switch {
 				case errors.Is(err, hook.ErrNoScanChoice):
-					tell(err.Error())
+					tellCtx(ctx, err.Error())
 					return none, retireRefusal{refusal(contract.BackendUnavailable, "",
 						"The repository "+repository.Alias+" has no secret_scan. Ask the operator.")}
 				case err != nil:
-					return none, retireRefusal{refuse(err.Error())}
+					return none, retireRefusal{refuseCtx(ctx, err.Error())}
 				}
 			}
 			token, err := secret.Read(ctx, cfg.Forge.Token)
 			if err != nil {
-				return none, retireRefusal{refuse("cannot read the token")}
+				return none, retireRefusal{refuseCtx(ctx, "cannot read the token")}
 			}
 			reader, err := open.Reader(cfg.Forge.Kind, cfg.Forge.URL, token.Reveal())
 			if err != nil {
-				return none, retireRefusal{refuse("cannot use the forge")}
+				return none, retireRefusal{refuseCtx(ctx, "cannot use the forge")}
 			}
 			// Before the request, which can write a new archive.
 			if err := workspace.Expire(cfg.StateDir, cfg.ArchiveAge); err != nil {
-				tell("cannot remove old archives")
+				tellCtx(ctx, "cannot remove old archives")
 			}
 			prepared := workspace.Setup{
 				StateDir: cfg.StateDir, WorkspaceDir: workDir, Principal: cfg.Principal,
@@ -189,7 +189,7 @@ func retireRequest(ctx context.Context, cfg *config.Config, session string, r co
 					return err
 				}
 				// The publication stays unfinished, and Retire looks for a proof.
-				tell("cannot settle the publication")
+				tellCtx(ctx, "cannot settle the publication")
 				return nil
 			}
 			g.Pulls = func(ctx context.Context) error {
@@ -210,7 +210,7 @@ func retireRequest(ctx context.Context, cfg *config.Config, session string, r co
 					now, err := publish.DeleteBranch(ctx, publish.Delivery{Hooks: runner, Remote: remote, Branch: branch, Expected: tip})
 					var refused workspace.Refusal
 					if errors.As(err, &refused) { // The branch stays, and a repeat would not help.
-						tell("the remote branch of landed work stays: " + err.Error())
+						tellCtx(ctx, "the remote branch of landed work stays: "+err.Error())
 						return now, nil
 					}
 					return now, err
@@ -220,7 +220,7 @@ func retireRequest(ctx context.Context, cfg *config.Config, session string, r co
 		},
 	}
 	got, err := workspace.Retire(ctx, git, setup, session, r.Handle, r.Discard, guard)
-	return retired(got, err)
+	return retiredCtx(ctx, got, err)
 }
 
 // noOpenPull reads the pull requests of the branch of a workspace, into every
@@ -254,6 +254,10 @@ func branchUsed(ctx context.Context, reader forge.Reader, repo, branch string) (
 
 // retired maps a result of workspace.Retire to the contract.
 func retired(got contract.Retired, err error) contract.Response {
+	return retiredCtx(nil, got, err)
+}
+
+func retiredCtx(ctx context.Context, got contract.Retired, err error) contract.Response {
 	var local workspace.LocalError
 	var scanned *scanFailed
 	var preparedRefusal retireRefusal
@@ -263,7 +267,7 @@ func retired(got contract.Retired, err error) contract.Response {
 	case errors.As(err, &preparedRefusal):
 		return preparedRefusal.res
 	case errors.Is(err, workspace.ErrUncertain):
-		res := answer(nil, err)
+		res := answerCtx(ctx, nil, err)
 		if got.Handle != "" {
 			res.Data = got
 		}
@@ -289,16 +293,16 @@ func retired(got contract.Retired, err error) contract.Response {
 	case errors.Is(err, errPullOpen):
 		return contract.Response{Outcome: contract.Refused, Reason: contract.PullRequestOpen}
 	case errors.Is(err, errPullsRead):
-		return refuse(err.Error())
+		return refuseCtx(ctx, err.Error())
 	case errors.As(err, &local):
 		return refusal(contract.LocalChanges, "", local.Error())
 	case err == workspace.ErrInUse:
 		return refusal(contract.Busy, "", workspace.ErrInUse.Error())
 	case errors.Is(err, workspace.ErrInUse):
-		tell(err.Error())
+		tellCtx(ctx, err.Error())
 		return refusal(contract.Busy, "", workspace.ErrUseUnknown.Error())
 	case errors.Is(err, store.ErrBusy):
 		return contract.Response{Outcome: contract.Refused, Reason: contract.Busy}
 	}
-	return refusedPreview(err)
+	return refusedPreview(ctx, err)
 }

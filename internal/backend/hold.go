@@ -49,10 +49,10 @@ func placeHold(ctx context.Context, cfg *config.Config, req request) (contract.R
 				case err == nil:
 					return contract.Response{Outcome: contract.OK, Data: data}
 				case errors.Is(err, hold.ErrUncertain):
-					tell(err.Error())
+					tellCtx(ctx, err.Error())
 					return contract.Response{Outcome: contract.Uncertain, Data: data}
 				}
-				return holdRefused(err)
+				return holdRefused(ctx, err)
 			})
 		res.Version = r.Version // Hold compares it with the request.
 		return res
@@ -72,10 +72,10 @@ func releaseHold(ctx context.Context, cfg *config.Config, req request) (contract
 				case err == nil:
 					return contract.Response{Outcome: contract.OK, Data: data}
 				case errors.Is(err, hold.ErrUncertain):
-					tell(err.Error())
+					tellCtx(ctx, err.Error())
 					return contract.Response{Outcome: contract.Uncertain, Data: data}
 				}
-				return holdRefused(err)
+				return holdRefused(ctx, err)
 			})
 		res.Version = r.Version
 		return res
@@ -85,7 +85,7 @@ func releaseHold(ctx context.Context, cfg *config.Config, req request) (contract
 
 // holdRefused is for an error of Place or Release without an effect that is not
 // reported.
-func holdRefused(err error) contract.Response {
+func holdRefused(ctx context.Context, err error) contract.Response {
 	var missing forge.MissingLabel
 	switch {
 	case errors.Is(err, hold.ErrNotFound):
@@ -96,7 +96,7 @@ func holdRefused(err error) contract.Response {
 		return refusal(contract.BackendUnavailable, "",
 			fmt.Sprintf("The repository has no label %q. The operator must create it.", missing.Name))
 	}
-	tell(err.Error())
+	tellCtx(ctx, err.Error())
 	// The errors of hold, store and forge hold no path, token or server text.
 	return refusal(contract.BackendUnavailable, "", err.Error())
 }
@@ -107,28 +107,28 @@ func holdRefused(err error) contract.Response {
 func changeHold(ctx context.Context, cfg *config.Config, session, handle, head string,
 	change func(hold.Holds, contract.Target, func(string) *contract.Response) contract.Response) contract.Response {
 	if cfg.Forge == nil || cfg.Forge.HoldLabel == "" || cfg.StateDir == "" || !cfg.HasWorkspaceDir() || cfg.Principal == "" {
-		return refuse("a hold needs [forge] with hold_label, state_dir, workspace_dir and principal")
+		return refuseCtx(ctx, "a hold needs [forge] with hold_label, state_dir, workspace_dir and principal")
 	}
 	if cfg.Forge.WriteToken == nil {
-		return refuse("a hold needs forge.write_token")
+		return refuseCtx(ctx, "a hold needs forge.write_token")
 	}
 	turn, err := workspace.BeginForgeWriteIn(cfg.StateDir, workspaceRoots(cfg), cfg.Principal, session, handle)
 	if err != nil {
-		return refusedWrite(err)
+		return refusedWrite(ctx, err)
 	}
 	defer turn.Close()
 	view := turn.View
 	repository, missing := find(cfg, view.Repository)
 	if missing != nil {
-		return refuse("the repository of the workspace is not configured")
+		return refuseCtx(ctx, "the repository of the workspace is not configured")
 	}
 	git, err := newGit()
 	if err != nil {
-		return refuse(err.Error())
+		return refuseCtx(ctx, err.Error())
 	}
 	reader, token, err := connect(ctx, cfg)
 	if err != nil {
-		return refuse("cannot read the token or use the forge")
+		return refuseCtx(ctx, "cannot read the token or use the forge")
 	}
 	remote := workspace.Remote{Alias: repository.Alias, URL: workspace.CloneURL(cfg.Forge.URL, repository.Repository),
 		Branch: repository.TargetBranch, Token: token}
@@ -136,13 +136,13 @@ func changeHold(ctx context.Context, cfg *config.Config, session, handle, head s
 	tip, _, err := remote.Tip(ctx, git, view.Clone, branch, config.ReadLimit)
 	switch {
 	case err != nil:
-		return refuse("cannot read the remote branch")
+		return refuseCtx(ctx, "cannot read the remote branch")
 	case tip != head:
 		return stale("head")
 	}
 	pulls, err := reader.Pulls(ctx, repository.Repository, branch, repository.TargetBranch)
 	if err != nil {
-		return refuse("cannot read from the forge")
+		return refuseCtx(ctx, "cannot read from the forge")
 	}
 	found, closed := publish.Matching(pulls, head, head, 0)
 	switch {
@@ -157,7 +157,7 @@ func changeHold(ctx context.Context, cfg *config.Config, session, handle, head s
 	}
 	writer, _, err := openWriter(ctx, cfg, token)
 	if err != nil {
-		return refuse(err.Error())
+		return refuseCtx(ctx, err.Error())
 	}
 	holds := holdsOf(cfg, repository, reader)
 	holds.Writer = writer
@@ -169,22 +169,22 @@ func changeHold(ctx context.Context, cfg *config.Config, session, handle, head s
 			res = refusal(contract.BackendUnavailable, "",
 				"The repository "+repository.Alias+" has no secret_scan. Ask the operator, or leave reason out.")
 		case err != nil:
-			res = refuse(err.Error())
+			res = refuseCtx(ctx, err.Error())
 		default:
 			runner := hook.Runner{Git: git, Repo: view.Clone.Dir, Dir: filepath.Join(cfg.StateDir, "checks"),
-				Stderr: diagnostics, Keep: turn.Lock()}
+				Stderr: getDiagnostics(ctx), Keep: turn.Lock()}
 			err = publish.ScanTexts(ctx, runner, cfg.Checks, repository, publish.Texts{Reason: reason})
 			if err == nil {
 				return nil
 			}
-			res = notSent(err)
+			res = notSent(ctx, err)
 		}
 		return &res
 	}
 	target := contract.Target{Handle: handle, Head: head, Repository: repository.Alias, PullRequest: found[0].Number}
 	res := change(holds, target, scan)
 	if (res.Outcome == contract.OK || res.Outcome == contract.Uncertain) && turn.Accept() != nil {
-		tell("the lease of the workspace is not renewed")
+		tellCtx(ctx, "the lease of the workspace is not renewed")
 	}
 	return res
 }
