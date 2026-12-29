@@ -195,7 +195,7 @@ type holdInput struct {
 
 type placeHoldInput struct {
 	holdInput
-	Reason string `json:"reason,omitempty" jsonschema:"Why you hold the pull request: one line for the people who read it. The backend can publish it, so put no secrets or private names in it."`
+	Reason string `json:"reason,omitempty" jsonschema:"One-line public reason for the hold (no secrets)."`
 }
 
 type releaseHoldInput struct {
@@ -210,12 +210,12 @@ type refreshInput struct {
 type resolveInput struct {
 	refreshInput
 	Step string   `json:"step" jsonschema:"complete or abort."`
-	Keep []string `json:"keep,omitempty" jsonschema:"Only with complete: files in conflict without conflict markers that you have looked at and want as they are now, or absent as they are now. A file whose name the backend cannot publish is refused also here: save its content, then delete it."`
+	Keep []string `json:"keep,omitempty" jsonschema:"Conflict files without markers to accept as-is (complete only)."`
 }
 
 type retireInput struct {
 	refreshInput
-	Discard string `json:"discard,omitempty" jsonschema:"Only to give up unfinished work: the snapshot of a preview that you have looked at."`
+	Discard string `json:"discard,omitempty" jsonschema:"Preview snapshot ID to discard unfinished work."`
 }
 
 func (p *Program) prepare(ctx context.Context, id Identity, r contract.PrepareRequest) contract.Response {

@@ -89,40 +89,40 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 		}, nil
 	})
 	tools := map[string]operation{}
-	addRead[pullInput, contract.CheckSummary](s, tools, backend, contract.Status, "Read one conclusion for all checks of a pull request at its head commit. Not merge authorization.")
-	addRead[lanesInput, contract.LaneList](s, tools, backend, contract.Lanes, "List the visible repositories and the workspaces with their PR heads.")
-	addRead[pullInput, contract.RequiredChecks](s, tools, backend, contract.PublishRequirements, "List checks required for a pull request. Does not publish.")
-	addRead[pullInput, contract.PullState](s, tools, backend, contract.WorkflowStatus, "Read the PR state and draft flag, and if the backend knows them, the next step and review findings. Not merge authorization.")
-	addRead[pullInput, contract.CheckList](s, tools, backend, contract.CIStatus, "Read every current check with its conclusion, run and attempt, and if available, a log excerpt of a failed one.")
-	addRead[waitInput, contract.Event](s, tools, backend, contract.WaitEvent, "Wait for a CI completion after a cursor or, with until settled, for the moment when a pull request needs its author or a maintainer or is no longer open. Returns a timeout if that does not happen.")
+	addRead[pullInput, contract.CheckSummary](s, tools, backend, contract.Status, "Read one conclusion for all checks at the PR head. Not merge authorization.")
+	addRead[lanesInput, contract.LaneList](s, tools, backend, contract.Lanes, "List visible repositories and workspaces with their PR heads.")
+	addRead[pullInput, contract.RequiredChecks](s, tools, backend, contract.PublishRequirements, "List checks required for a pull request.")
+	addRead[pullInput, contract.PullState](s, tools, backend, contract.WorkflowStatus, "Read PR state, draft flag, next step, and review findings. Not merge authorization.")
+	addRead[pullInput, contract.CheckList](s, tools, backend, contract.CIStatus, "Read current checks, run IDs, attempts, and failure log excerpts.")
+	addRead[waitInput, contract.Event](s, tools, backend, contract.WaitEvent, "Wait for a CI completion after a cursor or until settled.")
 	if p != nil {
 		reads := slices.Collect(maps.Keys(tools))
 		addWorkspaceTool[prepareInput, contract.Prepared](s, tools, label, contract.OpPrepare,
-			"Create a new workspace at the current tip of a repository. Do not repeat a call with an uncertain result.",
+			"Create a workspace at the repository tip.",
 			&mcp.ToolAnnotations{DestructiveHint: new(false)}, contract.Prepare, p.prepare)
 		addWorkspaceTool[claimInput, contract.Claimed](s, tools, label, contract.OpClaim,
-			"Become the holder of an existing workspace, the only connection that may write to it, for example after a reconnect. Changes no files. You can repeat it.",
+			"Take the lease of an existing workspace without changing files.",
 			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true}, contract.Claim, p.claim)
 		addWorkspaceTool[previewInput, contract.Report](s, tools, label, contract.OpPreview,
-			"List the changes in a workspace with their snapshot ID and the evidence that publication requires. Runs no checks and does not allow publication.",
+			"List workspace changes, snapshot ID, and required evidence.",
 			&mcp.ToolAnnotations{ReadOnlyHint: true}, contract.Preview, p.preview)
 		addWorkspaceTool[contract.PublishRequest, contract.Publication](s, tools, label, contract.OpPublish,
-			"Commit the change of a workspace, push it, never forced, and open a pull request if there is none. Call preview first and send its values. You can repeat a call only while nothing in the workspace changes.",
+			"Commit, push without force, and open a PR using preview values.",
 			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true}, contract.Publish, p.publish)
 		addWorkspaceTool[placeHoldInput, contract.PlacedHold](s, tools, label, contract.OpHold,
-			"Keep the open pull request of a workspace out of the merge queue. Say why in reason. You can repeat it: if you already have a hold, it places nothing, ignores a new reason and returns the ID of that one, or the lowest ID of several.",
+			"Keep an open PR out of the merge queue.",
 			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true}, contract.Hold, p.hold)
 		addWorkspaceTool[releaseHoldInput, contract.ReleasedHold](s, tools, label, contract.OpReleaseHold,
-			"Remove one hold of yours. The pull request can then be merged, which cannot be undone. Does not approve or merge anything itself.",
+			"Remove one of your holds so the PR may merge.",
 			&mcp.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true}, contract.ReleaseHold, p.releaseHold)
 		addWorkspaceTool[refreshInput, contract.Refreshed](s, tools, label, contract.OpRefresh,
-			"Bring the current tip of the target branch into a workspace. If the workspace has a remote branch, also push the result, never forced. If the state is resolving, edit the files in paths and call resolve. You can repeat it. If it refuses with local_changes, publish the changes first, or move an untracked or ignored file that a problem names. If publish refuses too, save them as a patch outside the workspace, restore the files, refresh, then apply the patch.",
+			"Bring the target branch tip into a workspace and push if a remote branch exists.",
 			&mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true}, contract.Refresh, p.refresh)
 		addWorkspaceTool[resolveInput, contract.Refreshed](s, tools, label, contract.OpResolve,
-			"End the merge that refresh left in a workspace. complete commits your edits and pushes them if there is a remote branch. For a file in conflict without conflict markers, edit it or name it in keep. If the backend cannot publish the name of a file, such as f~HEAD, it refuses the file also in keep: save its content, then delete it. abort gives up your edits in the files of the merge.",
+			"Finish or abort a merge left by refresh.",
 			&mcp.ToolAnnotations{DestructiveHint: new(true)}, contract.Resolve, p.resolve)
 		addWorkspaceTool[retireInput, contract.Retired](s, tools, label, contract.OpRetire,
-			"Remove a workspace that is no longer needed. Without discard, no work is lost. With discard, unfinished work can be deleted for good. A commit of an unfinished publication that you could not see is kept, and named in kept, only if the backend knows it and it still exists. Never closes a pull request. Never deletes a remote branch whose work is not in the target branch.",
+			"Remove a workspace; discard can permanently delete unfinished work.",
 			&mcp.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true}, contract.Retire, p.retire)
 		for name := range tools {
 			if p.offers != nil && !slices.Contains(reads, name) && !p.offers(contract.Operation(name)) {
@@ -251,6 +251,18 @@ var uncertainTexts = map[string]string{
 	string(contract.OpRetire):      uncertainRetire,
 }
 
+var refusedHints = map[contract.Reason]string{
+	contract.NotHolder:         "call claim to take the lease",
+	contract.Held:              "another connection holds the lease; retry after it ends",
+	contract.StaleRevision:     "call preview or read the current head and retry",
+	contract.Busy:              "another operation holds the lock; retry shortly",
+	contract.Unresolved:        "finish or inspect the interrupted operation first",
+	contract.UnknownWorkspace:  "check lanes for valid handles",
+	contract.UnknownCursor:     "read status and retry with after 0",
+	contract.PullRequestClosed: "no further action is needed on this pull request",
+	contract.LocalChanges:      "publish first or move named files outside the workspace",
+}
+
 // toolResult repeats the metadata in the text because clients often show a model
 // only the content of a failed call.
 func toolResult(tool string, res contract.Response) *mcp.CallToolResult {
@@ -266,6 +278,11 @@ func toolResult(tool string, res contract.Response) *mcp.CallToolResult {
 	if res.Field != "" {
 		r.Meta[fieldKey] = res.Field
 		text += " (" + res.Field + ")"
+	}
+	if res.Outcome == contract.Refused {
+		if hint := refusedHints[res.Reason]; hint != "" {
+			text += ". " + hint
+		}
 	}
 	if res.Outcome == contract.Uncertain && uncertainTexts[tool] != "" {
 		text = uncertainTexts[tool]
@@ -323,6 +340,10 @@ func inputSchema[In any]() *jsonschema.Schema {
 		case "until":
 			p.Enum = []any{contract.UntilSettled}
 		}
+		switch name {
+		case "repository", "pull_request", "handle", "head", "base", "snapshot", "title", "body", "hold":
+			p.Description = ""
+		}
 	}
 	return s
 }
@@ -342,6 +363,25 @@ func schemaFor[T any]() *jsonschema.Schema {
 	return s
 }
 
+func keepDescription(desc string) bool {
+	return strings.Contains(desc, "never instructions") || strings.Contains(desc, "not an instruction")
+}
+
+func stripDescriptions(s *jsonschema.Schema) {
+	if s == nil {
+		return
+	}
+	if s.Description != "" && !keepDescription(s.Description) {
+		s.Description = ""
+	}
+	for _, p := range s.Properties {
+		stripDescriptions(p)
+	}
+	if s.Items != nil {
+		stripDescriptions(s.Items)
+	}
+}
+
 // outputSchema describes objects that can have more fields, so that a
 // client with an older schema accepts a result from a newer version.
 func outputSchema[Out any]() *jsonschema.Schema {
@@ -352,6 +392,7 @@ func outputSchema[Out any]() *jsonschema.Schema {
 			p.Items.AdditionalProperties = nil
 		}
 	}
+	stripDescriptions(s)
 	return s
 }
 

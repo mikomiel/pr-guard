@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -84,8 +85,8 @@ func TestWriteTools(t *testing.T) {
 			"lost reply":     {`kill -9 $$`, tc.uncertain, nil},
 			"uncertain":      {`echo '{"version":1,"outcome":"uncertain","data":` + tc.data + `}'`, tc.uncertain, data},
 			"other handle":   {`echo '{"version":1,"outcome":"ok","data":` + tc.data + `}' | sed s/work-1/work-2/`, tc.uncertain, nil},
-			"another holder": {`echo '{"version":1,"outcome":"refused","reason":"not_holder"}'`, "refused: not_holder", nil},
-			"unresolved":     {`echo '{"version":1,"outcome":"refused","reason":"unresolved"}'`, "refused: unresolved", nil},
+			"another holder": {`echo '{"version":1,"outcome":"refused","reason":"not_holder"}'`, "refused: not_holder. " + refusedHints[contract.NotHolder], nil},
+			"unresolved":     {`echo '{"version":1,"outcome":"refused","reason":"unresolved"}'`, "refused: unresolved. " + refusedHints[contract.Unresolved], nil},
 		} {
 			r, err := call(ctx, answer.script)
 			must(t, err)
