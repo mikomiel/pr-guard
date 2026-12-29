@@ -20,7 +20,7 @@ import (
 
 func (f *publishing) retire(session string) string {
 	f.t.Helper()
-	got := call(f.t, f.loaded(), session, "retire", `{"handle":"`+f.handle+`"}`)
+	got := f.call(f.loaded(), session, "retire", `{"handle":"`+f.handle+`"}`)
 	if strings.Contains(got, writeMarker) || strings.Contains(got, marker) || strings.Contains(got, f.root) {
 		f.t.Error("the reply shows too much:", got)
 	}
@@ -50,7 +50,8 @@ func (f *publishing) removed(got, kept string) {
 }
 
 func TestRetire(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	// Neither a write token nor a repeat is needed.
 	if err := os.Remove(filepath.Join(f.root, "write-token")); err != nil {
 		t.Fatal(err)
@@ -67,10 +68,7 @@ func TestRetire(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer records.Close()
-	lock, err := records.Lock(f.handle) // As run does.
-	if err != nil {
-		t.Fatal(err)
-	}
+	lock := mustLock(t, records, f.handle) // As run does.
 	f.stays(f.retire("one"), `"busy"`)
 	lock.Close()
 
@@ -95,7 +93,8 @@ func TestRetire(t *testing.T) {
 }
 
 func TestRetirePulls(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	f.published(f.publish("one", f.request()))
 	f.stays(f.retire("one"), `"pull_request_open"`)
 
@@ -124,14 +123,16 @@ func TestRetirePulls(t *testing.T) {
 
 // retire settles an unfinished publication as publish does.
 func TestRetireUnfinished(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	f.stop("pushed", f.request())
 	f.pulls = nil
 	f.removed(f.retire("one"), `{"kind":"branch","name":"`+f.handle+`"}`)
 }
 
 func TestRetireOnlyLocal(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	f.refusePush = true
 	want(t, f.publish("one", f.request()), `"uncertain"`)
 	f.stays(f.retire("one"), `"unresolved"`, "publish with empty paths", "retire with discard")
@@ -139,7 +140,8 @@ func TestRetireOnlyLocal(t *testing.T) {
 
 // An interrupted refresh gets its own answer, not the one of a publication.
 func TestRetireInterruptedRefresh(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	path := filepath.Join(f.state, "workspaces", f.handle+".json")
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -159,7 +161,8 @@ func TestRetireInterruptedRefresh(t *testing.T) {
 
 // Git can lose the recorded commit, here without a push of it.
 func TestRetireLostCommit(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	r := f.request()
 	f.refusePush = true
 	want(t, f.publish("one", r), `"uncertain"`)
@@ -173,15 +176,16 @@ func TestRetireLostCommit(t *testing.T) {
 		t.Fatal("the commit is not lost")
 	}
 
-	want(t, call(t, f.loaded(), "one", "claim", `{"handle":"`+f.handle+`"}`), `"outcome":"ok"`, `"unresolved":true`)
-	want(t, call(t, f.loaded(), "one", "preview", `{"handle":"`+f.handle+`"}`), `"outcome":"ok"`)
+	want(t, f.call(f.loaded(), "one", "claim", `{"handle":"`+f.handle+`"}`), `"outcome":"ok"`, `"unresolved":true`)
+	want(t, f.call(f.loaded(), "one", "preview", `{"handle":"`+f.handle+`"}`), `"outcome":"ok"`)
 	want(t, f.publish("one", finishing(r)), `"unresolved"`)
 	f.stays(f.retire("one"), `"unresolved"`)
 }
 
 // The fetch brings back a lost commit that the remote branch has.
 func TestRetireLostCommitOnBranch(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	f.stop("pushed", f.request())
 	f.pulls = nil
 	commit := f.remote()
@@ -199,7 +203,8 @@ func TestRetireLostCommitOnBranch(t *testing.T) {
 
 // A pull request that the forge no longer has does not stop a removal.
 func TestRetirePullGone(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	f.published(f.publish("one", f.request()))
 	f.pulls = nil
 	f.removed(f.retire("one"), `{"kind":"branch","name":"`+f.handle+`"}`)
@@ -208,9 +213,11 @@ func TestRetirePullGone(t *testing.T) {
 // A commit that HEAD does not have can be named only by the record. So retire does
 // not close the record, but publish does.
 func TestRetireDroppedCommit(t *testing.T) {
+	t.Parallel()
 	for name, published := range map[string]bool{"first": false, "after another": true} {
 		t.Run(name, func(t *testing.T) {
-			f := newPublishing(t)
+			t.Parallel()
+			f := newParallelPublishing(t)
 			before, kept := f.base, ""
 			if published {
 				f.published(f.publish("one", f.request()))
@@ -234,7 +241,7 @@ func TestRetireDroppedCommit(t *testing.T) {
 
 func (f *publishing) discard(snapshot string) string {
 	f.t.Helper()
-	got := call(f.t, f.loaded(), "one", "retire", `{"handle":"`+f.handle+`","discard":"`+snapshot+`"}`)
+	got := f.call(f.loaded(), "one", "retire", `{"handle":"`+f.handle+`","discard":"`+snapshot+`"}`)
 	if strings.Contains(got, writeMarker) || strings.Contains(got, marker) || strings.Contains(got, f.root) {
 		f.t.Error("the reply shows too much:", got)
 	}
@@ -243,7 +250,7 @@ func (f *publishing) discard(snapshot string) string {
 
 func (f *publishing) confirmed() string {
 	f.t.Helper()
-	got := call(f.t, f.loaded(), "one", "preview", `{"handle":"`+f.handle+`"}`)
+	got := f.call(f.loaded(), "one", "preview", `{"handle":"`+f.handle+`"}`)
 	found := regexp.MustCompile(`"snapshot":"([0-9a-f]+)"`).FindStringSubmatch(got)
 	if found == nil {
 		f.t.Fatal(got)
@@ -254,8 +261,9 @@ func (f *publishing) confirmed() string {
 // The recorded commit is kept and named, also after a request that was refused,
 // and when only the record names it.
 func TestRetireDiscardRecorded(t *testing.T) {
+	t.Parallel()
 	for _, reflog := range []bool{true, false} {
-		f := newPublishing(t)
+		f := newParallelPublishing(t)
 		f.refusePush = true
 		want(t, f.publish("one", f.request()), `"uncertain"`)
 		commit := f.out("-C", f.dir, "rev-parse", "HEAD")
@@ -269,7 +277,8 @@ func TestRetireDiscardRecorded(t *testing.T) {
 }
 
 func TestRetireDiscard(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	f.put(filepath.Join(f.dir, "b.txt"), "fine\n")
 	// Without a choice about the scan, nothing is archived.
 	old := f.configuration
@@ -323,9 +332,11 @@ func TestRetireDiscard(t *testing.T) {
 // A commit made by hand is given up with the snapshot of a preview, and the archive
 // has it.
 func TestRetireDiscardOtherHead(t *testing.T) {
+	t.Parallel()
 	for name, stop := range map[string]bool{"no publication": false, "on an unfinished one": true} {
 		t.Run(name, func(t *testing.T) {
-			f := newPublishing(t)
+			t.Parallel()
+			f := newParallelPublishing(t)
 			if stop {
 				f.stop("committed", f.request())
 			}
@@ -365,7 +376,8 @@ func TestRetireDiscardOtherHead(t *testing.T) {
 
 // The setting of the repository reaches the removal.
 func TestRetireRecreatable(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	if err := os.MkdirAll(filepath.Join(f.dir, "made", "a"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +390,8 @@ func TestRetireRecreatable(t *testing.T) {
 
 // The work of a nested repository, also its own commits, is in the archive.
 func TestRetireDiscardNested(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	nested := filepath.Join(f.dir, "inner")
 	f.git("init", "--quiet", nested)
 	f.put(filepath.Join(nested, "new.txt"), "nested\n")
@@ -401,7 +414,8 @@ func TestRetireDiscardNested(t *testing.T) {
 }
 
 func TestRetireArchiveDays(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	archives := filepath.Join(f.state, "archives")
 	if err := os.MkdirAll(archives, 0o700); err != nil {
 		t.Fatal(err)
@@ -427,7 +441,8 @@ func TestRetireArchiveDays(t *testing.T) {
 // An interrupted retire on a published workspace refuses all five write
 // operations with unresolved (never busy).
 func TestInterruptedRetirePublishedWritesUnresolved(t *testing.T) {
-	f := newHolding(t)
+	t.Parallel()
+	f := newParallelHolding(t)
 	req := contract.PublishRequest{Handle: f.handle, Base: f.base, ExpectedTip: f.head, Snapshot: strings.Repeat("a", 64)}
 	path := filepath.Join(f.publishing.state, "workspaces", f.handle+".json")
 	raw, err := os.ReadFile(path)
@@ -445,13 +460,13 @@ func TestInterruptedRetirePublishedWritesUnresolved(t *testing.T) {
 		"publish": func() string { return f.publish("one", req) },
 		"refresh": func() string { return f.refresh() },
 		"resolve": func() string {
-			return call(t, f.loaded(), "one", "resolve", `{"handle":"`+f.handle+`","step":"abort"}`)
+			return f.call(f.loaded(), "one", "resolve", `{"handle":"`+f.handle+`","step":"abort"}`)
 		},
 		"hold": func() string {
-			return call(t, f.loaded(), "one", "hold", `{"handle":"`+f.handle+`","head":"`+f.head+`"}`)
+			return f.call(f.loaded(), "one", "hold", `{"handle":"`+f.handle+`","head":"`+f.head+`"}`)
 		},
 		"release_hold": func() string {
-			return call(t, f.loaded(), "one", "release_hold", `{"handle":"`+f.handle+`","head":"`+f.head+`","hold":1}`)
+			return f.call(f.loaded(), "one", "release_hold", `{"handle":"`+f.handle+`","head":"`+f.head+`","hold":1}`)
 		},
 	}
 	for name, fn := range calls {
@@ -466,12 +481,11 @@ func TestInterruptedRetirePublishedWritesUnresolved(t *testing.T) {
 }
 
 func TestRetireInUseHidesProcPath(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
-	old := diagnostics
-	diagnostics = &buf
-	t.Cleanup(func() { diagnostics = old })
+	ctx := withHooks(t.Context(), hooks{diagnostics: &buf})
 
-	res := retired(contract.Retired{}, workspace.ErrInUse)
+	res := retiredCtx(ctx, contract.Retired{}, workspace.ErrInUse)
 	if res.Outcome != contract.Refused || res.Reason != contract.Busy || res.Problems == nil ||
 		len(*res.Problems) != 1 || (*res.Problems)[0].Message != workspace.ErrInUse.Error() {
 		t.Fatalf("direct ErrInUse: got %+v", res)
@@ -481,7 +495,7 @@ func TestRetireInUseHidesProcPath(t *testing.T) {
 	}
 
 	wrapped := fmt.Errorf("%w: %w: /proc/12345/fd/9: invalid argument", workspace.ErrInUse, workspace.ErrUseUnknown)
-	res = retired(contract.Retired{}, wrapped)
+	res = retiredCtx(ctx, contract.Retired{}, wrapped)
 	if res.Outcome != contract.Refused || res.Reason != contract.Busy || res.Problems == nil ||
 		len(*res.Problems) != 1 || (*res.Problems)[0].Message != workspace.ErrUseUnknown.Error() {
 		t.Fatalf("wrapped ErrInUse: got %+v", res)
@@ -495,6 +509,7 @@ func TestRetireInUseHidesProcPath(t *testing.T) {
 }
 
 func TestRetireRefusalsBeforePrepare(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		session string
@@ -510,11 +525,7 @@ func TestRetireRefusalsBeforePrepare(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				lock, err := records.Lock(f.handle)
-				if err != nil {
-					records.Close()
-					t.Fatal(err)
-				}
+				lock := mustLock(t, records, f.handle)
 				return func() { lock.Close(); records.Close() }
 			},
 		},
@@ -543,7 +554,8 @@ func TestRetireRefusalsBeforePrepare(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newPublishing(t)
+			t.Parallel()
+			f := newParallelPublishing(t)
 			archives := filepath.Join(f.state, "archives")
 			if err := os.MkdirAll(archives, 0o700); err != nil {
 				t.Fatal(err)
@@ -562,7 +574,7 @@ func TestRetireRefusalsBeforePrepare(t *testing.T) {
 			}
 			cleanup := tc.setup(t, f)
 			defer cleanup()
-			got := call(t, f.loaded(), tc.session, "retire", `{"handle":"`+f.handle+`","discard":"`+strings.Repeat("0", 64)+`"}`)
+			got := f.call(f.loaded(), tc.session, "retire", `{"handle":"`+f.handle+`","discard":"`+strings.Repeat("0", 64)+`"}`)
 			want(t, got, `"outcome":"refused"`, tc.want)
 			if _, err := os.Stat(expired); err != nil {
 				t.Fatalf("expired archive was removed on %s refusal: %v", tc.name, err)
@@ -572,8 +584,10 @@ func TestRetireRefusalsBeforePrepare(t *testing.T) {
 }
 
 func TestRetireLandedBranchLazyWriteToken(t *testing.T) {
+	t.Parallel()
 	t.Run("no own commits", func(t *testing.T) {
-		f := newPublishing(t)
+		t.Parallel()
+		f := newParallelPublishing(t)
 		f.configuration += "delete_landed_branch = true\n"
 		if err := os.Remove(filepath.Join(f.root, "write-token")); err != nil {
 			t.Fatal(err)
@@ -584,7 +598,8 @@ func TestRetireLandedBranchLazyWriteToken(t *testing.T) {
 		f.removed(f.retire("one"), "")
 	})
 	t.Run("unlanded", func(t *testing.T) {
-		f := newPublishing(t)
+		t.Parallel()
+		f := newParallelPublishing(t)
 		f.configuration += "delete_landed_branch = true\n"
 		f.published(f.publish("one", f.request()))
 		f.pulls[0].closed, f.pulls[0].head = true, f.remote()
@@ -597,7 +612,8 @@ func TestRetireLandedBranchLazyWriteToken(t *testing.T) {
 		}
 	})
 	t.Run("discard", func(t *testing.T) {
-		f := newPublishing(t)
+		t.Parallel()
+		f := newParallelPublishing(t)
 		f.configuration += "delete_landed_branch = true\n"
 		if err := os.Remove(filepath.Join(f.root, "write-token")); err != nil {
 			t.Fatal(err)
