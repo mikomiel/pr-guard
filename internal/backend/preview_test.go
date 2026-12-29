@@ -54,18 +54,37 @@ func reported(t *testing.T, cfg *config.Config, session, argument string) contra
 	return report
 }
 
+func (f *fixture) reported(cfg *config.Config, session, argument string) contract.Report {
+	f.t.Helper()
+	got := f.call(cfg, session, "preview", argument)
+	report, ok := checked(f.t, got, argument).Data.(contract.Report)
+	if !ok {
+		f.t.Fatal("no report:", got)
+	}
+	return report
+}
+
 // lane is a prepared workspace with the files a, b and c in its base.
 func lane(t *testing.T) (f *fixture, cfg *config.Config, handle, argument, dir string) {
 	t.Helper()
-	f = newFixture(t)
+	return initLane(t, newFixture(t))
+}
+
+func laneParallel(t *testing.T) (f *fixture, cfg *config.Config, handle, argument, dir string) {
+	t.Helper()
+	return initLane(t, newParallelFixture(t))
+}
+
+func initLane(t *testing.T, f *fixture) (*fixture, *config.Config, string, string, string) {
+	t.Helper()
 	for _, name := range []string{"a", "b", "c"} {
 		write(t, filepath.Join(f.root, "seed", name), name+"\n")
 	}
 	f.git("-C", "seed", "add", ".")
 	f.git("-C", "seed", "commit", "--quiet", "-m", "files")
 	f.git("-C", "seed", "push", "--quiet", "../owner/name.git", "main")
-	cfg = f.config("agent", "")
-	handle, argument = f.prepare(cfg, "one")
+	cfg := f.config("agent", "")
+	handle, argument := f.prepare(cfg, "one")
 	return f, cfg, handle, argument, filepath.Join(f.root, "work", handle)
 }
 
@@ -110,8 +129,9 @@ func (f *fixture) everything() string {
 }
 
 func TestPreview(t *testing.T) {
-	f, cfg, handle, argument, dir := lane(t)
-	clean := reported(t, cfg, "one", argument)
+	t.Parallel()
+	f, cfg, handle, argument, dir := laneParallel(t)
+	clean := f.reported(cfg, "one", argument)
 	out, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
 	if err != nil {
 		t.Fatal(err)
@@ -128,7 +148,7 @@ func TestPreview(t *testing.T) {
 	f.git("-C", dir, "mv", "c", "d")
 	write(t, filepath.Join(dir, "new"), "new\n")
 	before := f.everything()
-	changed := reported(t, cfg, "one", argument)
+	changed := f.reported(cfg, "one", argument)
 	want := []contract.Change{{Status: " M", Path: "a"}, {Status: "M ", Path: "b"},
 		{Status: "R ", Path: "d", From: "c"}, {Status: "??", Path: "new"}}
 	if !slices.Equal(changed.Changes, want) || changed.Snapshot == clean.Snapshot {
@@ -140,7 +160,7 @@ func TestPreview(t *testing.T) {
 
 	// The branch of the publication is on the forge.
 	f.git("-C", "seed", "push", "--quiet", "../owner/name.git", "main:refs/heads/"+handle)
-	pushed := reported(t, cfg, "one", argument)
+	pushed := f.reported(cfg, "one", argument)
 	if pushed.Tip != head || pushed.Snapshot == changed.Snapshot || f.log.Len() != 0 {
 		t.Error(pushed.Tip, f.log.String())
 	}
@@ -148,10 +168,8 @@ func TestPreview(t *testing.T) {
 
 // Without the remote branch there is no tip, never "absent", and still a report.
 func TestPreviewWithoutTip(t *testing.T) {
-	_, cfg, _, argument, _ := lane(t)
-	old := tipLimit
-	defer func() { tipLimit = old }()
-	tipLimit = 2 * time.Second
+	t.Parallel()
+	f, cfg, _, argument, _ := laneParallel(t)
 	hung := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		select {
@@ -174,15 +192,16 @@ func TestPreviewWithoutTip(t *testing.T) {
 		}, "cannot read the token"},
 		"forge": {func(c *config.Config) { c.Forge = nil }, "the forge is not configured"},
 	}
+	var logged strings.Builder
+	f.hooks = hooks{tipLimit: 2 * time.Second, diagnostics: &logged}
 	for name, test := range cases {
 		forge, repositories := *cfg.Forge, slices.Clone(cfg.Repositories)
 		broken := *cfg
 		broken.Forge, broken.Repositories = &forge, repositories
 		test.change(&broken)
-		var logged strings.Builder
-		diagnostics = &logged
+		logged.Reset()
 		start := time.Now()
-		if report := reported(t, &broken, "one", argument); report.Tip != "" || time.Since(start) > 20*time.Second {
+		if report := f.reported(&broken, "one", argument); report.Tip != "" || time.Since(start) > 20*time.Second {
 			t.Error(name, report.Tip, time.Since(start))
 		}
 		if logged.String() != "pr-guard: backend: "+test.line+"\n" {
@@ -192,28 +211,29 @@ func TestPreviewWithoutTip(t *testing.T) {
 }
 
 func TestPreviewHolder(t *testing.T) {
-	f, cfg, handle, argument, _ := lane(t)
+	t.Parallel()
+	f, cfg, handle, argument, _ := laneParallel(t)
 	for _, session := range []string{"two", ""} {
 		f.setLease(handle, time.Minute)
-		reported(t, cfg, session, argument)
+		f.reported(cfg, session, argument)
 		if f.leaseEnd(handle).After(time.Now().Add(time.Minute)) {
 			t.Error("renewed by", session)
 		}
 	}
 	// An ended lease is renewed too.
 	f.setLease(handle, -time.Minute)
-	reported(t, cfg, "one", argument)
+	f.reported(cfg, "one", argument)
 	if f.leaseEnd(handle).Before(time.Now().Add(29 * time.Minute)) {
 		t.Error("not renewed")
 	}
 	f.setLease(handle, 2*time.Hour)
-	reported(t, cfg, "two", argument)
+	f.reported(cfg, "two", argument)
 	if f.leaseEnd(handle).After(time.Now().Add(30 * time.Minute)) {
 		t.Error("not cut")
 	}
 	for _, got := range []string{
-		call(t, f.config("second", ""), "one", "preview", argument),
-		call(t, cfg, "one", "preview", `{"handle":"work-none"}`),
+		f.call(f.config("second", ""), "one", "preview", argument),
+		f.call(cfg, "one", "preview", `{"handle":"work-none"}`),
 	} {
 		if got != unknown {
 			t.Error(got)
@@ -221,7 +241,7 @@ func TestPreviewHolder(t *testing.T) {
 	}
 	lost := f.config("agent", "")
 	lost.Principal = ""
-	if got := call(t, lost, "one", "preview", argument); got != refused {
+	if got := f.call(lost, "one", "preview", argument); got != refused {
 		t.Error(got)
 	}
 
@@ -233,11 +253,8 @@ func TestPreviewHolder(t *testing.T) {
 	}
 	defer records.Close()
 	f.setLease(handle, time.Minute)
-	lock, err := records.Lock(handle)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reported(t, cfg, "one", argument)
+	lock := mustLock(t, records, handle)
+	f.reported(cfg, "one", argument)
 	if f.leaseEnd(handle).After(time.Now().Add(time.Minute)) || f.log.Len() != 0 {
 		t.Error("renewed beside a write, or told as a failure:", f.log.String())
 	}
@@ -246,19 +263,20 @@ func TestPreviewHolder(t *testing.T) {
 	// A call without a label is not the holder of a released workspace.
 	f.edit(handle, func(r map[string]any) { r["holder"] = "" })
 	f.setLease(handle, time.Minute)
-	reported(t, cfg, "", argument)
+	f.reported(cfg, "", argument)
 	if f.leaseEnd(handle).After(time.Now().Add(time.Minute)) {
 		t.Error("renewed without a label")
 	}
 }
 
 func TestPreviewRefused(t *testing.T) {
-	f, cfg, handle, argument, dir := lane(t)
+	t.Parallel()
+	f, cfg, handle, argument, dir := laneParallel(t)
 	// refusal previews and expects the reply, and no renewal.
 	refusal := func(parts ...string) {
 		t.Helper()
 		f.setLease(handle, time.Minute)
-		want(t, call(t, cfg, "one", "preview", argument), append(parts, `"outcome":"refused"`)...)
+		want(t, f.call(cfg, "one", "preview", argument), append(parts, `"outcome":"refused"`)...)
 		if f.leaseEnd(handle).After(time.Now().Add(time.Minute)) {
 			t.Error("renewed by a refused preview")
 		}
@@ -278,7 +296,7 @@ func TestPreviewRefused(t *testing.T) {
 	// The reason is the one of prepare, and the problem names the key.
 	f.git("-C", dir, "config", "user.name", "x")
 	f.setLease(handle, time.Minute)
-	unsafe := checked(t, call(t, cfg, "one", "preview", argument), argument)
+	unsafe := checked(t, f.call(cfg, "one", "preview", argument), argument)
 	if unsafe.Reason != contract.BackendUnavailable || unsafe.Problems == nil || !strings.HasSuffix((*unsafe.Problems)[0].Message, ": user.name") {
 		t.Error(unsafe.Reason, unsafe.Problems)
 	}
@@ -288,7 +306,7 @@ func TestPreviewRefused(t *testing.T) {
 	f.edit(handle, func(r map[string]any) {
 		r["unresolved"], r["publication"] = true, map[string]any{"request": map[string]any{"snapshot": "s", "expected_tip": "absent"}}
 	})
-	reported(t, cfg, "one", argument)
+	f.reported(cfg, "one", argument)
 	var inode any
 	// The preview has closed the record: it has no commit.
 	f.edit(handle, func(r map[string]any) { inode, r["inode"], r["unresolved"] = r["inode"], 0, true })
@@ -298,11 +316,8 @@ func TestPreviewRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer records.Close()
-	lock, err := records.Lock(handle)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := call(t, cfg, "one", "preview", argument); got != busy {
+	lock := mustLock(t, records, handle)
+	if got := f.call(cfg, "one", "preview", argument); got != busy {
 		t.Error(got)
 	}
 	lock.Close()
@@ -327,7 +342,8 @@ func TestPreviewRefused(t *testing.T) {
 
 // The directory is swapped after its proof, while the remote branch is read.
 func TestPreviewMovedDuringTip(t *testing.T) {
-	f, cfg, handle, argument, dir := lane(t)
+	t.Parallel()
+	f, cfg, handle, argument, dir := laneParallel(t)
 	link, err := os.ReadFile(filepath.Join(dir, ".git"))
 	if err != nil {
 		t.Fatal(err)
@@ -346,7 +362,7 @@ func TestPreviewMovedDuringTip(t *testing.T) {
 	defer server.Close()
 	cfg.Forge.URL = server.URL
 	f.setLease(handle, time.Minute)
-	want(t, call(t, cfg, "one", "preview", argument), `"reason":"requirements_not_met"`, "no longer the worktree")
+	want(t, f.call(cfg, "one", "preview", argument), `"reason":"requirements_not_met"`, "no longer the worktree")
 	if f.leaseEnd(handle).After(time.Now().Add(time.Minute)) {
 		t.Error("renewed by a refused preview")
 	}
@@ -356,9 +372,10 @@ func TestPreviewMovedDuringTip(t *testing.T) {
 // command: the clone cannot tell a commit of the workspace from a newer one of the
 // target branch, and a reset would give the files of that one to the workspace.
 func TestPreviewOtherHead(t *testing.T) {
-	f, cfg, _, argument, dir := lane(t)
+	t.Parallel()
+	f, cfg, _, argument, dir := laneParallel(t)
 	cfg.Repositories[0].Checks = []string{"secrets"}
-	base := reported(t, cfg, "one", argument)
+	base := f.reported(cfg, "one", argument)
 	seen := map[string]bool{base.Snapshot: true}
 	other := func(name string) {
 		t.Helper()
@@ -366,7 +383,7 @@ func TestPreviewOtherHead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := reported(t, cfg, "one", argument)
+		got := f.reported(cfg, "one", argument)
 		if len(got.Changes) != 0 || len(got.Requirements) != 2 || got.Requirements[1] != base.Requirements[0] {
 			t.Fatal(name, got.Changes, got.Requirements)
 		}
@@ -395,19 +412,20 @@ func TestPreviewOtherHead(t *testing.T) {
 	f.git("-C", dir, "commit", "--quiet", "-am", "by hand")
 	other("by hand:")
 	f.git("-C", dir, "checkout", "--quiet", "--orphan", "new")
-	want(t, call(t, cfg, "one", "preview", argument), `"reason":"requirements_not_met"`, "HEAD is not a commit")
+	want(t, f.call(cfg, "one", "preview", argument), `"reason":"requirements_not_met"`, "HEAD is not a commit")
 }
 
 // The adapter drops a reply over its limit.
 func TestPreviewTooLarge(t *testing.T) {
-	f, cfg, handle, argument, dir := lane(t)
+	t.Parallel()
+	f, cfg, handle, argument, dir := laneParallel(t)
 	// Short enough for the path limit of macOS.
 	deep := filepath.Join(dir, strings.Repeat("d", 200), strings.Repeat("e", 200))
 	for i := range 2400 {
 		write(t, filepath.Join(deep, fmt.Sprintf("%0100d", i)), "")
 	}
 	f.setLease(handle, time.Minute)
-	got := call(t, cfg, "one", "preview", argument)
+	got := f.call(cfg, "one", "preview", argument)
 	if len(got) > maxRequest {
 		t.Fatal("reply of", len(got))
 	}
@@ -419,17 +437,18 @@ func TestPreviewTooLarge(t *testing.T) {
 
 // Each configured check is a gap until something runs it.
 func TestPreviewConfiguredChecks(t *testing.T) {
-	f, cfg, handle, argument, _ := lane(t)
+	t.Parallel()
+	f, cfg, handle, argument, _ := laneParallel(t)
 	cfg.Repositories[0].Checks = []string{"secrets", "test"}
 	want := []contract.Requirement{{Name: "secrets", Evidence: "missing"}, {Name: "test", Evidence: "missing"}}
-	if got := reported(t, cfg, "one", argument).Requirements; !slices.Equal(got, want) {
+	if got := f.reported(cfg, "one", argument).Requirements; !slices.Equal(got, want) {
 		t.Error(got)
 	}
 	// Without the entry, an empty list would hide the checks.
 	cfg.Repositories[0].Alias = "renamed"
 	f.log.Reset()
 	f.setLease(handle, time.Minute)
-	if got := call(t, cfg, "one", "preview", argument); got != refused {
+	if got := f.call(cfg, "one", "preview", argument); got != refused {
 		t.Error(got)
 	}
 	if f.log.String() != "pr-guard: backend: the repository of the workspace is not configured\n" {
@@ -442,9 +461,10 @@ func TestPreviewConfiguredChecks(t *testing.T) {
 
 // The contract drops a problem whose line is too long.
 func TestPreviewLongProblem(t *testing.T) {
-	_, cfg, _, argument, dir := lane(t)
+	t.Parallel()
+	f, cfg, _, argument, dir := laneParallel(t)
 	write(t, filepath.Join(dir, strings.Repeat("\x01", 200)), "version https://git-lfs.github.com/spec/v1\n")
-	got := checked(t, call(t, cfg, "one", "preview", argument), argument)
+	got := checked(t, f.call(cfg, "one", "preview", argument), argument)
 	if got.Reason != contract.RequirementsNotMet || got.Problems == nil ||
 		!strings.HasPrefix((*got.Problems)[0].Message, "Git LFS content is not supported") {
 		t.Error(got.Reason, got.Problems)
@@ -452,8 +472,9 @@ func TestPreviewLongProblem(t *testing.T) {
 }
 
 func TestPreviewDeclaredInputs(t *testing.T) {
-	_, cfg, _, argument, _ := lane(t)
-	if raw := call(t, cfg, "one", "preview", argument); strings.Contains(raw, `"inputs"`) {
+	t.Parallel()
+	f, cfg, _, argument, _ := laneParallel(t)
+	if raw := f.call(cfg, "one", "preview", argument); strings.Contains(raw, `"inputs"`) {
 		t.Fatalf("unexpected inputs key: %s", raw)
 	}
 	cfg.Repositories[0].Inputs = []config.Input{
@@ -461,7 +482,7 @@ func TestPreviewDeclaredInputs(t *testing.T) {
 		{Name: "areas", Description: "Affected areas.", Many: true, Value: []string{"core", "docs"}},
 		{Name: "note", Description: "Optional note."},
 	}
-	report := reported(t, cfg, "one", argument)
+	report := f.reported(cfg, "one", argument)
 	want := []contract.Input{
 		{Name: "risk", Description: "What can go wrong.", Required: true, Value: "low"},
 		{Name: "areas", Description: "Affected areas.", Value: []any{"core", "docs"}},
@@ -481,10 +502,11 @@ func TestPreviewDeclaredInputs(t *testing.T) {
 }
 
 func TestPreviewToPublishInputs(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	f.configuration += "\n[[repositories.inputs]]\nname=\"risk\"\ndescription=\"What can go wrong.\"\nrequired=true\n" +
 		"[[repositories.inputs]]\nname=\"areas\"\ndescription=\"Affected areas.\"\nmany=true\n"
-	rep := reported(t, f.loaded(), "one", `{"handle":"`+f.handle+`"}`)
+	rep := f.reported(f.loaded(), "one", `{"handle":"`+f.handle+`"}`)
 	if want := []contract.Input{{Name: "risk", Description: "What can go wrong.", Required: true}, {Name: "areas", Description: "Affected areas."}}; !reflect.DeepEqual(rep.Inputs, want) {
 		t.Fatalf("preview inputs=%+v, want %+v", rep.Inputs, want)
 	}

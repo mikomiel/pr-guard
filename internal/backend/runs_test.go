@@ -89,11 +89,16 @@ func runForge(t *testing.T, runCode int, required []string, jobs ...fakeJob) (*c
 // checksOf returns the checks by the name of their job.
 func checksOf(t *testing.T, cfg *config.Config) map[string]contract.Check {
 	t.Helper()
+	return checksOfCtx(t, t.Context(), cfg)
+}
+
+func checksOfCtx(t *testing.T, ctx context.Context, cfg *config.Config) map[string]contract.Check {
+	t.Helper()
 	var res struct {
 		Outcome string             `json:"outcome"`
 		Data    contract.CheckList `json:"data"`
 	}
-	out := ask(t, cfg, "ci_status", `{"pull_request":7}`)
+	out := askCtx(t, ctx, cfg, "ci_status", `{"pull_request":7}`)
 	if json.Unmarshal([]byte(out), &res) != nil || res.Outcome != string(contract.OK) {
 		t.Fatal(out)
 	}
@@ -111,6 +116,7 @@ func failedJob(name, log string) fakeJob {
 }
 
 func TestRunsAndExcerpts(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("x\n", 40000) // More than redact.Text takes.
 	denied := failedJob("denied", `{"message":"synthetic-server-text"}`)
 	denied.logCode = http.StatusNotFound
@@ -156,6 +162,7 @@ func sorted(names []string) []string {
 }
 
 func TestExcerptOrder(t *testing.T) {
+	t.Parallel()
 	canceled := func(name string) fakeJob {
 		return fakeJob{name: name, entry: "canceled", status: "cancelled", log: name, ran: true}
 	}
@@ -173,6 +180,7 @@ func TestExcerptOrder(t *testing.T) {
 
 // Both names are shown as "a?".
 func TestSameShownName(t *testing.T) {
+	t.Parallel()
 	cfg, read := runForge(t, http.StatusOK, nil, failedJob("a?", "log"), failedJob("a\uFFFD", "log"))
 	if got := checksOf(t, cfg)["a?"]; got != (contract.Check{Conclusion: "failure"}) || len(*read) != 0 {
 		t.Errorf("%+v %q", got, *read)
@@ -180,8 +188,10 @@ func TestSameShownName(t *testing.T) {
 }
 
 func TestCanceledJobAttemptMatching(t *testing.T) {
+	t.Parallel()
 	for _, attempt := range []int{1, 2} {
 		t.Run("attempt-"+strconv.Itoa(attempt), func(t *testing.T) {
+			t.Parallel()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				path := strings.TrimPrefix(r.URL.Path, "/api/v1/repos/owner/name/")
 				switch path {
@@ -238,6 +248,7 @@ func (r *fakeJobReader) Log(_ context.Context, _ string, j forge.Job, _ int) (st
 }
 
 func TestAddRunsInvisibleCollisionAndRawRequired(t *testing.T) {
+	t.Parallel()
 	// Collision across "a?", zero-width, and bidi names leaves none proven,
 	// while clean "a" remains distinct and keeps its run and excerpt.
 	entries := []forge.Status{
@@ -308,13 +319,12 @@ func TestAddRunsInvisibleCollisionAndRawRequired(t *testing.T) {
 
 // Without the runs, the conclusions stay.
 func TestRunsNotRead(t *testing.T) {
-	old := runLimit
-	t.Cleanup(func() { runLimit = old })
-	runLimit = 200 * time.Millisecond
+	t.Parallel()
+	ctx := withHooks(t.Context(), hooks{runLimit: 200 * time.Millisecond})
 	for _, code := range []int{0, http.StatusForbidden, http.StatusInternalServerError} {
 		cfg, _ := runForge(t, code, nil, failedJob("a", "log"))
 		start := time.Now()
-		if got := checksOf(t, cfg)["a"]; got != (contract.Check{Conclusion: "failure"}) {
+		if got := checksOfCtx(t, ctx, cfg)["a"]; got != (contract.Check{Conclusion: "failure"}) {
 			t.Errorf("%d: %+v", code, got)
 		}
 		// Much less than the limit of one request of a driver.
@@ -351,6 +361,7 @@ func (s *stubJobReader) Log(_ context.Context, _ string, job forge.Job, _ int) (
 }
 
 func TestAddRunsStopsOnRateLimit(t *testing.T) {
+	t.Parallel()
 	repo := config.Repository{Alias: "sample", Repository: "owner/name"}
 	rev := contract.Revision{Repository: "sample", PullRequest: 7, Head: head}
 	entries := []forge.Status{
