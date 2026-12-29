@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/mikomiel/pr-guard/internal/adapter"
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -83,7 +84,7 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 			Checks:  map[string]contract.Outcome{"mcp_server": contract.Refused, "backend_read": contract.Refused},
 		}
 		res, result, problem = d.Response, d, badConfig.Error()
-	case len(args) == 1 && args[0] == "version":
+	case len(args) == 1 && (args[0] == "version" || args[0] == "--version"):
 		result = map[string]any{"name": "pr-guard", "version": adapter.BuildVersion(), "contract_version": contract.Version}
 		res.Outcome = contract.OK
 	case len(args) == 1 && args[0] == "doctor":
@@ -99,19 +100,42 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 		if err == nil {
 			result = map[string]any{"contract_version": contract.Version, "tools": c.tools}
 		}
-	case len(args) >= 2 && args[0] == "read":
+	case len(args) > 0 && args[0] == "read":
+		if len(args) == 1 {
+			problem = "missing operation" + helpHint
+			break
+		}
+		if err := joinedFlagError(args[1], "--version"); err != nil {
+			problem = err.Error() + helpHint
+			break
+		}
 		version := 1
 		if args[1] == "--version" {
-			if len(args) != 4 {
+			if len(args) == 2 {
+				problem = "--version needs a number" + helpHint
+				break
+			}
+			if len(args) == 3 {
+				if n, err := strconv.Atoi(args[2]); err == nil && strconv.Itoa(n) == args[2] {
+					problem = "missing operation" + helpHint
+				} else {
+					problem = "--version needs a number" + helpHint
+				}
+				break
+			}
+			if len(args) > 4 {
+				problem = "unexpected argument" + helpHint
 				break
 			}
 			n, err := strconv.Atoi(args[2])
 			if err != nil || strconv.Itoa(n) != args[2] {
 				result = map[string]any{"outcome": contract.Invalid, "reason": contract.UnsupportedVersion}
+				problem = "--version must be an integer"
 				break
 			}
 			version = n
 		} else if len(args) != 2 {
+			problem = "unexpected argument" + helpHint
 			break
 		}
 		op := contract.Operation(args[len(args)-1])
@@ -132,6 +156,10 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 		}
 		res.Outcome, result = report.Outcome, report
 	case len(args) > 0 && args[0] == "cleanup":
+		if err := checkCleanupArgs(args[1:]); err != nil {
+			problem = err.Error() + helpHint
+			break
+		}
 		var err error
 		result, res.Outcome, err = cleanWorkspaces(ctx, args)
 		if err != nil {
@@ -139,7 +167,11 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 		}
 	case len(args) == 0:
 		problem = "missing command" + helpHint
-	case !slices.Contains([]string{"help", "--help", "-h", "version", "doctor", "tools", "read", "mcp", "config", "cleanup"}, args[0]):
+	case strings.HasPrefix(args[0], "--version="):
+		problem = "--version takes no value" + helpHint
+	case slices.Contains([]string{"help", "--help", "-h", "version", "--version", "doctor", "tools", "mcp"}, args[0]):
+		problem = "unexpected argument" + helpHint
+	default:
 		// Do not echo the argument. It can hold a mistyped secret.
 		problem = "unknown command" + helpHint
 	}

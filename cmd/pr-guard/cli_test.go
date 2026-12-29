@@ -32,6 +32,14 @@ func TestCLI(t *testing.T) {
 		{"read --version 0 status", input, adapter.Example, "0", contract.Invalid, 2},
 		{"read --version 2 status", input, adapter.Example, "2", contract.Invalid, 2},
 		{"read --version 01 status", input, adapter.Example, "", contract.Invalid, 2},
+		{"read --version synthetic-marker status", input, adapter.Example, "", contract.Invalid, 2},
+		{"read --version", input, adapter.Example, "", contract.Invalid, 2},
+		{"read --version 1", input, adapter.Example, "", contract.Invalid, 2},
+		{"read --version synthetic-marker", input, adapter.Example, "", contract.Invalid, 2},
+		{"read --version=1 lanes", `{}`, adapter.Example, "", contract.Invalid, 2},
+		{"read --version=synthetic-marker lanes", `{}`, adapter.Example, "", contract.Invalid, 2},
+		{"read --version 1 lanes extra", `{}`, adapter.Example, "", contract.Invalid, 2},
+		{"read", input, adapter.Example, "", contract.Invalid, 2},
 		{"read status extra", input, adapter.Example, "", contract.Invalid, 2},
 		{"read status", `{"credentials":"synthetic-marker"}`, adapter.Example, "1", contract.Invalid, 2},
 		{"read status", input + `{}`, adapter.Example, "1", contract.Invalid, 2},
@@ -42,6 +50,15 @@ func TestCLI(t *testing.T) {
 		{"read status", input, uncertain, "1", contract.Uncertain, 4},
 		{"read synthetic-marker", `{}`, nil, "1", contract.Invalid, 2},
 		{"version extra", "", nil, "", contract.Invalid, 2},
+		{"--version extra", "", nil, "", contract.Invalid, 2},
+		{"--version=synthetic-marker", "", nil, "", contract.Invalid, 2},
+		{"cleanup --config=synthetic-marker", "", nil, "", contract.Invalid, 2},
+		{"cleanup --config", "", nil, "", contract.Invalid, 2},
+		{"cleanup --config /abs/config.toml --unstarted-max-age-seconds=synthetic-marker", "", nil, "", contract.Invalid, 2},
+		{"cleanup --config /abs/config.toml --unstarted-max-age-seconds", "", nil, "", contract.Invalid, 2},
+		{"config check --config=synthetic-marker", "", nil, "", contract.Invalid, 2},
+		{"config check --config", "", nil, "", contract.Invalid, 2},
+		{"config check --config /abs/config.toml extra", "", nil, "", contract.Invalid, 2},
 		{"", "", nil, "", contract.Invalid, 2},
 	} {
 		var out, diag bytes.Buffer
@@ -60,14 +77,34 @@ func TestCLI(t *testing.T) {
 			switch tc.command {
 			case "":
 				wantDiag = "pr-guard: missing command. Run \"pr-guard help\" for usage.\n"
+			case "read":
+				wantDiag = "pr-guard: missing operation. Run \"pr-guard help\" for usage.\n"
+			case "read --version 1":
+				wantDiag = "pr-guard: missing operation. Run \"pr-guard help\" for usage.\n"
+			case "read --version", "read --version synthetic-marker":
+				wantDiag = "pr-guard: --version needs a number. Run \"pr-guard help\" for usage.\n"
+			case "read --version 01 status", "read --version synthetic-marker status":
+				wantDiag = "pr-guard: --version must be an integer\n"
+			case "read --version=1 lanes", "read --version=synthetic-marker lanes":
+				wantDiag = "pr-guard: write --version and the version number as two arguments. Run \"pr-guard help\" for usage.\n"
+			case "--version=synthetic-marker":
+				wantDiag = "pr-guard: --version takes no value. Run \"pr-guard help\" for usage.\n"
+			case "cleanup --config=synthetic-marker", "config check --config=synthetic-marker":
+				wantDiag = "pr-guard: write --config and the path as two arguments. Run \"pr-guard help\" for usage.\n"
+			case "cleanup --config", "config check --config":
+				wantDiag = "pr-guard: --config needs a path. Run \"pr-guard help\" for usage.\n"
+			case "cleanup --config /abs/config.toml --unstarted-max-age-seconds=synthetic-marker":
+				wantDiag = "pr-guard: write --unstarted-max-age-seconds and the number as two arguments. Run \"pr-guard help\" for usage.\n"
+			case "cleanup --config /abs/config.toml --unstarted-max-age-seconds":
+				wantDiag = "pr-guard: --unstarted-max-age-seconds needs a number. Run \"pr-guard help\" for usage.\n"
 			case "read synthetic-marker":
 				wantDiag = "pr-guard: unknown operation. Run \"pr-guard help\" for usage.\n"
-			case "read status extra", "version extra":
-				wantDiag = "pr-guard: invalid_request. Run \"pr-guard help\" for usage.\n"
+			case "read status extra", "read --version 1 lanes extra", "version extra", "--version extra", "config check --config /abs/config.toml extra":
+				wantDiag = "pr-guard: unexpected argument. Run \"pr-guard help\" for usage.\n"
 			}
 		}
 		if code != tc.code || string(got.Version) != tc.version || got.Outcome != tc.want ||
-			(got.Data != nil) != (code == 0) || diag.String() != wantDiag || strings.Contains(out.String(), "synthetic-marker") {
+			(got.Data != nil) != (code == 0) || diag.String() != wantDiag || strings.Contains(out.String(), "synthetic-marker") || strings.Contains(diag.String(), "synthetic-marker") {
 			t.Errorf("%q: exit %d, stdout %q, stderr %q", tc.command, code, out.String(), diag.String())
 		}
 	}

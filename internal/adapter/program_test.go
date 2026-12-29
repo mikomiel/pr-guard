@@ -71,11 +71,45 @@ func TestNewProgram(t *testing.T) {
 	if err := os.Symlink(p.path, link); err != nil {
 		t.Fatal(err)
 	}
+	dangling := filepath.Join(dir, "synthetic-marker-dangling")
+	if err := os.Symlink(filepath.Join(dir, "synthetic-marker-target"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(dir, "synthetic-marker-fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	t.Chdir(dir)
-	for path, want := range map[string]bool{p.path: true, link: true, dir: false, "program": false, "": false, "/dev/null": false, p.path + "x": false} {
-		if _, err := NewProgram(t.Context(), path); (err == nil) != want {
-			t.Errorf("%q: %v", path, err)
-		}
+	for _, tc := range []struct {
+		name    string
+		path    string
+		wantErr string
+	}{
+		{"regular file", p.path, ""},
+		{"symlink to regular file", link, ""},
+		{"relative path", "synthetic-marker", "a backend program path must be absolute"},
+		{"empty path", "", "a backend program path must be absolute"},
+		{"missing file", filepath.Join(dir, "synthetic-marker-missing"), "the backend program file cannot be found or read"},
+		{"dangling symlink", dangling, "the backend program file cannot be found or read"},
+		{"directory", dir, "the backend program path must be a regular file"},
+		{"fifo", fifo, "the backend program path must be a regular file"},
+		{"device", "/dev/null", "the backend program path must be a regular file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := NewProgram(t.Context(), tc.path)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || err.Error() != tc.wantErr {
+				t.Fatalf("got error %v, want %q", err, tc.wantErr)
+			}
+			if strings.Contains(err.Error(), "synthetic-marker") || strings.Contains(err.Error(), dir) {
+				t.Fatalf("error echoed path: %q", err.Error())
+			}
+		})
 	}
 }
 
