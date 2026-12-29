@@ -51,7 +51,7 @@ func settleFirst(ctx context.Context, cfg *config.Config, repository config.Repo
 	if !view.Unfinished() || cfg.Forge == nil {
 		return "", false, false
 	}
-	ctx, cancel := context.WithTimeout(ctx, tipLimit)
+	ctx, cancel := context.WithTimeout(ctx, getTipLimit(ctx))
 	defer cancel()
 	worktree, err := view.Worktree()
 	if err != nil {
@@ -64,12 +64,12 @@ func settleFirst(ctx context.Context, cfg *config.Config, repository config.Repo
 	d := publish.Delivery{Hooks: hook.Runner{Git: git, Repo: view.Clone.Dir}, Remote: remote,
 		Branch: workspace.Branch(view.Handle)}
 	if contract.IsCommit(tip) && d.Fetch(ctx, tip) != nil {
-		tell("cannot read the remote branch")
+		tellCtx(ctx, "cannot read the remote branch")
 		return tip, true, false
 	}
 	turn, err := view.Settling()
 	if err != nil {
-		tell("cannot settle the publication")
+		tellCtx(ctx, "cannot settle the publication")
 	}
 	if turn == nil {
 		return tip, true, false
@@ -77,7 +77,7 @@ func settleFirst(ctx context.Context, cfg *config.Config, repository config.Repo
 	defer turn.Close()
 	_, _, unfinished, err := settleRecord(ctx, turn, worktree, d, tip, true)
 	if err != nil {
-		tell("cannot settle the publication")
+		tellCtx(ctx, "cannot settle the publication")
 		return tip, true, false
 	}
 	return tip, true, !unfinished
@@ -99,17 +99,17 @@ func settleClaimed(ctx context.Context, cfg *config.Config, session, handle stri
 	}
 	path, err := exec.LookPath("git")
 	if err != nil {
-		tell("cannot find git")
+		tellCtx(ctx, "cannot find git")
 		return false
 	}
 	git, err := gitcmd.New(path)
 	if err != nil {
-		tell("cannot run git")
+		tellCtx(ctx, "cannot run git")
 		return false
 	}
 	_, _, closed = settleFirst(ctx, cfg, repository, git, view)
 	if view.Renew(session) != nil {
-		tell("the lease of the workspace is not renewed") // The first one holds.
+		tellCtx(ctx, "the lease of the workspace is not renewed") // The first one holds.
 	}
 	return closed
 }

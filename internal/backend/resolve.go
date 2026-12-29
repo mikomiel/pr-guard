@@ -13,7 +13,7 @@ import (
 
 func resolve(ctx context.Context, cfg *config.Config, req request) (contract.Response, error) {
 	handle := func(ctx context.Context, r contract.ResolveRequest) contract.Response {
-		res := underLock(cfg, req, contract.OpResolve, r.Handle, workspace.BeginRefreshIn,
+		res := underLock(ctx, cfg, req, contract.OpResolve, r.Handle, workspace.BeginRefreshIn,
 			func(p *publisher) contract.Response { return p.resolve(ctx, r) })
 		res.Version = r.Version // Resolve compares it with the request.
 		return res
@@ -49,7 +49,7 @@ func (p *publisher) complete(ctx context.Context, m workspace.Merging, keep []st
 	}
 	paths, same, err := p.turn.Held(ctx, s.git)
 	if err != nil {
-		return notMoved(err)
+		return notMovedCtx(ctx, err)
 	}
 	if p.delivery.Target != m.Base {
 		return stale("handle") // A refresh says what to do.
@@ -59,7 +59,7 @@ func (p *publisher) complete(ctx context.Context, m workspace.Merging, keep []st
 	}
 	repo, err := p.turn.View.Worktree()
 	if err != nil {
-		return refusedPreview(err)
+		return refusedPreview(ctx, err)
 	}
 	who := p.identity()
 	commit, problems, err := publish.Conclude(ctx, s.git, repo, publish.Resolution{Head: m.Head, Base: m.Base,
@@ -69,7 +69,7 @@ func (p *publisher) complete(ctx context.Context, m workspace.Merging, keep []st
 	case errors.As(err, &refused), errors.Is(err, publish.ErrStale):
 		return unmet(err.Error())
 	case err != nil: // It can name a path.
-		return refuse("cannot make the merge commit")
+		return refuseCtx(ctx, "cannot make the merge commit")
 	case len(problems) > 0:
 		res := unmet(problems[0])
 		for _, message := range problems[1:] {
@@ -89,14 +89,14 @@ func (p *publisher) overtaken(ctx context.Context, s settled, m workspace.Mergin
 		return nil
 	}
 	if err := p.delivery.Fetch(ctx, s.tip); err != nil {
-		res := refuse("cannot compare the workspace with the remote branch")
+		res := refuseCtx(ctx, "cannot compare the workspace with the remote branch")
 		return &res
 	}
 	below, err := p.delivery.Below(ctx, s.tip, m.Head)
 	res := unmet("The remote branch has commits that the held merge does not have. " +
 		"Call resolve with abort, then refresh again.")
 	if err != nil {
-		res = refuse("cannot compare the workspace with the remote branch")
+		res = refuseCtx(ctx, "cannot compare the workspace with the remote branch")
 	} else if below {
 		return nil
 	}
@@ -107,10 +107,10 @@ func (p *publisher) overtaken(ctx context.Context, s settled, m workspace.Mergin
 func (p *publisher) abort(ctx context.Context, m workspace.Merging) contract.Response {
 	git, err := newGit()
 	if err != nil {
-		return refuse(err.Error())
+		return refuseCtx(ctx, err.Error())
 	}
 	if err := p.turn.Abort(ctx, git); err != nil {
-		return notMoved(err)
+		return notMovedCtx(ctx, err)
 	}
 	return contract.Response{Outcome: contract.OK, Data: contract.Refreshed{Repository: p.turn.View.Repository,
 		Handle: p.req.Handle, Base: m.Base, Head: m.Head, State: contract.RefreshAborted}}
