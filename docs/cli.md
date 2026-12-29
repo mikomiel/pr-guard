@@ -1092,7 +1092,7 @@ alias = "sample"
 | `repositories.checks` | Only with `[forge]`. Names from `[[checks]]`, each once, in the order in which they run. It can be absent. |
 | `repositories.secret_scan` | Only with `[forge]`. The [choice about the secret scan](#checks): one of the names in this entry's `checks`, or `"off"`. It can be absent. |
 | `repositories.recreatable` | Only with `[forge]`. 1 to 50 different names or relative paths of [ignored files that can be created again](#files-that-can-be-created-again), so `retire` may delete them. Each has at most 255 bytes, no `*`, `?`, `[`, `\` or control character, no `/` at the start or end, and no `.`, `..` or `.git` part. It can be absent. |
-| `repositories.delete_landed_branch` | Only with `[forge]`. `true` lets `retire` [delete the remote branch](#delete-the-remote-branch) of landed work. It needs `kind = "forgejo"` and `forge.write_token`. The default is `false`. |
+| `repositories.delete_landed_branch` | Only with `[forge]`. `true` lets `retire` and `cleanup` [delete the remote branch](#delete-the-remote-branch) of landed work. It needs `kind = "forgejo"` and `forge.write_token`. The default is `false`. |
 | `repositories.text` | Only with `[forge]`. The name of the [text command](#text-command) in `[[checks]]`. It can be absent. |
 | `repositories.target_branch` | Only with `[forge]`. The branch that changes are for, as a Git branch name without `refs/heads/`. The default is `main`. |
 | `repositories.max_workspaces` | Only with `[forge]`. How many workspaces the repository may have, from 1 to 1000. The default is 20. |

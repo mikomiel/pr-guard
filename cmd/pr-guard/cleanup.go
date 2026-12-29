@@ -160,14 +160,17 @@ func cleanWorkspaces(ctx context.Context, args []string) (any, contract.Outcome,
 		}
 		hooks.Delete = func(ctx context.Context, alias, handle, tip string, lock *os.File) (string, error) {
 			if !writeRead {
-				var err error
-				if writeToken, err = secret.Read(ctx, *cfg.Forge.WriteToken); err != nil {
+				write, err := secret.Read(ctx, *cfg.Forge.WriteToken)
+				if err != nil {
 					if errors.Is(err, context.Canceled) {
 						return "", context.Canceled
 					}
 					return "", errors.New("cannot read the write token")
 				}
-				writeRead = true
+				if _, err := open.Writer(cfg.Forge.Kind, cfg.Forge.URL, token.Reveal(), write.Reveal()); err != nil {
+					return "", errors.New("cannot use the write token")
+				}
+				writeToken, writeRead = write, true
 			}
 			r := repos[alias]
 			remote := workspace.Remote{Alias: r.Alias, URL: workspace.CloneURL(cfg.Forge.URL, r.Repository), Branch: r.TargetBranch, Token: writeToken}

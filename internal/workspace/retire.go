@@ -187,16 +187,16 @@ func Retire(ctx context.Context, git *gitcmd.Runner, setup Setup, label, handle,
 // the workspace under lock, writes the retired note, and deletes it.
 func (j *retiring) remove(ctx context.Context, records *store.Dir, dir fs.FileInfo, guard Guard) (contract.Retired, error) {
 	var none contract.Retired
-	_, tip, err := FetchTarget(ctx, j.git, j.setup.StateDir, j.setup.Remote)
 	var rewritten *RewrittenError
-	if j.cachedTip != "" {
-		tip, err = j.cachedTip, nil
-	}
-	switch {
-	case errors.As(err, &rewritten):
-		return none, err
-	case err != nil:
-		return none, unavailable(err)
+	tip := j.cachedTip
+	if tip == "" {
+		var err error
+		if _, tip, err = FetchTarget(ctx, j.git, j.setup.StateDir, j.setup.Remote); err != nil {
+			if errors.As(err, &rewritten) {
+				return none, err
+			}
+			return none, unavailable(err)
+		}
 	}
 	// With discard, the record stays as it is: what Settle closes, no later
 	// request would know to keep. Clean rejects unresolved writes before remove.

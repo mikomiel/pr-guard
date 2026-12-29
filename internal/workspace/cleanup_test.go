@@ -504,14 +504,7 @@ func TestCleanPrechecksSharedFetchDeleteAndUnstarted(t *testing.T) {
 	serverRepo, cloneDir := filepath.Join(filepath.Dir(f.repo.Dir), "repo.git"), filepath.Join(f.state, "clones", "sample.git")
 	countLog := func() (porcelain, quiet int) {
 		raw, _ := os.ReadFile(f.log)
-		for line := range strings.Lines(string(raw)) {
-			if strings.Contains(line, " fetch --porcelain ") {
-				porcelain++
-			} else if strings.Contains(line, " fetch --quiet ") {
-				quiet++
-			}
-		}
-		return porcelain, quiet
+		return strings.Count(string(raw), " fetch --porcelain "), strings.Count(string(raw), " fetch --quiet ")
 	}
 	var pulled, deleted []string
 	hooks := func(used map[string]bool, canDel func(string) bool, maxAge time.Duration) CleanHooks {
@@ -581,8 +574,16 @@ func TestCleanPrechecksSharedFetchDeleteAndUnstarted(t *testing.T) {
 		t.Fatalf("sweep3: removed=%+v deleted=%v tips=(%s,%s,%s) err=%v", res.Removed, deleted, branchTip(delH), branchTip(recH), branchTip(usedH), err)
 	}
 	skipH, skipTip := makeLanded("skip")
-	if res, err = f.clean(hooks(nil, func(string) bool { return false }, 0)); err != nil || len(res.Removed) != 1 || slices.Contains(deleted, skipH) || len(res.Removed[0].Kept) != 0 || branchTip(skipH) != skipTip {
+	skip2H, _ := makeLanded("skip2")
+	wantP := 2
+	if min(unlanded, newerTarget) < min(skipH, skip2H) {
+		wantP = 3
+	}
+	f.do(os.WriteFile(f.log, nil, 0o600))
+	if res, err = f.clean(hooks(nil, func(string) bool { return false }, 0)); err != nil || len(res.Removed) != 2 || slices.Contains(deleted, skipH) || len(res.Removed[0].Kept) != 0 || branchTip(skipH) != skipTip {
 		t.Fatalf("skip delete: removed=%+v deleted=%v tip=%s err=%v", res.Removed, deleted, branchTip(skipH), err)
+	} else if p, _ := countLog(); p != wantP {
+		t.Fatalf("skip delete fetches: porcelain=%d want %d", p, wantP)
 	}
 	// Sweep 4: UnstartedMaxAge prunes old clean unstarted only (never calls Delete).
 	age := func(h string) {
