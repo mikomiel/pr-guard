@@ -9,6 +9,7 @@ package publish
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -81,10 +82,53 @@ type draft struct {
 	info         []byte            // Lines for "update-index --index-info".
 }
 
+// CommitText is Commit with writeMessage called after blobs and the candidate
+// tree exist in the clone, before commit-tree, built, or moving HEAD.
+func CommitText(ctx context.Context, git *gitcmd.Runner, repo gitcmd.Repo, req contract.PublishRequest, author, committer Identity,
+	keep *os.File, writeMessage func(parent, tree string) (string, error),
+	built func(parent, commit string, before map[string]string) error) (string, error) {
+	temp, err := os.MkdirTemp("", "pr-guard-index-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(temp)
+	w := writer{git, repo, temp, Env(author, committer)}
+	d, err := w.buildText(ctx, req, writeMessage)
+	if err != nil {
+		return "", err
+	}
+	before := map[string]string{}
+	for _, name := range req.Paths {
+		if entry := d.before[name]; entry != "" {
+			before[name] = entry
+		}
+	}
+	step("built")
+	if err := built(d.head, d.commit, before); err != nil {
+		return "", err
+	}
+	commit, err := w.record(ctx, d, keep)
+	switch {
+	case commit == "":
+		if stored := built("", "", nil); stored != nil {
+			err = errors.Join(err, stored)
+		}
+	case err == nil:
+		step("indexed")
+		err = built(d.head, commit, nil)
+	}
+	return commit, err
+}
+
 // build makes the commit of the named files. It writes only objects and files
 // in w.temp.
 func (w writer) build(ctx context.Context, req contract.PublishRequest) (draft, error) {
-	if len(req.Paths) == 0 || req.Title == "" {
+	return w.buildText(ctx, req, nil)
+}
+
+func (w writer) buildText(ctx context.Context, req contract.PublishRequest,
+	writeMessage func(parent, tree string) (string, error)) (draft, error) {
+	if len(req.Paths) == 0 || writeMessage == nil && req.Title == "" {
 		return draft{}, refuse("a new commit needs paths and a title")
 	}
 	treeIndex := filepath.Join(w.temp, "tree")
@@ -210,11 +254,22 @@ func (w writer) build(ctx context.Context, req contract.PublishRequest) (draft, 
 	if tree == current {
 		return draft{}, refuse("the named files have no change to commit")
 	}
+	tree = strings.TrimSpace(tree)
 	message := req.Title + "\n"
 	if req.Body != "" {
 		message += "\n" + strings.TrimRight(req.Body, "\n") + "\n"
 	}
-	commit, err := w.run(ctx, treeIndex, []byte(message), "commit-tree", strings.TrimSpace(tree), "-p", state.Head)
+	if writeMessage != nil {
+		written, err := writeMessage(state.Head, tree)
+		if err != nil {
+			return draft{}, err
+		}
+		if written == "" {
+			return draft{}, refuse("a new commit needs paths and a title")
+		}
+		message = strings.TrimRight(written, "\n") + "\n"
+	}
+	commit, err := w.run(ctx, treeIndex, []byte(message), "commit-tree", tree, "-p", state.Head)
 	if err != nil {
 		return draft{}, err
 	}
