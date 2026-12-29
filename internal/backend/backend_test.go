@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -159,6 +160,29 @@ func TestServeClient(t *testing.T) {
 		var out bytes.Buffer
 		if err := Serve(tc.cfg, strings.NewReader(req), &out, watch); err != nil || !strings.Contains(out.String(), tc.want) {
 			t.Errorf("%s: out=%q err=%v", name, out.String(), err)
+		}
+	}
+}
+
+func TestWorkspaceOperations(t *testing.T) {
+	base := []contract.Operation{contract.OpClaim, contract.OpPrepare, contract.OpPreview, contract.OpRelease, contract.OpRetire}
+	withHold := []contract.Operation{contract.OpClaim, contract.OpHold, contract.OpPrepare, contract.OpPreview, contract.OpRelease, contract.OpReleaseHold, contract.OpRetire}
+	withPush := []contract.Operation{contract.OpClaim, contract.OpPrepare, contract.OpPreview, contract.OpPublish, contract.OpRefresh, contract.OpRelease, contract.OpResolve, contract.OpRetire}
+	all := []contract.Operation{contract.OpClaim, contract.OpHold, contract.OpPrepare, contract.OpPreview, contract.OpPublish, contract.OpRefresh, contract.OpRelease, contract.OpReleaseHold, contract.OpResolve, contract.OpRetire}
+	for name, tc := range map[string]struct {
+		cfg  *config.Config
+		want []contract.Operation
+	}{
+		"nil":             {nil, nil},
+		"github":          {&config.Config{Forge: &config.Forge{Kind: "github", HoldLabel: "hold"}, Repositories: []config.Repository{{SecretScan: "off"}}}, nil},
+		"no scan or hold": {&config.Config{Forge: &config.Forge{Kind: "forgejo"}}, base},
+		"hold only":       {&config.Config{Forge: &config.Forge{Kind: "forgejo", HoldLabel: "hold"}}, withHold},
+		"scan only":       {&config.Config{Forge: &config.Forge{Kind: "forgejo"}, Repositories: []config.Repository{{SecretScan: "off"}}}, withPush},
+		"scan and hold":   {&config.Config{Forge: &config.Forge{Kind: "forgejo", HoldLabel: "hold"}, Repositories: []config.Repository{{SecretScan: "off"}}}, all},
+	} {
+		got := Workspace(tc.cfg)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
 		}
 	}
 }
