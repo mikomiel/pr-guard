@@ -48,7 +48,7 @@ func PruneClone(ctx context.Context, git *gitcmd.Runner, stateDir, alias string,
 		} else if err != nil || info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
 			return time.Time{}, false, errClone
 		}
-		now := pruneNow().UTC()
+		now := getPruneNow(ctx).UTC()
 		var st cloneState
 		if err := clones.Read(alias, cloneStateVersion, &st); errors.Is(err, fs.ErrNotExist) {
 			return now, true, nil
@@ -107,7 +107,8 @@ func PruneClone(ctx context.Context, git *gitcmd.Runner, stateDir, alias string,
 			return false, err
 		}
 	}
-	for _, args := range [][]string{{"repack", "-A", "-d", "-l", "-n", "-q", "--unpack-unreachable=" + pruneExpire}, {"prune", "--expire=" + pruneExpire}} {
+	expire := getPruneExpire(ctx)
+	for _, args := range [][]string{{"repack", "-A", "-d", "-l", "-n", "-q", "--unpack-unreachable=" + expire}, {"prune", "--expire=" + expire}} {
 		if _, err := run(ctx, nil, args...); err != nil {
 			return false, err
 		}
