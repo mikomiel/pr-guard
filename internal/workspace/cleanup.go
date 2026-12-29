@@ -30,8 +30,12 @@ type CleanResult struct {
 // CleanHooks supplies repository configuration and forge pull-request checks to
 // Clean.
 type CleanHooks struct {
-	Setup func(alias string) (Setup, bool)
-	Pulls func(ctx context.Context, repository, handle string) error
+	Setup           func(alias string) (Setup, bool)
+	Pulls           func(ctx context.Context, repository, handle string) error
+	Used            func(ctx context.Context, repository, handle string) (bool, error)
+	Delete          func(ctx context.Context, repository, handle, tip string, lock *os.File) (string, error)
+	CanDelete       func(repository string) bool
+	UnstartedMaxAge time.Duration
 }
 
 const errCleanupIncomplete = "the removal did not finish cleanly; run cleanup again"
@@ -111,11 +115,12 @@ func CleanIn(ctx context.Context, git *gitcmd.Runner, stateDir string, roots Roo
 	if err != nil {
 		return res, unavailable(err)
 	}
+	tips := map[string]string{}
 	for _, handle := range names {
 		if ctx.Err() != nil {
 			return res, ctx.Err()
 		}
-		removed, kept, gone, err := cleanOne(ctx, git, records, roots, openCleanRoot, stateDir, principal, handle, hooks)
+		removed, kept, gone, err := cleanOne(ctx, git, records, roots, openCleanRoot, tips, stateDir, principal, handle, hooks)
 		switch {
 		case err != nil:
 			return res, err
@@ -130,10 +135,45 @@ func CleanIn(ctx context.Context, git *gitcmd.Runner, stateDir string, roots Roo
 	return res, nil
 }
 
+func makeCleanGuard(repo, handle string, hooks CleanHooks) Guard {
+	g := Guard{Pulls: func(ctx context.Context) error { return hooks.Pulls(ctx, repo, handle) }}
+	if hooks.Used != nil {
+		g.Used = func(ctx context.Context) (bool, error) { return hooks.Used(ctx, repo, handle) }
+	}
+	if hooks.Delete != nil && (hooks.CanDelete == nil || hooks.CanDelete(repo)) {
+		g.Delete = func(ctx context.Context, tip string, lock *os.File) (string, error) {
+			return hooks.Delete(ctx, repo, handle, tip, lock)
+		}
+	}
+	return g
+}
+
 func cleanOne(ctx context.Context, git *gitcmd.Runner, records *store.Dir, roots Roots,
-	openCleanRoot func(string) (cleanRoot, error), stateDir, principal, handle string, hooks CleanHooks) (*contract.Retired, *Kept, bool, error) {
+	openCleanRoot func(string) (cleanRoot, error), tips map[string]string, stateDir, principal, handle string, hooks CleanHooks) (*contract.Retired, *Kept, bool, error) {
 	keep := func(repo, reason string, failed bool) (*contract.Retired, *Kept, bool, error) {
 		return nil, &Kept{Handle: handle, Repository: repo, Reason: reason, Failed: failed}, false, nil
+	}
+	keepErr := func(repo string, err error) (*contract.Retired, *Kept, bool, error) {
+		if ctx.Err() != nil && !errors.Is(err, ErrUncertain) {
+			return nil, nil, false, ctx.Err()
+		}
+		var local LocalError
+		switch {
+		case errors.Is(err, ErrUncertain):
+			return keep(repo, errCleanupIncomplete, true)
+		case errors.Is(err, ErrPullOpen), errors.Is(err, ErrNoOwnCommits), errors.Is(err, ErrNotLanded):
+			return keep(repo, err.Error(), false)
+		case errors.As(err, &local):
+			return keep(repo, local.Error(), false)
+		case errors.Is(err, gitcmd.ErrIndexLocked):
+			return keep(repo, "the Git index is locked", false)
+		case err == ErrInUse:
+			return keep(repo, ErrInUse.Error(), false)
+		case errors.Is(err, ErrInUse):
+			return keep(repo, errUseUnknown.Error(), true)
+		default:
+			return keep(repo, err.Error(), true)
+		}
 	}
 	entry, err := load(records, handle)
 	switch {
@@ -187,10 +227,15 @@ func cleanOne(ctx context.Context, git *gitcmd.Runner, records *store.Dir, roots
 
 	// Finish an interrupted removal started by an earlier cleanup run.
 	if entry.Removal != nil && entry.Removal.Cleanup {
+		setup, ok := hooks.Setup(entry.Repository)
+		if !ok {
+			setup = Setup{}
+		}
+		setup.StateDir, setup.WorkspaceDir, setup.Principal = stateDir, workspaceDir, principal
 		j := &retiring{
 			turn:       &turn{lock, entry},
 			git:        git,
-			setup:      Setup{StateDir: stateDir, WorkspaceDir: workspaceDir, Principal: principal},
+			setup:      setup,
 			work:       work,
 			handle:     handle,
 			clone:      filepath.Join(stateDir, "clones", entry.Repository+".git"),
@@ -211,7 +256,11 @@ func cleanOne(ctx context.Context, git *gitcmd.Runner, records *store.Dir, roots
 				}
 				return keep(entry.Repository, errUseUnknown.Error(), true)
 			}
-			retired, err := j.delete(wctx, Guard{})
+			guard := Guard{}
+			if ok {
+				guard = makeCleanGuard(entry.Repository, handle, hooks)
+			}
+			retired, err := j.delete(wctx, guard)
 			if err != nil {
 				return keep(entry.Repository, errCleanupIncomplete, true)
 			}
@@ -264,37 +313,52 @@ func cleanOne(ctx context.Context, git *gitcmd.Runner, records *store.Dir, roots
 		handle:     handle,
 		clone:      filepath.Join(stateDir, "clones", entry.Repository+".git"),
 		requireOwn: true,
+		onTip:      func(t string) { tips[entry.Repository] = t },
 	}
-	retired, err := j.remove(wctx, records, dirInfo, Guard{
-		Pulls: func(ctx context.Context) error {
-			return hooks.Pulls(ctx, entry.Repository, handle)
-		},
-	})
+	if err := j.checkDir(handle, j.admin()); err != nil {
+		return keepErr(entry.Repository, err)
+	}
+	if err := j.free(wctx, handle); err != nil {
+		return keepErr(entry.Repository, err)
+	}
+	repo := gitcmd.Repo{Dir: j.clone, GitDir: j.admin(), WorkTree: filepath.Join(workspaceDir, handle)}
+	state, err := Take(wctx, git, repo, "")
+	if err != nil {
+		return keepErr(entry.Repository, shown(wctx, errRetire, err))
+	}
+	if err := j.checkClean(state); err != nil {
+		return keepErr(entry.Repository, err)
+	}
+	if state.Head == entry.Base {
+		if hooks.UnstartedMaxAge <= 0 || len(cleanLost(entry.commits())) > 0 || entry.BranchCreated || entry.PullRequest != 0 ||
+			entry.Created.IsZero() || entry.Created.After(now) || now.Sub(entry.Created) < hooks.UnstartedMaxAge {
+			return keep(entry.Repository, ErrNoOwnCommits.Error(), false)
+		}
+		j.pruned = true
+	}
+	if err := j.ignored(wctx, repo, handle); err != nil {
+		return keepErr(entry.Repository, shown(wctx, errRetire, err))
+	}
+	tip, hadCache := tips[entry.Repository]
+	if !hadCache {
+		if _, tip, err = FetchTarget(wctx, git, stateDir, setup.Remote); err != nil {
+			var rewritten *RewrittenError
+			if !errors.As(err, &rewritten) {
+				err = unavailable(err)
+			}
+			return keepErr(entry.Repository, err)
+		}
+		tips[entry.Repository] = tip
+	}
+	if !j.pruned {
+		if err := j.checkHeadLanded(wctx, tip, state.Head, cleanLost(entry.commits())); err != nil {
+			return keepErr(entry.Repository, err)
+		}
+	}
+	j.cachedTip, j.freshTip = tip, !hadCache
+	retired, err := j.remove(wctx, records, dirInfo, makeCleanGuard(entry.Repository, handle, hooks))
 	if err == nil {
 		return &retired, nil, false, nil
 	}
-	if ctx.Err() != nil && !errors.Is(err, ErrUncertain) {
-		return nil, nil, false, ctx.Err()
-	}
-	var local LocalError
-	switch {
-	case errors.Is(err, ErrUncertain):
-		return keep(entry.Repository, errCleanupIncomplete, true)
-	case errors.Is(err, ErrPullOpen):
-		return keep(entry.Repository, ErrPullOpen.Error(), false)
-	case errors.Is(err, ErrNoOwnCommits):
-		return keep(entry.Repository, ErrNoOwnCommits.Error(), false)
-	case errors.Is(err, ErrNotLanded):
-		return keep(entry.Repository, ErrNotLanded.Error(), false)
-	case errors.As(err, &local):
-		return keep(entry.Repository, local.Error(), false)
-	case errors.Is(err, gitcmd.ErrIndexLocked):
-		return keep(entry.Repository, "the Git index is locked", false)
-	case err == ErrInUse:
-		return keep(entry.Repository, ErrInUse.Error(), false)
-	case errors.Is(err, ErrInUse):
-		return keep(entry.Repository, errUseUnknown.Error(), true)
-	default:
-		return keep(entry.Repository, err.Error(), true)
-	}
+	return keepErr(entry.Repository, err)
 }

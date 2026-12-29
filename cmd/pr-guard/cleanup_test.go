@@ -56,6 +56,9 @@ func newCleanupFixture(t *testing.T) *cleanupFixture {
 				return
 			}
 			branch := r.URL.Query().Get("head")
+			if branch == "" {
+				branch = "base:" + r.URL.Query().Get("base")
+			}
 			f.mu.Lock()
 			code := f.status[branch]
 			body := f.pulls[branch]
@@ -460,5 +463,80 @@ func TestCleanupCLIPrune(t *testing.T) {
 	}
 	if _, err := os.Lstat(stateFile); !os.IsNotExist(err) {
 		t.Fatalf("state written: %v", err)
+	}
+}
+
+func TestCleanupCLIDeleteAndUnstarted(t *testing.T) {
+	f := newCleanupFixture(t)
+	rawCfg, err := os.ReadFile(f.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTok, serverRepo := filepath.Join(filepath.Dir(f.cfg), "write-token"), filepath.Join(f.root, "owner/name.git")
+	if err := os.WriteFile(f.cfg, []byte(strings.Replace(string(rawCfg), "token = {", "write_token = { file = \""+writeTok+"\" }\ntoken = {", 1)+"delete_landed_branch = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][]string{{"cleanup", "--config", f.cfg, "--unstarted-max-age-seconds", "0"}, {"cleanup", "--config", f.cfg, "--unstarted-max-age-seconds", "-1"}, {"cleanup", "--config", f.cfg, "--unstarted-max-age-seconds", "24h"}, {"cleanup", "--config", f.cfg, "--unstarted-max-age-seconds", "315360001"}, {"cleanup", "--unstarted-max-age-seconds", "60", "--config", f.cfg, "--unstarted-max-age-seconds", "60"}} {
+		var out, diag bytes.Buffer
+		if code := runCLI(t.Context(), bad, nil, &out, &diag, nil); code != 2 {
+			t.Errorf("%v: exit %d, want 2", bad, code)
+		}
+	}
+	f.git(serverRepo, "config", "http.receivepack", "true")
+	patchRec := func(handle, old, repl string) {
+		p := filepath.Join(f.state, "workspaces", handle+".json")
+		b, err := os.ReadFile(p)
+		if err != nil || bytes.Equal(b, bytes.Replace(b, []byte(old), []byte(repl), 1)) || os.WriteFile(p, bytes.Replace(b, []byte(old), []byte(repl), 1), 0o600) != nil {
+			t.Fatalf("patch %s: %v", handle, err)
+		}
+	}
+	run := func(args ...string) cleanupReport {
+		var out, diag bytes.Buffer
+		if code := runCLI(t.Context(), args, nil, &out, &diag, nil); code != 0 || diag.Len() != 0 {
+			t.Fatalf("exit %d: %s %s", code, out.String(), diag.String())
+		}
+		var rep cleanupReport
+		if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	hasBranch := func(h string) bool {
+		return exec.Command("git", "-C", serverRepo, "show-ref", "--verify", "refs/heads/"+workspace.Branch(h)).Run() == nil
+	}
+	// Open base PR keeps branch and does not read absent write_token.
+	baseH, baseDir := f.prepare()
+	baseCommit := f.land(baseDir, "base-pr.txt")
+	f.git(baseDir, "push", "--quiet", serverRepo, baseCommit+":refs/heads/"+workspace.Branch(baseH))
+	oldH, _ := f.prepare()
+	youngH, _ := f.prepare()
+	f.release()
+	f.mu.Lock()
+	f.pulls["base:"+workspace.Branch(baseH)] = `[{"number":9,"title":"PR","body":"","state":"open","merged":false,"draft":false,"head":{"label":"other","ref":"other","sha":"` + baseCommit + `","repo":{"full_name":"owner/name"}},"base":{"ref":"` + workspace.Branch(baseH) + `","repo":{"full_name":"owner/name"}}}]`
+	f.mu.Unlock()
+	patchRec(baseH, `"repository":"sample"`, `"repository":"sample","branch_created":true`)
+	if rep := run("cleanup", "--unstarted-max-age-seconds", "3600", "--config", f.cfg); len(rep.Removed) != 1 || rep.Removed[0].Handle != baseH || !hasBranch(baseH) {
+		t.Fatalf("baseH run: %+v hasBranch=%v", rep, hasBranch(baseH))
+	}
+	// Present write_token deletes landed branch; 2h-old unstarted workspace is pruned.
+	if err := os.WriteFile(writeTok, []byte("synthetic-write-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	delH, delDir := f.prepare()
+	delCommit := f.land(delDir, "del-pr.txt")
+	f.git(delDir, "push", "--quiet", serverRepo, delCommit+":refs/heads/"+workspace.Branch(delH))
+	f.release()
+	patchRec(delH, `"repository":"sample"`, `"repository":"sample","branch_created":true`)
+	p := filepath.Join(f.state, "workspaces", oldH+".json")
+	rawOld, err := os.ReadFile(p)
+	i := bytes.Index(rawOld, []byte(`"created":"`))
+	if err != nil || i < 0 || os.WriteFile(p, slices.Concat(rawOld[:i+11], []byte(time.Now().Add(-2*time.Hour).UTC().Format(time.RFC3339Nano)), rawOld[i+11+bytes.IndexByte(rawOld[i+11:], '"'):]), 0o600) != nil {
+		t.Fatalf("patch created: %v", err)
+	}
+	if rep := run("cleanup", "--config", f.cfg, "--unstarted-max-age-seconds", "3600"); len(rep.Removed) != 2 || hasBranch(delH) {
+		t.Fatalf("delH/oldH run: %+v hasBranch=%v", rep, hasBranch(delH))
+	}
+	if _, err := os.Lstat(filepath.Join(f.state, "workspaces", youngH+".json")); err != nil {
+		t.Fatalf("youngH removed: %v", err)
 	}
 }
