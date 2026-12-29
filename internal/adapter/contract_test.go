@@ -171,6 +171,9 @@ func readInputConstraints() map[string]map[string]inputConstraints {
 	for _, name := range []string{"status", "publish_requirements", "workflow_status", "ci_status"} {
 		want[name] = map[string]inputConstraints{"pull_request": pull}
 	}
+	want["lanes"] = map[string]inputConstraints{
+		"holder": {Enum: []string{"self", "other", "none"}},
+	}
 	want["wait_event"] = map[string]inputConstraints{
 		"pull_request": pull,
 		"after":        {Minimum: new(0.0), Maximum: new(9007199254740991.0)},
