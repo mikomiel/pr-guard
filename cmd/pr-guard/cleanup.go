@@ -13,15 +13,17 @@ import (
 	"github.com/mikomiel/pr-guard/internal/forge/open"
 	"github.com/mikomiel/pr-guard/internal/gitcmd"
 	"github.com/mikomiel/pr-guard/internal/secret"
+	"github.com/mikomiel/pr-guard/internal/store"
 	"github.com/mikomiel/pr-guard/internal/workspace"
 )
 
 // cleanupReport is the JSON output of "cleanup". Empty slices are kept so the
 // output always lists both arrays.
 type cleanupReport struct {
-	Outcome contract.Outcome   `json:"outcome"`
-	Removed []contract.Retired `json:"removed"`
-	Kept    []workspace.Kept   `json:"kept"`
+	Outcome      contract.Outcome   `json:"outcome"`
+	Removed      []contract.Retired `json:"removed"`
+	Kept         []workspace.Kept   `json:"kept"`
+	PrunedClones []string           `json:"pruned_clones,omitempty"`
 }
 
 func cleanWorkspaces(ctx context.Context, args []string) (any, contract.Outcome, error) {
@@ -109,8 +111,26 @@ func cleanWorkspaces(ctx context.Context, args []string) (any, contract.Outcome,
 		}
 		return refused(err)
 	}
-	if slices.ContainsFunc(res.Kept, func(k workspace.Kept) bool { return k.Failed }) {
-		return cleanupReport{Outcome: contract.Uncertain, Removed: res.Removed, Kept: res.Kept}, contract.Uncertain, errors.New("some workspaces could not be checked or removed")
+	var pruned []string
+	var pruneFailed bool
+	for _, r := range cfg.Repositories {
+		ok, err := workspace.PruneClone(ctx, git, cfg.StateDir, r.Alias, workspace.DefaultClonePruneInterval)
+		switch {
+		case errors.Is(err, store.ErrBusy):
+		case errors.Is(err, context.Canceled):
+			return cleanupReport{Outcome: contract.Canceled, Removed: res.Removed, Kept: res.Kept, PrunedClones: pruned}, contract.Canceled, errors.New(string(contract.Canceled))
+		case err != nil:
+			pruneFailed = true
+		case ok:
+			pruned = append(pruned, r.Alias)
+		}
 	}
-	return cleanupReport{Outcome: contract.OK, Removed: res.Removed, Kept: res.Kept}, contract.OK, nil
+	if slices.ContainsFunc(res.Kept, func(k workspace.Kept) bool { return k.Failed }) || pruneFailed {
+		msg := "some workspaces could not be checked or removed"
+		if pruneFailed {
+			msg = "some workspaces or repository clones could not be checked, removed or pruned"
+		}
+		return cleanupReport{Outcome: contract.Uncertain, Removed: res.Removed, Kept: res.Kept, PrunedClones: pruned}, contract.Uncertain, errors.New(msg)
+	}
+	return cleanupReport{Outcome: contract.OK, Removed: res.Removed, Kept: res.Kept, PrunedClones: pruned}, contract.OK, nil
 }

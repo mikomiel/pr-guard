@@ -5,7 +5,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mikomiel/pr-guard/internal/workspace"
 )
@@ -375,5 +378,87 @@ func TestCleanupAndRunPerRepositoryWorkspaceDir(t *testing.T) {
 				t.Fatalf("workspace not removed %s: %v", wantDir, err)
 			}
 		})
+	}
+}
+
+func TestCleanupCLIPrune(t *testing.T) {
+	f := newCleanupFixture(t)
+	handle, wt := f.prepare()
+	cloneDir, stateFile := filepath.Join(f.state, "clones", "sample.git"), filepath.Join(f.state, "clones", "sample.json")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	commit := func(name, body string) string {
+		must(os.WriteFile(filepath.Join(wt, name), []byte(body), 0o600))
+		f.git(wt, "add", name)
+		f.git(wt, "commit", "--quiet", "-m", body)
+		return f.git(wt, "rev-parse", "HEAD")
+	}
+	cat := func(id string) error { return exec.Command("git", "-C", cloneDir, "cat-file", "-e", id).Run() }
+	backdate := func() {
+		old := time.Now().Add(-72 * time.Hour)
+		must(filepath.WalkDir(filepath.Join(cloneDir, "objects"), func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			return os.Chtimes(p, old, old)
+		}))
+	}
+	run := func(want int) cleanupReport {
+		var out, diag bytes.Buffer
+		if code := runCLI(t.Context(), []string{"cleanup", "--config", f.cfg}, nil, &out, &diag, nil); code != want {
+			t.Fatalf("exit %d want %d: %s %s", code, want, out.String(), diag.String())
+		}
+		if all := out.String() + diag.String(); strings.Contains(all, "synthetic-cleanup-token") || strings.Contains(all, f.root) || strings.Contains(all, "127.0.0.1") {
+			t.Fatalf("private leak: %s", all)
+		}
+		var rep cleanupReport
+		must(json.Unmarshal(out.Bytes(), &rep))
+		return rep
+	}
+	gBase, upstream := commit("g.txt", "g-base\n"), commit("c.txt", "upstream\n")
+	f.git(wt, "reset", "--quiet", "--hard", gBase)
+	base := commit("c.txt", "local\n")
+	must(os.WriteFile(filepath.Join(wt, "g.txt"), []byte("dirty-autostash\n"), 0o600))
+	_ = exec.Command("git", "-C", wt, "-c", "user.name=Example", "-c", "user.email=example@example.com", "rebase", "--autostash", upstream).Run()
+	if _, err := os.Stat(filepath.Join(cloneDir, "worktrees", handle, "rebase-merge", "autostash")); err != nil {
+		t.Fatalf("missing autostash: %v", err)
+	}
+	garbage := f.git(cloneDir, "commit-tree", f.git(cloneDir, "mktree"), "-m", "garbage")
+	backdate()
+	if rep := run(0); rep.Outcome != "ok" || len(rep.PrunedClones) != 0 || cat(garbage) != nil {
+		t.Fatalf("expected rebase skip keeping garbage: %+v", rep)
+	}
+	f.git(wt, "rebase", "--abort")
+	if got, err := os.ReadFile(filepath.Join(wt, "g.txt")); err != nil || string(got) != "dirty-autostash\n" {
+		t.Fatalf("autostash lost: %q %v", got, err)
+	}
+	refreshed := commit("f.txt", "refreshed\n")
+	f.git(wt, "reset", "--quiet", "--hard", base)
+	origHead := commit("f.txt", "orig-head\n")
+	f.git(wt, "reset", "--quiet", "--hard", base)
+	f.git(wt, "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all")
+	f.git(wt, "update-ref", "ORIG_HEAD", origHead)
+	recPath, initBase := filepath.Join(f.state, "workspaces", handle+".json"), f.git(cloneDir, "rev-parse", "refs/pr-guard/target/main")
+	raw, err := os.ReadFile(recPath)
+	oldKey := `"base":"` + initBase + `"`
+	patched := bytes.Replace(raw, []byte(oldKey), []byte(oldKey+`,"refreshed":"`+refreshed+`"`), 1)
+	if err != nil || bytes.Equal(raw, patched) {
+		t.Fatalf("patch record: %v", err)
+	}
+	must(os.WriteFile(recPath, patched, 0o600))
+	backdate()
+	if rep := run(0); rep.Outcome != "ok" || !slices.Equal(rep.PrunedClones, []string{"sample"}) || cat(refreshed) != nil || cat(origHead) != nil || cat(garbage) == nil {
+		t.Fatalf("prune check failed: %+v", rep)
+	}
+	must(errors.Join(os.Remove(stateFile), os.WriteFile(filepath.Join(cloneDir, "worktrees", handle, "ORIG_HEAD"), []byte("bad\n"), 0o600)))
+	if rep := run(4); rep.Outcome != "uncertain" || len(rep.PrunedClones) != 0 {
+		t.Fatalf("uncertain: %+v", rep)
+	}
+	if _, err := os.Lstat(stateFile); !os.IsNotExist(err) {
+		t.Fatalf("state written: %v", err)
 	}
 }

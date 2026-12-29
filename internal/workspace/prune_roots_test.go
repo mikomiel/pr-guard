@@ -13,94 +13,110 @@ import (
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/gitcmd"
 	"github.com/mikomiel/pr-guard/internal/store"
 )
 
-func TestCollectPruneRoots(t *testing.T) {
+type pruneFixture struct {
+	*forgeFixture
+	now                                                     time.Time
+	tip, wt, cBase                                          string
+	repo                                                    gitcmd.Repo
+	records                                                 *store.Dir
+	origHead, bisectHead, wtRef, bisectRef, rewRef, logOnly string
+}
+
+func newPruneFixture(t *testing.T, beforeExpire func(*pruneFixture)) *pruneFixture {
+	t.Helper()
 	f := newForge(t)
-	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	noPrivate := func(err error) {
+	tip, wt := f.output(f.seed, "rev-parse", "main"), filepath.Join(filepath.Dir(f.state), "wt")
+	repo := f.want(tip)
+	f.plain(repo.Dir, "worktree", "add", "--quiet", "--detach", wt, tip)
+	records, err := store.Open(f.state, recordKind)
+	f.do(err)
+	t.Cleanup(func() { records.Close() })
+	p := &pruneFixture{forgeFixture: f, now: time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC), tip: tip, wt: wt, repo: repo, records: records}
+	p.cBase = p.commit(wt, "f", "base\n")
+	p.origHead, p.bisectHead, p.wtRef, p.bisectRef, p.rewRef = p.mk(wt, "f", "oh"), p.mk(wt, "f", "bh"), p.mk(wt, "f", "wr"), p.mk(wt, "f", "br"), p.mk(wt, "f", "rr")
+	if beforeExpire != nil {
+		beforeExpire(p)
+	}
+	p.plain(wt, "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all")
+	p.logOnly = p.mk(wt, "f", "log-only")
+	for ref, id := range map[string]string{"ORIG_HEAD": p.origHead, "BISECT_HEAD": p.bisectHead, "refs/worktree/saved": p.wtRef, "refs/bisect/good": p.bisectRef, "refs/rewritten/r1": p.rewRef} {
+		p.plain(wt, "update-ref", ref, id)
+	}
+	return p
+}
+
+func (p *pruneFixture) commit(dir, name, content string) string {
+	p.do(os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
+	p.plain(dir, "add", name)
+	p.plain(dir, "commit", "--quiet", "-m", content)
+	return p.output(dir, "rev-parse", "HEAD")
+}
+
+func (p *pruneFixture) mk(dir, file, msg string) string {
+	c := p.commit(dir, file, msg+"\n")
+	p.plain(dir, "reset", "--quiet", "--hard", p.cBase)
+	return c
+}
+
+func (p *pruneFixture) put(h string, r record) {
+	l, err := p.records.Lock(h)
+	p.do(err)
+	defer l.Close()
+	p.do(l.Write(recordVersion, r))
+}
+
+func TestCollectPruneRoots(t *testing.T) {
+	empty := newForge(t)
+	fail := func(name, state, alias, dir string) {
 		t.Helper()
-		for _, s := range []string{testToken, testHeader, "127.0.0.1", filepath.Dir(f.state)} {
+		_, _, err := collectPruneRoots(state, alias, dir)
+		if err == nil {
+			t.Fatalf("%s: expected error", name)
+		}
+		for _, s := range []string{testToken, testHeader, "127.0.0.1", filepath.Dir(state)} {
 			if strings.Contains(err.Error(), s) {
-				t.Fatalf("error leaks private text: %v", err)
+				t.Fatalf("%s leaks private text: %v", name, err)
 			}
 		}
 	}
-	if _, _, err := collectPruneRoots(f.state, "../bad", filepath.Join(f.state, "clones", "bad.git")); err == nil {
-		t.Fatal("expected invalid alias error")
-	} else {
-		noPrivate(err)
-	}
-	if roots, busy, err := collectPruneRoots(f.state, "sample", filepath.Join(f.state, "clones", "sample.git")); err != nil || busy || len(roots) != 0 {
+	fail("invalid alias", empty.state, "../bad", filepath.Join(empty.state, "clones", "bad.git"))
+	if roots, busy, err := collectPruneRoots(empty.state, "sample", filepath.Join(empty.state, "clones", "sample.git")); err != nil || busy || len(roots) != 0 {
 		t.Fatalf("empty state: roots=%v busy=%v err=%v", roots, busy, err)
 	}
-	if _, err := os.Lstat(filepath.Join(f.state, recordKind)); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(empty.state, recordKind)); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("workspaces dir created: %v", err)
 	}
-
-	tip := f.output(f.seed, "rev-parse", "main")
-	repo := f.want(tip)
-	wt, wtRem := filepath.Join(filepath.Dir(f.state), "wt"), filepath.Join(filepath.Dir(f.state), "wt-rem")
-	f.plain(repo.Dir, "worktree", "add", "--quiet", "--detach", wt, tip)
-	f.plain(repo.Dir, "worktree", "add", "--quiet", "--detach", wtRem, tip)
-	commit := func(dir, name, content string) string {
-		f.do(os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
-		f.plain(dir, "add", name)
-		f.plain(dir, "commit", "--quiet", "-m", content)
-		return f.output(dir, "rev-parse", "HEAD")
-	}
-	cBase := commit(wt, "f", "base\n")
-	mk := func(dir, msg string) string {
-		c := commit(dir, "f", msg+"\n")
-		f.plain(dir, "reset", "--quiet", "--hard", cBase)
-		return c
-	}
 	var ids [12]string
-	for i := range ids {
-		ids[i] = mk(wt, "rec-"+string(rune('a'+i)))
-	}
-	otherRepoID := mk(wt, "other-repo")
-	origHead, bisectHead, wtRef, bisectRef, rewRef := mk(wt, "oh"), mk(wt, "bh"), mk(wt, "wr"), mk(wt, "br"), mk(wt, "rr")
-	remOrig := mk(wtRem, "ro")
-	f.plain(wt, "reflog", "expire", "--expire=now", "--all")
-	f.plain(wtRem, "reflog", "expire", "--expire=now", "--all")
-	logOnly := mk(wt, "log-only")
-	f.plain(wt, "update-ref", "ORIG_HEAD", origHead)
-	f.plain(wt, "update-ref", "BISECT_HEAD", bisectHead)
-	f.plain(wt, "update-ref", "refs/worktree/saved", wtRef)
-	f.plain(wt, "update-ref", "refs/bisect/good", bisectRef)
-	f.plain(wt, "update-ref", "refs/rewritten/r1", rewRef)
+	var otherRepoID, remOrig, wtRem string
+	f := newPruneFixture(t, func(p *pruneFixture) {
+		wtRem = filepath.Join(filepath.Dir(p.state), "wt-rem")
+		p.plain(p.repo.Dir, "worktree", "add", "--quiet", "--detach", wtRem, p.tip)
+		for i := range ids {
+			ids[i] = p.mk(p.wt, "f", "rec-"+string(rune('a'+i)))
+		}
+		otherRepoID = p.mk(p.wt, "f", "other-repo")
+		remOrig = p.commit(wtRem, "f", "ro\n")
+		p.plain(wtRem, "reset", "--quiet", "--hard", p.tip)
+		p.plain(wtRem, "reflog", "expire", "--expire=now", "--all")
+	})
 	f.plain(wtRem, "update-ref", "ORIG_HEAD", remOrig)
-	f.do(os.Rename(filepath.Join(repo.Dir, "worktrees", "wt-rem"), filepath.Join(repo.Dir, "worktrees", "wt-rem.removing")))
-
-	records, err := store.Open(f.state, recordKind)
-	f.do(err)
-	defer records.Close()
-	put := func(h string, r record) {
-		l, err := records.Lock(h)
-		f.do(err)
-		defer l.Close()
-		f.do(l.Write(recordVersion, r))
-	}
+	f.do(os.Rename(filepath.Join(f.repo.Dir, "worktrees", "wt-rem"), filepath.Join(f.repo.Dir, "worktrees", "wt-rem.removing")))
 	req := contract.PublishRequest{Snapshot: "s", ExpectedTip: contract.TipAbsent}
-	put("work-agent", record{
-		Principal: "agent", Repository: "sample", Base: tip, Created: now,
-		Unpushed: ids[0], Refreshed: ids[1], PullRequest: 1, Head: ids[2],
-		Publication: &Pending{Request: req, Parent: ids[3], Commit: ids[4], Previous: &Pending{Request: req, Parent: ids[5], Commit: ids[6]}},
-	})
-	put("work-other", record{
-		Principal: "other", Repository: "sample", Base: tip, Created: now,
+	f.put("work-agent", record{Principal: "agent", Repository: "sample", Base: f.tip, Created: f.now, Unpushed: ids[0], Refreshed: ids[1], PullRequest: 1, Head: ids[2],
+		Publication: &Pending{Request: req, Parent: ids[3], Commit: ids[4], Previous: &Pending{Request: req, Parent: ids[5], Commit: ids[6]}}})
+	f.put("work-other", record{Principal: "other", Repository: "sample", Base: f.tip, Created: f.now,
 		Merge: &Merging{Head: ids[7], Base: ids[8], Tree: ids[9], Conflicts: []string{"f"}, Held: true,
-			Next: &Merging{Head: ids[7], Base: ids[8], Tree: ids[9], Conflicts: []string{"f"}, Held: true, Saved: ids[10], Carried: ids[11]}},
-	})
-	put("work-foreign-repo", record{Principal: "agent", Repository: "other-repo", Base: tip, Created: now, Refreshed: otherRepoID})
-
-	roots, busy, err := collectPruneRoots(f.state, "sample", repo.Dir)
+			Next: &Merging{Head: ids[7], Base: ids[8], Tree: ids[9], Conflicts: []string{"f"}, Held: true, Saved: ids[10], Carried: ids[11]}}})
+	f.put("work-foreign-repo", record{Principal: "agent", Repository: "other-repo", Base: f.tip, Created: f.now, Refreshed: otherRepoID})
+	roots, busy, err := collectPruneRoots(f.state, "sample", f.repo.Dir)
 	if err != nil || busy {
 		t.Fatalf("collectPruneRoots: busy=%v err=%v", busy, err)
 	}
-	for _, want := range slices.Concat(ids[:], []string{tip, cBase, origHead, bisectHead, wtRef, bisectRef, rewRef, remOrig, logOnly}) {
+	for _, want := range slices.Concat(ids[:], []string{f.tip, f.cBase, f.origHead, f.bisectHead, f.wtRef, f.bisectRef, f.rewRef, remOrig, f.logOnly}) {
 		if !slices.Contains(roots, want) {
 			t.Errorf("missing root %s", want)
 		}
@@ -108,69 +124,61 @@ func TestCollectPruneRoots(t *testing.T) {
 	if slices.Contains(roots, otherRepoID) {
 		t.Errorf("included other-repo root %s", otherRepoID)
 	}
-
-	// Corrupt record and tampered ORIG_HEAD fail closed.
 	corrupt := filepath.Join(f.state, recordKind, "corrupt.json")
 	f.do(os.WriteFile(corrupt, []byte("{bad"), 0o600))
-	if _, _, err := collectPruneRoots(f.state, "sample", repo.Dir); err == nil {
-		t.Fatal("expected corrupt record error")
-	} else {
-		noPrivate(err)
-	}
+	fail("corrupt record", f.state, "sample", f.repo.Dir)
 	f.do(os.Remove(corrupt))
-
-	wtAdmin := filepath.Join(repo.Dir, "worktrees", "wt")
-	origPath := filepath.Join(wtAdmin, "ORIG_HEAD")
+	wtAdmin, origPath := filepath.Join(f.repo.Dir, "worktrees", "wt"), filepath.Join(f.repo.Dir, "worktrees", "wt", "ORIG_HEAD")
 	origSaved, err := os.ReadFile(origPath)
 	f.do(err)
-	for name, fn := range map[string]func(){
-		"invalid": func() { f.do(os.WriteFile(origPath, []byte("bad\n"), 0o600)) },
-		"symlink": func() { f.do(os.Remove(origPath)); f.do(os.Symlink(filepath.Join(repo.Dir, "HEAD"), origPath)) },
-	} {
+	for name, fn := range map[string]func(){"invalid ORIG_HEAD": func() { f.do(os.WriteFile(origPath, []byte("bad\n"), 0o600)) }, "symlink ORIG_HEAD": func() { f.do(os.Remove(origPath)); f.do(os.Symlink(filepath.Join(f.repo.Dir, "HEAD"), origPath)) }} {
 		fn()
-		if _, _, err := collectPruneRoots(f.state, "sample", repo.Dir); err == nil {
-			t.Fatalf("%s ORIG_HEAD: expected error", name)
-		} else {
-			noPrivate(err)
-		}
+		fail(name, f.state, "sample", f.repo.Dir)
 		f.do(os.Remove(origPath))
 		f.do(os.WriteFile(origPath, origSaved, 0o600))
 	}
-
-	// Unfinished rebase --autostash sets inProgress and preserves dirty edits on abort.
-	gBase := commit(wt, "g", "g-base\n")
-	upstream := commit(wt, "f", "upstream\n")
-	f.plain(wt, "reset", "--quiet", "--hard", gBase)
-	commit(wt, "f", "local\n")
-	f.do(os.WriteFile(filepath.Join(wt, "g"), []byte("dirty-autostash\n"), 0o600))
-	_ = f.command(wt, "rebase", "--autostash", upstream).Run()
+	gBase, upstream := f.commit(f.wt, "g", "g-base\n"), f.commit(f.wt, "f", "upstream\n")
+	f.plain(f.wt, "reset", "--quiet", "--hard", gBase)
+	f.commit(f.wt, "f", "local\n")
+	f.do(os.WriteFile(filepath.Join(f.wt, "g"), []byte("dirty-autostash\n"), 0o600))
+	_ = f.command(f.wt, "rebase", "--autostash", upstream).Run()
 	if _, err := os.Stat(filepath.Join(wtAdmin, "rebase-merge", "autostash")); err != nil {
 		t.Fatalf("expected rebase-merge/autostash: %v", err)
 	}
-	if _, busy, err := collectPruneRoots(f.state, "sample", repo.Dir); err != nil || !busy {
+	if _, busy, err := collectPruneRoots(f.state, "sample", f.repo.Dir); err != nil || !busy {
 		t.Fatalf("rebase --autostash: busy=%v err=%v", busy, err)
 	}
-	f.plain(wt, "rebase", "--abort")
-	if got, err := os.ReadFile(filepath.Join(wt, "g")); err != nil || string(got) != "dirty-autostash\n" {
+	f.plain(f.wt, "rebase", "--abort")
+	if got, err := os.ReadFile(filepath.Join(f.wt, "g")); err != nil || string(got) != "dirty-autostash\n" {
 		t.Fatalf("autostash lost: %q %v", got, err)
 	}
-
 	for _, marker := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "sequencer"} {
 		mp := filepath.Join(wtAdmin, marker)
-		f.do(os.WriteFile(mp, []byte(cBase+"\n"), 0o600))
-		if _, busy, err := collectPruneRoots(f.state, "sample", repo.Dir); err != nil || !busy {
+		f.do(os.WriteFile(mp, []byte(f.cBase+"\n"), 0o600))
+		if _, busy, err := collectPruneRoots(f.state, "sample", f.repo.Dir); err != nil || !busy {
 			t.Errorf("%s: busy=%v err=%v", marker, busy, err)
 		}
 		if marker == "MERGE_HEAD" {
-			sym := filepath.Join(repo.Dir, "worktrees", "evil")
+			sym := filepath.Join(f.repo.Dir, "worktrees", "evil")
 			f.do(os.Symlink(wtAdmin, sym))
-			if _, _, err := collectPruneRoots(f.state, "sample", repo.Dir); err == nil {
-				t.Error("expected symlinked sibling worktree to fail closed while inProgress")
-			} else {
-				noPrivate(err)
-			}
+			fail("symlinked sibling", f.state, "sample", f.repo.Dir)
 			f.do(os.Remove(sym))
+			zBad, zOrig := filepath.Join(filepath.Dir(f.state), "z-bad"), filepath.Join(f.repo.Dir, "worktrees", "z-bad", "ORIG_HEAD")
+			f.plain(f.repo.Dir, "worktree", "add", "--quiet", "--detach", zBad, f.tip)
+			_ = os.Remove(zOrig)
+			f.do(os.Symlink(filepath.Join(f.repo.Dir, "HEAD"), zOrig))
+			fail("bad ORIG_HEAD in later sibling", f.state, "sample", f.repo.Dir)
+			f.do(os.Remove(zOrig))
+			f.plain(f.repo.Dir, "worktree", "remove", "--force", zBad)
 		}
 		f.do(os.Remove(mp))
 	}
+	// Merging.valid() omits Tree when Commit is set; add must still reject it.
+	f.put("work-bad-tree", record{Principal: "agent", Repository: "sample", Base: f.tip, Created: f.now,
+		Merge: &Merging{Head: f.tip, Commit: f.cBase, Base: f.tip, Tree: "not-an-oid"}})
+	mp := filepath.Join(wtAdmin, "MERGE_HEAD")
+	f.do(os.WriteFile(mp, []byte(f.cBase+"\n"), 0o600))
+	fail("invalid Merge.Tree without cloneDir", f.state, "sample", filepath.Join(f.state, "clones", "missing.git"))
+	fail("invalid Merge.Tree while inProgress", f.state, "sample", f.repo.Dir)
+	f.do(os.Remove(mp))
 }
