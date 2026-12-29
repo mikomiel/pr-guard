@@ -101,9 +101,14 @@ func forgeFile(address, token string) string {
 // ask also makes sure that the reply shows no token, address or server text.
 func ask(t *testing.T, cfg *config.Config, operation, arguments string) string {
 	t.Helper()
+	return askCtx(t, t.Context(), cfg, operation, arguments)
+}
+
+func askCtx(t *testing.T, ctx context.Context, cfg *config.Config, operation, arguments string) string {
+	t.Helper()
 	var out bytes.Buffer
 	request := `{"version":1,"operation":"` + operation + `","arguments":` + arguments + `}`
-	if err := Serve(cfg, strings.NewReader(request), &out, watch); err != nil {
+	if err := Serve(cfg, strings.NewReader(request), &out, func() (context.Context, context.CancelFunc) { return context.WithCancel(ctx) }); err != nil {
 		t.Fatalf("%s %s: %v", operation, arguments, err)
 	}
 	if strings.Contains(out.String(), marker) || strings.Contains(out.String(), "127.0.0.1") {
@@ -113,6 +118,7 @@ func ask(t *testing.T, cfg *config.Config, operation, arguments string) string {
 }
 
 func TestPullReads(t *testing.T) {
+	t.Parallel()
 	address, _ := fakeForge(t, reply{200, pull}, reply{200, rows})
 	cfg, _ := load(t, forgeFile(address, "%TOKEN%"))
 	for operation, want := range map[string]string{
@@ -150,6 +156,7 @@ func TestPullReads(t *testing.T) {
 }
 
 func TestMerged(t *testing.T) {
+	t.Parallel()
 	merged := strings.NewReplacer(`"open"`, `"closed"`, `"merged":false`, `"merged":true`).Replace(pull)
 	address, _ := fakeForge(t, reply{200, merged}, reply{})
 	cfg, _ := load(t, forgeFile(address, "%TOKEN%"))
@@ -159,6 +166,7 @@ func TestMerged(t *testing.T) {
 }
 
 func TestForgeFailures(t *testing.T) {
+	t.Parallel()
 	const noPull = `{"version":1,"outcome":"refused","reason":"not_found","field":"pull_request"}`
 	ok, checks := reply{200, pull}, reply{200, rows}
 	lists := []string{"status", "ci_status"}
@@ -194,6 +202,7 @@ func TestForgeFailures(t *testing.T) {
 }
 
 func TestRepositoryEntry(t *testing.T) {
+	t.Parallel()
 	const (
 		missing = `{"version":1,"outcome":"invalid_request","reason":"missing_field","field":"repository"}`
 		unknown = `{"version":1,"outcome":"refused","reason":"not_found","field":"repository"}`
@@ -228,6 +237,7 @@ func TestRepositoryEntry(t *testing.T) {
 }
 
 func TestNoTokenNoForge(t *testing.T) {
+	t.Parallel()
 	address, requests := fakeForge(t, reply{200, pull}, reply{200, rows})
 	cfg, token := load(t, forgeFile(address, "%TOKEN%"))
 	if err := os.Chmod(token, 0o644); err != nil {
@@ -248,12 +258,11 @@ func TestNoTokenNoForge(t *testing.T) {
 
 // One limit covers the token and all requests.
 func TestReadLimit(t *testing.T) {
+	t.Parallel()
 	if readLimit >= 5*time.Minute {
 		t.Errorf("the limit %v is not below the limit of the adapter", readLimit)
 	}
-	old := readLimit
-	readLimit = 200 * time.Millisecond
-	t.Cleanup(func() { readLimit = old })
+	ctx := withHooks(t.Context(), hooks{readLimit: 200 * time.Millisecond})
 	for name, tc := range map[string]struct {
 		token    string
 		statuses reply
@@ -264,7 +273,7 @@ func TestReadLimit(t *testing.T) {
 		address, _ := fakeForge(t, reply{200, pull}, tc.statuses)
 		cfg, _ := load(t, forgeFile(address, tc.token))
 		start := time.Now()
-		if got := ask(t, cfg, "status", `{"pull_request":7}`); got != refused || time.Since(start) > 4*time.Second {
+		if got := askCtx(t, ctx, cfg, "status", `{"pull_request":7}`); got != refused || time.Since(start) > 4*time.Second {
 			t.Errorf("%s: after %v: %s", name, time.Since(start), got)
 		}
 	}
@@ -324,6 +333,7 @@ func findingsOf(t *testing.T, cfg *config.Config) []contract.Finding {
 }
 
 func TestFindings(t *testing.T) {
+	t.Parallel()
 	const (
 		changes = "REQUEST_CHANGES"
 		comment = "COMMENT"
@@ -360,6 +370,7 @@ func TestFindings(t *testing.T) {
 }
 
 func TestFindingsLimit(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		blocking, others int
 		lastBlocking     bool
@@ -387,6 +398,7 @@ func TestFindingsLimit(t *testing.T) {
 
 // An empty list means that all reviews were read. Without them there is no field.
 func TestFindingsAbsent(t *testing.T) {
+	t.Parallel()
 	if got := findingsOf(t, reviewForge(t, 0)); got == nil || len(got) != 0 {
 		t.Errorf("no reviews: %#v", got)
 	}
@@ -432,6 +444,7 @@ func nextForge(t *testing.T, pulls string, reviews, statuses reply) *config.Conf
 }
 
 func TestNextStep(t *testing.T) {
+	t.Parallel()
 	const state = `"state":"open","draft":false`
 	open := strings.Replace(pull, `"draft":true`, `"draft":false,"mergeable":true,"updated_at":"2000-01-02T03:04:05Z"`, 1)
 	none, entries := reply{200, "[]"}, reply{200, rows}
@@ -467,7 +480,8 @@ func TestNextStep(t *testing.T) {
 // A required check that has an entry and whose job did not start in time asks
 // the maintainer. A wait until settled then ends.
 func TestNextStepQueued(t *testing.T) {
-	shortPolls(t, time.Millisecond)
+	t.Parallel()
+	ctx := withHooks(t.Context(), hooks{pollInterval: time.Millisecond})
 	const state = revision + `"state":"open","draft":false`
 	for name, tc := range map[string]struct {
 		job  string // the status of the job
@@ -512,7 +526,7 @@ func TestNextStepQueued(t *testing.T) {
 		if strings.Contains(tc.step, "ask_maintainer") {
 			event = "settled"
 		}
-		if got := waited(t, cfg, `"after":0,"timeout_ms":20,"until":"settled"`); got != eventReply(head, event, 0) {
+		if got := askCtx(t, ctx, cfg, "wait_event", `{"pull_request":7,"after":0,"timeout_ms":20,"until":"settled"}`); got != eventReply(head, event, 0) {
 			t.Errorf("%s: %s", name, got)
 		}
 	}
@@ -521,6 +535,7 @@ func TestNextStepQueued(t *testing.T) {
 // Only the newest approval or change request of each reviewer on the head can
 // block.
 func TestFindingsAnswered(t *testing.T) {
+	t.Parallel()
 	const approved, changes, comment = forge.ReviewApproved, forge.ReviewChangesRequested, forge.ReviewComment
 	review := func(id, author int64, state string) forge.Review {
 		return forge.Review{ID: id, Author: author, State: state, Commit: head}
@@ -612,6 +627,7 @@ func (s *stubPullReader) History(context.Context, string, int64, string) (forge.
 }
 
 func TestNextStepQueuedStaleReviewHold(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	setup := &stubHoldSetup{}
 	if _, err := (hold.Holds{Reader: setup, Writer: setup, StateDir: stateDir, Repository: "owner/name", Label: "hold"}).Place(t.Context(), hold.Request{Owner: "agent", PullRequest: 7}); err != nil {
@@ -746,6 +762,7 @@ func (s *stubHoldSetup) Comment(_ context.Context, _ string, _ int64, body strin
 }
 
 func TestPullStateStopsOnRateLimit(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	setup := &stubHoldSetup{}
 	if _, err := (hold.Holds{Reader: setup, Writer: setup, StateDir: stateDir, Repository: "owner/name", Label: "hold"}).Place(t.Context(), hold.Request{Owner: "agent", PullRequest: 7}); err != nil {
@@ -809,6 +826,7 @@ func TestPullStateStopsOnRateLimit(t *testing.T) {
 }
 
 func TestNextStepReviewsError(t *testing.T) {
+	t.Parallel()
 	cfg := &config.Config{Forge: &config.Forge{HoldLabel: "hold"}, Principal: "agent"}
 	repo := config.Repository{Alias: "sample", Repository: "owner/name", RequiredChecks: []string{"test", "build"}, StartLimit: time.Minute}
 	rev := contract.Revision{Repository: "sample", PullRequest: 7, Head: head}
@@ -880,7 +898,7 @@ func TestNextStepReviewsError(t *testing.T) {
 		})
 	}
 	t.Run("wait_event settles on failing check with draft review", func(t *testing.T) {
-		shortPolls(t, time.Millisecond)
+		ctx := withHooks(t.Context(), hooks{pollInterval: time.Millisecond})
 		f, cfg := newWaitForge(t, func(f *waitForge, _ int) {
 			f.required = "failure"
 		})
@@ -897,7 +915,7 @@ func TestNextStepReviewsError(t *testing.T) {
 		if got := ask(t, cfg, "workflow_status", `{"pull_request":7}`); !strings.Contains(got, `"next_step":"fix_checks"`) || strings.Contains(got, `"findings"`) {
 			t.Errorf("workflow_status: %s", got)
 		}
-		if got := waited(t, cfg, settle); got != eventReply(head, "settled", 0) {
+		if got := askCtx(t, ctx, cfg, "wait_event", `{"pull_request":7,`+settle+`}`); got != eventReply(head, "settled", 0) {
 			t.Errorf("wait_event: %s", got)
 		}
 	})

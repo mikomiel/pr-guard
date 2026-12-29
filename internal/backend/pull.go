@@ -52,7 +52,7 @@ func pullRead(result view) handler {
 		if refusal != nil {
 			return *refusal, nil
 		}
-		ctx, cancel := context.WithTimeout(ctx, readLimit)
+		ctx, cancel := context.WithTimeout(ctx, getReadLimit(ctx))
 		defer cancel()
 		reader, token, err := connect(ctx, cfg)
 		if err != nil {

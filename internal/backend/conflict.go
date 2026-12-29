@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"sync"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/config"
@@ -25,6 +26,7 @@ const planPause = 5 * time.Minute
 // lastPlan is the last plan of this process, which answers one request. With it,
 // a wait_event plans again only for another head or target.
 var lastPlan struct {
+	mu           sync.Mutex
 	head, target string
 	conflict     bool
 	failed       time.Time
@@ -46,63 +48,77 @@ func plannable(cfg *config.Config, repository config.Repository, pull forge.Pull
 // state_dir when absent. false also means that it cannot say.
 func planConflict(ctx context.Context, cfg *config.Config, repository config.Repository, number int64, head, handle string,
 	token secret.Token) bool {
-	if time.Since(lastPlan.failed) < planPause {
+	lastPlan.mu.Lock()
+	paused := time.Since(lastPlan.failed) < planPause
+	lastPlan.mu.Unlock()
+	if paused {
 		return false
 	}
 	// The rest of the read, and the last read of a wait, need time too.
-	limit := tipLimit
+	limit := getTipLimit(ctx)
 	if end, ok := ctx.Deadline(); ok {
 		limit = min(limit, time.Until(end)/2)
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	if err := plan(ctx, cfg, repository, number, head, handle, token); err != nil {
-		tell("cannot plan the merge of the target branch")
+	conflict, err := plan(ctx, cfg, repository, number, head, handle, token)
+	if err != nil {
+		tellCtx(ctx, "cannot plan the merge of the target branch")
+		lastPlan.mu.Lock()
 		lastPlan.failed = time.Now()
+		lastPlan.mu.Unlock()
 		return false
 	}
-	return lastPlan.conflict
+	return conflict
 }
 
 // plan brings lastPlan up to date. It asks the forge for the target branch each
 // time, and fetches only commits that the clone does not have.
-func plan(ctx context.Context, cfg *config.Config, repository config.Repository, number int64, head, handle string, token secret.Token) error {
+func plan(ctx context.Context, cfg *config.Config, repository config.Repository, number int64, head, handle string, token secret.Token) (bool, error) {
 	git, err := newGit()
 	if err != nil {
-		return err
+		return false, err
 	}
 	clone := workspace.Clone(cfg.StateDir, repository.Alias)
 	remote := workspace.Remote{Alias: repository.Alias, URL: workspace.CloneURL(cfg.Forge.URL, repository.Repository),
 		Branch: repository.TargetBranch, Token: token}
 	clones, err := store.Open(cfg.StateDir, "clones")
 	if err != nil {
-		return err
+		return false, err
 	}
 	clones.Close()
+	cached := func(target string) (bool, bool) {
+		lastPlan.mu.Lock()
+		defer lastPlan.mu.Unlock()
+		if lastPlan.head == head && lastPlan.target == target {
+			return lastPlan.conflict, true
+		}
+		return false, false
+	}
 	var target string
 	switch root, err := store.OpenExistingRoot(clone.Dir); {
 	case errors.Is(err, fs.ErrNotExist):
 		if clone, target, err = workspace.FetchTarget(ctx, git, cfg.StateDir, remote); err != nil {
-			return err
+			return false, err
 		}
-		if lastPlan.head == head && lastPlan.target == target {
-			return nil
+		if conflict, hit := cached(target); hit {
+			return conflict, nil
 		}
 	case err != nil:
-		return err
+		return false, err
 	default:
 		root.Close()
-		if target, _, err = remote.Tip(ctx, git, clone, repository.TargetBranch, tipLimit); err != nil {
-			return err
+		if target, _, err = remote.Tip(ctx, git, clone, repository.TargetBranch, getTipLimit(ctx)); err != nil {
+			return false, err
 		}
-		switch {
-		case target == contract.TipAbsent:
-			return errNoTarget
-		case lastPlan.head == head && lastPlan.target == target:
-			return nil
+		if target == contract.TipAbsent {
+			return false, errNoTarget
+		}
+		if conflict, hit := cached(target); hit {
+			return conflict, nil
 		}
 		if err := fetchRef(ctx, git, clone, remote, "refs/heads/"+repository.TargetBranch, target); err != nil {
-			return err
+			return false, err
 		}
 	}
 	headRef := fmt.Sprintf("refs/pull/%d/head", number)
@@ -110,13 +126,15 @@ func plan(ctx context.Context, cfg *config.Config, repository config.Repository,
 		headRef = "refs/heads/" + workspace.Branch(handle)
 	}
 	if err := fetchRef(ctx, git, clone, remote, headRef, head); err != nil {
-		return err
+		return false, err
 	}
 	conflict, err := workspace.Conflicts(ctx, git, clone, head, target)
 	if err == nil {
+		lastPlan.mu.Lock()
 		lastPlan.head, lastPlan.target, lastPlan.conflict = head, target, conflict
+		lastPlan.mu.Unlock()
 	}
-	return err
+	return conflict, err
 }
 
 // fetchRef gets a commit of ref into the clone without writing a local ref.

@@ -138,8 +138,9 @@ func await(ctx context.Context, cfg *config.Config, reader forge.Reader, reposit
 		}
 		// The next read is at end if another one there would follow too soon.
 		rest := time.Until(end)
-		pause := pollInterval
-		if rest < 2*pollInterval {
+		interval := getPollInterval(ctx)
+		pause := interval
+		if rest < 2*interval {
 			pause = rest
 		}
 		select {

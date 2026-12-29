@@ -17,12 +17,19 @@ import (
 
 func (f *publishing) resolve(step string, parts ...string) string {
 	f.t.Helper()
-	got := call(f.t, f.loaded(), "one", "resolve", `{"handle":"`+f.handle+`","step":"`+step+`"}`)
+	got := f.call(f.loaded(), "one", "resolve", `{"handle":"`+f.handle+`","step":"`+step+`"}`)
 	if strings.Contains(got, writeMarker) || strings.Contains(got, f.root) {
 		f.t.Error("the reply shows too much:", got)
 	}
 	want(f.t, got, parts...)
 	return got
+}
+
+func publishedOnceParallel(t *testing.T) *publishing {
+	t.Helper()
+	f := newParallelPublishing(t)
+	f.published(f.publish("one", f.request()))
+	return f
 }
 
 // conflicting is a published workspace whose file the target branch has too.
@@ -32,8 +39,15 @@ func conflicting(t *testing.T) (*publishing, string) {
 	return f, f.advance("a.txt", "theirs\n")
 }
 
+func conflictingParallel(t *testing.T) (*publishing, string) {
+	t.Helper()
+	f := publishedOnceParallel(t)
+	return f, f.advance("a.txt", "theirs\n")
+}
+
 func TestRefreshHoldsConflict(t *testing.T) {
-	f, target := conflicting(t)
+	t.Parallel()
+	f, target := conflictingParallel(t)
 	head, remote := f.head(), f.remote()
 	held := []string{`"outcome":"ok"`, `"state":"resolving"`, `"paths":["a.txt"]`, `"base":"` + target + `"`, `"head":"` + head + `"`}
 	f.refresh(held...)
@@ -41,7 +55,7 @@ func TestRefreshHoldsConflict(t *testing.T) {
 		t.Error(f.head(), f.remote(), f.pushes, f.content("a.txt"))
 	}
 	want(t, f.lanes(), `"unresolved":true`, `"base":"`+f.base+`"`)
-	want(t, call(t, f.loaded(), "one", "claim", `{"handle":"`+f.handle+`"}`), `"unresolved":true`)
+	want(t, f.call(f.loaded(), "one", "claim", `{"handle":"`+f.handle+`"}`), `"unresolved":true`)
 	r := contract.PublishRequest{Handle: f.handle, Base: f.base, ExpectedTip: remote, Snapshot: f.snapshot(remote),
 		Paths: []string{"a.txt"}, Title: "Add a file"}
 	want(t, f.publish("one", r), `"outcome":"refused"`, `"reason":"unresolved"`, heldText)
@@ -69,7 +83,8 @@ func TestRefreshHoldsConflict(t *testing.T) {
 
 // The branch can have a new pull request since the last publication.
 func TestRefreshHoldsForNewPull(t *testing.T) {
-	f, _ := conflicting(t)
+	t.Parallel()
+	f, _ := conflictingParallel(t)
 	f.pulls[0].closed = true
 	f.pulls = append(f.pulls, fakePull{branch: f.handle, head: f.remote()})
 	f.refresh(`"state":"resolving"`)
@@ -78,7 +93,8 @@ func TestRefreshHoldsForNewPull(t *testing.T) {
 
 // Work that is staged after a stopped abort stays.
 func TestStagedAfterStoppedAbort(t *testing.T) {
-	f, _ := conflicting(t)
+	t.Parallel()
+	f, _ := conflictingParallel(t)
 	f.refresh(`"state":"resolving"`)
 	f.stopAbort()
 	f.put(filepath.Join(f.dir, "a.txt"), "new work\n")
@@ -93,10 +109,11 @@ func TestStagedAfterStoppedAbort(t *testing.T) {
 }
 
 func TestResolveRefused(t *testing.T) {
-	f, _ := conflicting(t)
+	t.Parallel()
+	f, _ := conflictingParallel(t)
 	f.resolve("abort", `"reason":"requirements_not_met"`, "No merge is held")
 	f.refresh(`"state":"resolving"`)
-	want(t, call(t, f.loaded(), "two", "resolve", `{"handle":"`+f.handle+`","step":"abort"}`), `"reason":"not_holder"`)
+	want(t, f.call(f.loaded(), "two", "resolve", `{"handle":"`+f.handle+`","step":"abort"}`), `"reason":"not_holder"`)
 	f.put(filepath.Join(f.dir, "mine"), "x\n")
 	f.resolve("abort", `"outcome":"refused"`, `"reason":"local_changes"`, "mine")
 	if f.content("mine") != "x\n" {
@@ -152,10 +169,7 @@ func (f *publishing) stopAbort() {
 	merge := before["merge"].(map[string]any)
 	merge["aborting"] = true
 	after["merge"] = merge
-	lock, err := records.Lock(f.handle)
-	if err != nil {
-		f.t.Fatal(err)
-	}
+	lock := mustLock(f.t, records, f.handle)
 	defer lock.Close()
 	if err := lock.Write(1, after); err != nil {
 		f.t.Fatal(err)
@@ -164,7 +178,8 @@ func (f *publishing) stopAbort() {
 
 // A refresh does not answer with a merge that is no longer in the files.
 func TestRefreshAfterStoppedAbort(t *testing.T) {
-	f, _ := conflicting(t)
+	t.Parallel()
+	f, _ := conflictingParallel(t)
 	f.refresh(`"state":"resolving"`)
 	f.stopAbort()
 	f.unmoved(func() { f.complete(nil, `"outcome":"refused"`, "call refresh") })
@@ -185,7 +200,8 @@ func TestRefreshAfterStoppedAbort(t *testing.T) {
 // The commits that only the remote branch has are taken over before the merge
 // is held.
 func TestRefreshHoldsAfterRemoteCommits(t *testing.T) {
-	f, _ := conflicting(t)
+	t.Parallel()
+	f, _ := conflictingParallel(t)
 	tip := f.moveBranch(f.remote())
 	f.refresh(`"state":"resolving"`, `"head":"`+tip+`"`)
 	if f.head() != tip {
@@ -201,7 +217,8 @@ func TestRefreshHoldsAfterRemoteCommits(t *testing.T) {
 
 // A file that Git ignores stops the hold and stays.
 func TestRefreshHoldInTheWay(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	f.put(filepath.Join(f.dir, ".gitignore"), "b.txt\n")
 	r := f.request()
 	r.Paths = []string{".gitignore", "a.txt"}
@@ -218,8 +235,9 @@ func TestRefreshHoldInTheWay(t *testing.T) {
 
 // A repeat finishes a hold that was stopped, and returns a held merge.
 func TestRefreshHoldStopped(t *testing.T) {
-	f, _ := conflicting(t)
-	f.interrupt("held", func() { f.refresh() })
+	t.Parallel()
+	f, _ := conflictingParallel(t)
+	f.interrupt("held", func() { f.call(f.loaded(), "one", "refresh", `{"handle":"`+f.handle+`"}`) })
 	f.refresh(`"outcome":"ok"`, `"state":"resolving"`, `"paths":["a.txt"]`)
 	f.resolve("abort", `"state":"aborted"`)
 }
@@ -257,7 +275,7 @@ func (f *publishing) complete(keep []string, parts ...string) string {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	got := call(f.t, f.loaded(), "one", "resolve", string(raw))
+	got := f.call(f.loaded(), "one", "resolve", string(raw))
 	if strings.Contains(got, writeMarker) || strings.Contains(got, f.root) {
 		f.t.Error("the reply shows too much:", got)
 	}
@@ -266,7 +284,8 @@ func (f *publishing) complete(keep []string, parts ...string) string {
 }
 
 func TestResolveComplete(t *testing.T) {
-	f, target := conflicting(t)
+	t.Parallel()
+	f, target := conflictingParallel(t)
 	f.refresh(`"state":"resolving"`)
 	head := f.head()
 	stopped := func(parts ...string) {
@@ -306,8 +325,9 @@ func TestResolveComplete(t *testing.T) {
 // Both sides add an underline of seven "=": a resolution has one more of them
 // than each side, and a separator that is left is still one too many.
 func TestResolveHeadings(t *testing.T) {
+	t.Parallel()
 	const one, mine, theirs = "v1\n=======\n", "v2\n=======\n", "v3\n=======\n"
-	f := publishedOnce(t)
+	f := publishedOnceParallel(t)
 	f.advance("n.rst", one)
 	f.refresh(`"state":"updated"`)
 	f.put(filepath.Join(f.dir, "n.rst"), one+mine)
@@ -323,7 +343,7 @@ func TestResolveHeadings(t *testing.T) {
 
 	// Git takes a heading that both sides add alike only once, so the separator
 	// that is left is one too many also here.
-	f = publishedOnce(t)
+	f = publishedOnceParallel(t)
 	f.advance("n.rst", "end\n")
 	f.refresh(`"state":"updated"`)
 	f.put(filepath.Join(f.dir, "n.rst"), mine+"text\nours\n")
@@ -394,7 +414,8 @@ func TestResolveReadsOnce(t *testing.T) {
 // A file of the target that nobody has changed is taken as it is, also above the
 // size limit of a publication. An edited one is read.
 func TestResolveCleanFiles(t *testing.T) {
-	f, _ := conflicting(t)
+	t.Parallel()
+	f, _ := conflictingParallel(t)
 	f.advance("big.bin", strings.Repeat("\x00", 100<<20+1))
 	f.advance("n.txt", "new\n")
 	f.refresh(`"state":"resolving"`)
@@ -411,7 +432,8 @@ func TestResolveCleanFiles(t *testing.T) {
 
 // A conflict that is right as it is needs keep.
 func TestResolveKeep(t *testing.T) {
-	f := publishedOnce(t)
+	t.Parallel()
+	f := publishedOnceParallel(t)
 	f.advance("a.bin", "base\x00")
 	f.refresh(`"state":"updated"`)
 	f.put(filepath.Join(f.dir, "a.bin"), "ours\x00")
@@ -429,7 +451,8 @@ func TestResolveKeep(t *testing.T) {
 
 // A deletion decides a conflict.
 func TestResolveDeletion(t *testing.T) {
-	f, _ := conflicting(t)
+	t.Parallel()
+	f, _ := conflictingParallel(t)
 	f.refresh(`"state":"resolving"`)
 	if err := os.Remove(filepath.Join(f.dir, "a.txt")); err != nil {
 		t.Fatal(err)
@@ -443,7 +466,8 @@ func TestResolveDeletion(t *testing.T) {
 // Git makes the name of a file that has a directory in its place, and no commit
 // takes that name.
 func TestResolveMadeName(t *testing.T) {
-	f := publishedOnce(t)
+	t.Parallel()
+	f := publishedOnceParallel(t)
 	f.advance("d", "base\n")
 	f.refresh(`"state":"updated"`)
 	f.put(filepath.Join(f.dir, "d"), "ours\n")
@@ -473,7 +497,8 @@ func TestResolveMadeName(t *testing.T) {
 // A resolution goes to a new tip that has not changed the file. A half one is
 // still no resolution there. Nothing private is pushed.
 func TestResolveTargetMoved(t *testing.T) {
-	f, _ := conflicting(t)
+	t.Parallel()
+	f, _ := conflictingParallel(t)
 	f.refresh(`"state":"resolving"`)
 	f.put(filepath.Join(f.dir, "a.txt"), "both\n")
 	f.advance("n.txt", "new\n")
@@ -487,7 +512,7 @@ func TestResolveTargetMoved(t *testing.T) {
 		t.Error("pushed", refs, f.content("a.txt"))
 	}
 
-	f, _ = conflicting(t)
+	f, _ = conflictingParallel(t)
 	f.refresh(`"state":"resolving"`)
 	f.put(filepath.Join(f.dir, "a.txt"), "<<<<<<< a\nhalf\n")
 	f.advance("n.txt", "new\n")
@@ -517,7 +542,7 @@ func TestResolveTargetMoved(t *testing.T) {
 	}
 
 	// Mixed move: one edited file stays carried while the changed one returns.
-	f = publishedOnce(t)
+	f = publishedOnceParallel(t)
 	f.put(filepath.Join(f.dir, "b.txt"), "ours\n")
 	r := f.request()
 	r.Paths = []string{"b.txt"}
@@ -541,7 +566,8 @@ func TestResolveTargetMoved(t *testing.T) {
 }
 
 func TestResolveRemoteMoved(t *testing.T) {
-	f, _ := conflicting(t)
+	t.Parallel()
+	f, _ := conflictingParallel(t)
 	f.refresh(`"state":"resolving"`)
 	f.put(filepath.Join(f.dir, "a.txt"), "both\n")
 	f.moveBranch(f.remote())
@@ -552,7 +578,8 @@ func TestResolveRemoteMoved(t *testing.T) {
 // PR branch; overtaken must fetch s.tip itself so it returns
 // requirements_not_met instead of backend_unavailable.
 func TestResolveOvertakenFetchesWithoutRecord(t *testing.T) {
-	f, _ := conflicting(t)
+	t.Parallel()
+	f, _ := conflictingParallel(t)
 	f.refresh(`"state":"resolving"`)
 	records, err := store.Open(f.state, "workspaces")
 	if err != nil {
@@ -564,10 +591,7 @@ func TestResolveOvertakenFetchesWithoutRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(rec, "publication")
-	lock, err := records.Lock(f.handle)
-	if err != nil {
-		t.Fatal(err)
-	}
+	lock := mustLock(t, records, f.handle)
 	if err := lock.Write(1, rec); err != nil {
 		lock.Close()
 		t.Fatal(err)
@@ -582,9 +606,11 @@ func TestResolveOvertakenFetchesWithoutRecord(t *testing.T) {
 
 // After a stop and after a lost push, refresh finishes what was begun.
 func TestResolveStopped(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"merged", "pushed", "push lost"} {
 		t.Run(step, func(t *testing.T) {
-			f, _ := conflicting(t)
+			t.Parallel()
+			f, _ := conflictingParallel(t)
 			f.refresh(`"state":"resolving"`)
 			f.put(filepath.Join(f.dir, "a.txt"), "both\n")
 			if step == "push lost" {
@@ -606,7 +632,8 @@ func TestResolveStopped(t *testing.T) {
 // Where the workspace puts its file back over the directory of the target,
 // there is no file below it.
 func TestResolveFileOverDirectory(t *testing.T) {
-	f := publishedOnce(t)
+	t.Parallel()
+	f := publishedOnceParallel(t)
 	f.advance("d", "base\n")
 	f.refresh(`"state":"updated"`)
 	f.put(filepath.Join(f.dir, "d"), "ours\n")
@@ -634,9 +661,11 @@ func TestResolveFileOverDirectory(t *testing.T) {
 
 // The target brings a file where the workspace has a directory. Either can stay.
 func TestResolveDirectoryOverFile(t *testing.T) {
+	t.Parallel()
 	for name, file := range map[string]bool{"file": true, "directory": false} {
 		t.Run(name, func(t *testing.T) {
-			f := publishedOnce(t)
+			t.Parallel()
+			f := publishedOnceParallel(t)
 			if err := os.Mkdir(filepath.Join(f.dir, "d"), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -678,7 +707,8 @@ func TestResolveDirectoryOverFile(t *testing.T) {
 // A held merge without edits goes to the new tip, and complete then has that tip
 // as a parent. What stops the move changes nothing.
 func TestRefreshMovesHeld(t *testing.T) {
-	f, _ := conflicting(t)
+	t.Parallel()
+	f, _ := conflictingParallel(t)
 	f.refresh(`"state":"resolving"`)
 	head := f.head()
 	target := f.advance("n.txt", "new\n")
@@ -695,7 +725,7 @@ func TestRefreshMovesHeld(t *testing.T) {
 		t.Error("parents:", parents)
 	}
 
-	f, _ = conflicting(t)
+	f, _ = conflictingParallel(t)
 	f.refresh(`"state":"resolving"`)
 	f.advance("n.txt", "new\n")
 	f.moveBranch(f.remote())
@@ -726,7 +756,8 @@ func TestRefreshStoppedMove(t *testing.T) {
 
 // A submodule that the merge brings is committed as the target has it.
 func TestResolveSubmodule(t *testing.T) {
-	f, _ := conflicting(t)
+	t.Parallel()
+	f, _ := conflictingParallel(t)
 	id := f.out("-C", "seed", "rev-parse", "HEAD")
 	f.git("-C", "seed", "update-index", "--add", "--cacheinfo", "160000,"+id+",sub")
 	f.git("-C", "seed", "commit", "--quiet", "-m", "submodule")
