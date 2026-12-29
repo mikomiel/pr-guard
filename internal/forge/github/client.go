@@ -41,7 +41,10 @@ type Client struct {
 	http  *http.Client
 }
 
-var _ forge.Reader = (*Client)(nil)
+var (
+	_ forge.Reader = (*Client)(nil)
+	_ forge.Prober = (*Client)(nil)
+)
 
 // New checks the web address and the token. It sends no request.
 func New(address, secret string) (*Client, error) {
@@ -72,6 +75,24 @@ func CheckRepository(name string) error {
 	owner, repo, _ := strings.Cut(name, "/")
 	if !ownerName.MatchString(owner) || !forge.IsNamePart(repo) {
 		return errors.New("not owner/name")
+	}
+	return nil
+}
+
+// Probe verifies read-only access to repo without requiring any pull request.
+func (c *Client) Probe(ctx context.Context, repo string) error {
+	const what = "repository"
+	if CheckRepository(repo) != nil {
+		return errors.New("read repository: bad repository name")
+	}
+	var reply struct {
+		FullName string `json:"full_name"`
+	}
+	if _, err := c.get(ctx, what, c.path(repo), "", &reply); err != nil {
+		return err
+	}
+	if !strings.EqualFold(reply.FullName, repo) {
+		return fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
 	}
 	return nil
 }

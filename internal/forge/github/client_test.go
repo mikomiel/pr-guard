@@ -205,3 +205,23 @@ func TestReplies(t *testing.T) {
 		}
 	}
 }
+
+func TestProbe(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer answer
+		want   error
+	}{
+		"ok":         {answer{code: 200, body: `{"full_name":"Owner/Name"}`}, nil},
+		"mismatch":   {answer{code: 200, body: `{"full_name":"owner/other"}`}, forge.ErrInvalid},
+		"bad token":  {answer{code: 401, body: "denied"}, forge.ErrUnauthorized},
+		"forbidden":  {answer{code: 403, body: "denied"}, forge.ErrNotPermitted},
+		"not found":  {answer{code: 404, body: "missing"}, forge.ErrNotFound},
+		"rate limit": {answer{code: 429, body: "slow"}, forge.ErrRateLimited},
+	} {
+		client := serve(t, map[string][]answer{root: {tc.answer}})
+		err := client.Probe(t.Context(), repo)
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: got %v, want %v", name, err, tc.want)
+		}
+	}
+}

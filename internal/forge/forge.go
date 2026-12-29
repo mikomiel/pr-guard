@@ -36,6 +36,12 @@ type MissingLabel struct{ Name string }
 
 func (e MissingLabel) Error() string { return fmt.Sprintf("the repository has no label %q", e.Name) }
 
+// Prober verifies read-only access to a repository without requiring any pull
+// request to exist.
+type Prober interface {
+	Probe(ctx context.Context, repo string) error
+}
+
 // Writer changes pull requests. A nil error means that a read shows the change.
 // Every error that is not ErrUnknown means that nothing was changed. A Writer
 // sends each write once.
