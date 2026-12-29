@@ -244,7 +244,7 @@ func TestSessionIsolation(t *testing.T) {
 				} else if tool.Name == "wait_event" { // A timeout has no run.
 					s.Required = append(slices.Clone(s.Required), "run", "attempt")
 				} else if tool.Name == "workflow_status" { // The example leaves these out.
-					for _, name := range []string{"next_step", "findings"} {
+					for _, name := range []string{"next_step", "next_step_reason", "findings"} {
 						if slices.Contains(s.Required, name) {
 							t.Fatalf("workflow_status: %s is required", name)
 						}
