@@ -492,10 +492,17 @@ func TestCleanKilled(t *testing.T) {
 			select {}
 		}
 	}
-	res, err := Clean(t.Context(), git, setup.StateDir, setup.WorkspaceDir, setup.Principal, CleanHooks{
+	hooks := CleanHooks{
 		Setup: func(string) (Setup, bool) { return setup, true },
 		Pulls: func(context.Context, string, string) error { return nil },
-	})
+	}
+	if os.Getenv("CLEAN_TEST_DELETE") == "1" {
+		hooks.Used = func(context.Context, string, string) (bool, error) { return false, nil }
+		hooks.Delete = func(context.Context, string, string, string, *os.File) (string, error) {
+			return "", errors.New("unexpected delete before proven")
+		}
+	}
+	res, err := Clean(t.Context(), git, setup.StateDir, setup.WorkspaceDir, setup.Principal, hooks)
 	t.Fatalf("the process was not killed: %+v, %v", res, err)
 }
 
@@ -565,8 +572,10 @@ func TestCleanPrechecksSharedFetchDeleteAndUnstarted(t *testing.T) {
 		return tip
 	}
 	recH, recTip := makeLanded("rec")
-	f.killClean("proven")
-	f.edit(recH, func(r *record) { r.Removal.Branch = recTip })
+	f.killCleanEnv("proven", "CLEAN_TEST_DELETE=1")
+	if got := f.record(recH); got.Removal == nil || got.Removal.Branch != recTip {
+		t.Fatalf("crashed cleanup did not persist Removal.Branch: %+v want %s", got.Removal, recTip)
+	}
 	delH, _ := makeLanded("del")
 	usedH, usedTip := makeLanded("used")
 	res, err := f.clean(hooks(map[string]bool{usedH: true}, func(string) bool { return true }, 0))
@@ -606,11 +615,13 @@ func TestCleanPrechecksSharedFetchDeleteAndUnstarted(t *testing.T) {
 	}
 }
 
-func (f *retireFixture) killClean(at string) {
+func (f *retireFixture) killClean(at string) { f.killCleanEnv(at) }
+
+func (f *retireFixture) killCleanEnv(at string, extra ...string) {
 	f.t.Helper()
 	helper := exec.Command(os.Args[0], "-test.run=^TestCleanKilled$", "-test.v")
-	helper.Env = append(os.Environ(), cleanKill+"="+at, "CLEAN_TEST_STATE="+f.state,
-		"CLEAN_TEST_DIR="+f.setup.WorkspaceDir, "CLEAN_TEST_URL="+f.remote.URL)
+	helper.Env = append(append(os.Environ(), cleanKill+"="+at, "CLEAN_TEST_STATE="+f.state,
+		"CLEAN_TEST_DIR="+f.setup.WorkspaceDir, "CLEAN_TEST_URL="+f.remote.URL), extra...)
 	out, err := helper.CombinedOutput()
 	if status, ok := helper.ProcessState.Sys().(syscall.WaitStatus); !ok || status.Signal() != syscall.SIGKILL {
 		f.t.Fatalf("not killed at %s: %v %s", at, err, out)

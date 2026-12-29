@@ -130,9 +130,8 @@ func suiteReader(t *testing.T, c forgetest.Case) (forge.Reader, forgetest.Server
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The reviews come with one request, and their line comments as a count. The
-	// pull requests come in pages.
-	whole := len(c.Pulls) == 0 && (c.Fault != forgetest.MissingPage || len(c.Reviews) <= 2)
+	// Pull requests, statuses, and reviews (when len > 2) come in pages.
+	whole := len(c.Pulls) == 0 && len(c.Reviews) <= 2
 	return client, forgetest.Server{Address: server.URL, Whole: whole}
 }
 

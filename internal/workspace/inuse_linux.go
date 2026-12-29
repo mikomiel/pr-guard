@@ -176,7 +176,7 @@ func (l *look) uses(dir string, mounts *wsMounts) (bool, error) {
 					keep(err)
 					continue
 				}
-				if mounts.fs == "overlay" && !isRemoteOrFuseFS(entry.fstype) {
+				if (mounts.fs == "overlay" && !isRemoteOrFuseFS(entry.fstype)) || (isRemoteOrFuseFS(mounts.fs) && isRemoteOrFuseFS(entry.fstype)) {
 					keep(err)
 					continue
 				}

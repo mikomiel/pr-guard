@@ -3,6 +3,7 @@ package backend
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -35,7 +36,7 @@ func markQueued(ctx context.Context, reader forge.Reader, repository config.Repo
 	jobOf := jobReader.Jobs(ctx, repository.Repository, rev.PullRequest, rev.Head)
 	newest := checks.Newest(entries)
 	var unresolved map[int64]bool
-	var firstErr error
+	var errs []error
 	for _, name := range repository.RequiredChecks {
 		entry, found := newest[name]
 		if !found || entry.Conclusion != contract.ConclusionPending {
@@ -50,16 +51,14 @@ func markQueued(ctx context.Context, reader forge.Reader, repository config.Repo
 				unresolved = map[int64]bool{}
 			}
 			unresolved[entry.ID] = true
-			if firstErr == nil {
-				firstErr = err
-			}
+			errs = append(errs, err)
 			continue
 		}
 		if proven && job.Queued {
 			entries[slices.IndexFunc(entries, func(e forge.Status) bool { return e.ID == entry.ID })].Queued = true
 		}
 	}
-	return unresolved, firstErr
+	return unresolved, errors.Join(errs...)
 }
 
 // uniqueShown returns the newest status entry of each unambiguous shown check
