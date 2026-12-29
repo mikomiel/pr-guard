@@ -4,12 +4,16 @@ package gitcmd
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -126,6 +130,7 @@ func TestCloneConfigurationRefused(t *testing.T) {
 
 // Each case changes the configuration file, which is at config, or adds a file.
 func TestOddCloneRefused(t *testing.T) {
+	t.Parallel()
 	type change = func(config string) error
 	tests := map[string]change{
 		"key before any section": func(config string) error { return os.WriteFile(config, []byte("b=1\n"), 0600) },
@@ -148,6 +153,7 @@ func TestOddCloneRefused(t *testing.T) {
 	}
 	for name, apply := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t)
 			if err := apply(filepath.Join(f.clone.Dir, "config")); err != nil {
 				t.Fatal(err)
@@ -179,6 +185,7 @@ func TestHooksOfTheCloneDoNotRun(t *testing.T) {
 
 // A clone that the runner makes itself has only allowed keys and files.
 func TestOwnCloneIsAccepted(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	own := Repo{Dir: f.path("own.git")}
 	for _, c := range []Command{
@@ -194,6 +201,7 @@ func TestOwnCloneIsAccepted(t *testing.T) {
 
 // Allowed keys and files of a workspace must not hide a change.
 func TestChangesStayVisible(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.git(f.clone.Dir, "config", "core.filemode", "false")
 	note := filepath.Join(f.work.WorkTree, "note")
@@ -216,6 +224,7 @@ func TestChangesStayVisible(t *testing.T) {
 }
 
 func TestReplaceRefsDoNotCount(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	head := f.git(f.clone.Dir, "rev-parse", "main")
 	other := f.git(f.clone.Dir, "commit-tree", "-m", "replacement", "main^{tree}")
@@ -227,6 +236,7 @@ func TestReplaceRefsDoNotCount(t *testing.T) {
 
 // A submodule can become a file. That is a change to show, not a repository.
 func TestFileAtASubmodulePath(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	work := f.work.WorkTree
 	head := f.git(f.clone.Dir, "rev-parse", "main")
@@ -243,6 +253,7 @@ func TestFileAtASubmodulePath(t *testing.T) {
 
 // A commit-graph file can give a commit other parents than its object has.
 func TestCommitGraphDoesNotCount(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	work := f.work.WorkTree
 	for _, message := range []string{"bad", "mid", "good"} {
@@ -279,6 +290,7 @@ func TestCommitGraphDoesNotCount(t *testing.T) {
 }
 
 func TestChangedGitFileIsNotFollowed(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	other := f.path("elsewhere")
 	f.git(f.root, "init", "--quiet", "--template=", other)
@@ -475,6 +487,7 @@ func TestNoLazyFetch(t *testing.T) {
 
 // A read does not write the index, and Run leaves a lock of another process.
 func TestIndex(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	index := filepath.Join(f.work.GitDir, "index")
 	before, err := os.ReadFile(index)
@@ -516,6 +529,7 @@ func TestIndex(t *testing.T) {
 }
 
 func TestRelativePathsRefused(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	for _, c := range []Command{
 		{Repo: Repo{Dir: "clone.git"}},
@@ -531,6 +545,7 @@ func TestRelativePathsRefused(t *testing.T) {
 }
 
 func TestRunErrors(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.runner.limit = time.Nanosecond
 	if _, err := f.run(f.clone, "rev-parse", "HEAD"); !errors.Is(err, context.DeadlineExceeded) {
@@ -549,6 +564,7 @@ func TestRunErrors(t *testing.T) {
 }
 
 func TestRefusedArguments(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	for _, args := range []string{
 		"diff --submodule=diff", "diff --submodule", "log -p --submodule=log", "rev-list --sub=diff main",
@@ -620,6 +636,7 @@ func TestCheckAttrRunsNothing(t *testing.T) {
 }
 
 func TestPruneAndRepackBareOnly(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	cmds := [][]string{
 		{"prune", "--dry-run", "--expire=24.hours.ago"},
@@ -641,4 +658,258 @@ func TestPruneAndRepackBareOnly(t *testing.T) {
 			t.Errorf("tampered clone %v: got %v, ran=%v", args, err, f.ran())
 		}
 	}
+}
+
+// Tests that exec freshly written scripts stay serial to avoid Linux ETXTBSY
+// when a sibling parallel test forks while a script file is open for writing.
+func TestSubmoduleScanner(t *testing.T) {
+	oid := strings.Repeat("a", 40)
+	input := strings.Join([]string{
+		"100644 " + oid + " 0\tregular/file", "160000 " + oid + " 0\tsub/one",
+		"160000\tnot-a-submodule", "160000 no-tab-entry", "", "120000 " + oid + " 0\tsymlink",
+		"160000 " + oid + " 0\tsub with spaces/two", "100755 " + oid + " 0\texec", "160000 " + oid + " 0\ttrailing",
+	}, "\x00")
+	want := []string{"sub/one", "sub with spaces/two", "trailing"}
+	feed := func(s *submoduleScanner, data string, size int) {
+		for i := 0; i < len(data); i += size {
+			j := min(i+size, len(data))
+			if n, err := s.Write([]byte(data[i:j])); err != nil || n != j-i {
+				t.Fatalf("size=%d Write(%d:%d) = %d, %v", size, i, j, n, err)
+			}
+		}
+	}
+	for _, size := range []int{1, 2, 3, 7, 13, len(input)} {
+		var stopped bool
+		scan := &submoduleScanner{maxEntry: maxSubmoduleEntry, stop: func() { stopped = true }}
+		feed(scan, input, size)
+		scan.finish()
+		if scan.cut || stopped || !slices.Equal(scan.paths, want) {
+			t.Errorf("size=%d: cut=%v stopped=%v paths=%q, want %q", size, scan.cut, stopped, scan.paths, want)
+		}
+	}
+	prefix := "160000 " + oid + " 0\t"
+	exact := &submoduleScanner{maxEntry: maxSubmoduleEntry}
+	feed(exact, prefix+strings.Repeat("x", maxSubmoduleEntry-len(prefix))+"\x00", maxSubmoduleEntry)
+	if exact.cut || len(exact.paths) != 1 {
+		t.Errorf("exact limit: cut=%v len=%d", exact.cut, len(exact.paths))
+	}
+	for _, pfx := range []string{prefix, "100644 " + oid + " 0\t"} {
+		data := pfx + strings.Repeat("x", maxSubmoduleEntry+1-len(pfx))
+		for _, size := range []int{1, len(data)} {
+			var stopped bool
+			scan := &submoduleScanner{maxEntry: maxSubmoduleEntry, stop: func() { stopped = true }}
+			feed(scan, data, size)
+			if !scan.cut || !stopped {
+				t.Errorf("pfx=%q size=%d: cut=%v stopped=%v", pfx[:7], size, scan.cut, stopped)
+			}
+		}
+	}
+	f := newFixture(t)
+	script := f.path("runaway-git")
+	f.write(script, fmt.Sprintf("#!/bin/sh\nhead -c %d /dev/zero | tr '\\0' 'x'\n", maxSubmoduleEntry+1024))
+	r, err := New(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.checkSubmodules(t.Context(), Command{Repo: f.work}); !errors.Is(err, ErrOutputTooLarge) {
+		t.Errorf("exec runaway: err = %v, want ErrOutputTooLarge", err)
+	}
+	var stopped bool
+	capped := &submoduleScanner{maxEntry: maxSubmoduleEntry, maxTotal: 20, stop: func() { stopped = true }}
+	feed(capped, prefix+"sub/12345678\x00"+prefix+"sub/12345678", maxSubmoduleEntry)
+	capped.finish()
+	if !capped.cut || !stopped {
+		t.Errorf("aggregate cap: cut=%v stopped=%v, want true/true", capped.cut, stopped)
+	}
+}
+
+func (f *fixture) countingRunner(t *testing.T) func(string) int {
+	t.Helper()
+	logFile, wrapper := f.path("git-calls.log"), f.path("git-wrapper.sh")
+	f.write(wrapper, fmt.Sprintf("#!/bin/sh\nskip=0\nfor arg in \"$@\"; do\n  if [ \"$skip\" -eq 1 ]; then skip=0; continue; fi\n  case \"$arg\" in -c) skip=1 ;; --attr-source=*) ;; *) printf '%%s\\n' \"$arg\" >>'%s'; break ;; esac\ndone\nexec '%s' \"$@\"\n", logFile, f.runner.path))
+	r, err := New(wrapper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.runner = r
+	return func(want string) int {
+		data, err := os.ReadFile(logFile)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		n := 0
+		for line := range strings.SplitSeq(string(data), "\n") {
+			if line == want {
+				n++
+			}
+		}
+		return n
+	}
+}
+
+func TestVerificationCacheBehavior(t *testing.T) {
+	t.Run("hits_and_negative_controls", func(t *testing.T) {
+		f := newFixture(t)
+		count := f.countingRunner(t)
+		head := f.git(f.clone.Dir, "rev-parse", "main")
+		f.git(f.work.WorkTree, "update-index", "--add", "--cacheinfo", "160000,"+head+",sub")
+		for range 2 {
+			if _, err := f.run(f.work, "status"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if count("config") != 1 || count("ls-files") != 1 {
+			t.Fatalf("calls = (config:%d ls-files:%d), want (1 1)", count("config"), count("ls-files"))
+		}
+		subGit := filepath.Join(f.work.WorkTree, "sub", ".git")
+		f.write(subGit, "gitdir: nowhere\n")
+		if _, err := f.run(f.work, "status"); !errors.Is(err, ErrUnsafe) || count("ls-files") != 1 {
+			t.Errorf("sub/.git: err=%v ls-files=%d", err, count("ls-files"))
+		}
+		if err := os.Remove(subGit); err != nil {
+			t.Fatal(err)
+		}
+		cfg := filepath.Join(f.clone.Dir, "config")
+		info, err := os.Stat(cfg)
+		orig, err2 := os.ReadFile(cfg)
+		if err := errors.Join(err, err2); err != nil {
+			t.Fatal(err)
+		}
+		tampered := strings.Replace(string(orig), "bare", "barf", 1)
+		if tampered == string(orig) || len(tampered) != len(orig) {
+			t.Fatal("failed to flip 1 byte in config")
+		}
+		if err := errors.Join(os.WriteFile(cfg, []byte(tampered), info.Mode().Perm()), os.Chtimes(cfg, info.ModTime(), info.ModTime())); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if _, err := f.run(f.work, "status"); !errors.Is(err, ErrUnsafe) {
+				t.Errorf("1-byte config flip: err = %v, want ErrUnsafe", err)
+			}
+		}
+		if count("config") != 3 {
+			t.Errorf("config calls after tamper = %d, want 3", count("config"))
+		}
+	})
+	t.Run("oversize_and_uncacheable_index", func(t *testing.T) {
+		for _, mode := range []string{"oversize-config", "split-index", "missing-index", "symlink-index", "env-override"} {
+			t.Run(mode, func(t *testing.T) {
+				f := newFixture(t)
+				count := f.countingRunner(t)
+				index, wantCmd := filepath.Join(f.work.GitDir, "index"), "ls-files"
+				var env []string
+				var err error
+				switch mode {
+				case "oversize-config":
+					cfg := filepath.Join(f.clone.Dir, "config")
+					orig, rerr := os.ReadFile(cfg)
+					err, wantCmd = errors.Join(rerr, os.WriteFile(cfg, append(orig, "#"+strings.Repeat("a", maxConfigCacheBytes)+"\n"...), 0600)), "config"
+				case "split-index":
+					f.write(filepath.Join(f.work.GitDir, "sharedindex.deadbeef"), "")
+				case "missing-index":
+					err = os.Remove(index)
+				case "symlink-index":
+					err = errors.Join(os.Rename(index, index+".real"), os.Symlink(index+".real", index))
+				case "env-override":
+					env = []string{"GIT_INDEX_FILE=" + index}
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				for range 2 {
+					if _, err := f.runner.Run(t.Context(), Command{Repo: f.work, Args: []string{"status"}, Env: env}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if got := count(wantCmd); got != 2 {
+					t.Errorf("%s: %s calls = %d, want 2", mode, wantCmd, got)
+				}
+			})
+		}
+	})
+	t.Run("bounded_eviction_and_concurrency", func(t *testing.T) {
+		f := newFixture(t)
+		for i := range maxCacheEntries + 16 {
+			k := fileDigestKey{path: fmt.Sprintf("/repo/%d/config", i), sha256: sha256.Sum256(fmt.Appendf(nil, "%d", i))}
+			cachePut(&f.runner.cacheMu, &f.runner.configCache, k, struct{}{})
+			cachePut(&f.runner.cacheMu, &f.runner.indexCache, k, []string{"sub"})
+		}
+		if len(f.runner.configCache) > maxCacheEntries || len(f.runner.indexCache) > maxCacheEntries {
+			t.Errorf("cache sizes = (%d, %d), want <= %d", len(f.runner.configCache), len(f.runner.indexCache), maxCacheEntries)
+		}
+		var wg sync.WaitGroup
+		errs := make(chan error, 8)
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range 8 {
+					if _, err := f.run(f.work, "status"); err != nil {
+						errs <- err
+						return
+					}
+					if _, err := f.run(f.clone, "rev-parse", "HEAD"); err != nil {
+						errs <- err
+						return
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Errorf("concurrent run: %v", err)
+		}
+	})
+	t.Run("snapshot_prevents_aba", func(t *testing.T) {
+		f := newFixture(t)
+		realGit, cfg, idx := f.runner.path, filepath.Join(f.clone.Dir, "config"), filepath.Join(f.work.GitDir, "index")
+		safeCfg, err := os.ReadFile(cfg)
+		safeIdx, err2 := os.ReadFile(idx)
+		if err := errors.Join(err, err2); err != nil {
+			t.Fatal(err)
+		}
+		safeCfgCopy, safeIdxCopy := f.path("safe.cfg"), f.path("safe.idx")
+		f.write(safeCfgCopy, string(safeCfg))
+		if err := os.WriteFile(safeIdxCopy, safeIdx, 0600); err != nil {
+			t.Fatal(err)
+		}
+		wrapper := f.path("aba-git.sh")
+		f.write(wrapper, fmt.Sprintf("#!/bin/sh\nskip=0; sub=''; prev=''\nfor arg in \"$@\"; do\n  if [ \"$skip\" -eq 1 ]; then skip=0; continue; fi\n  if [ -z \"$sub\" ]; then\n    case \"$arg\" in -c) skip=1 ;; --attr-source=*) ;; *) sub=\"$arg\" ;; esac\n  elif [ \"$sub\" = config ] && [ \"$prev\" = --file ]; then\n    [ \"$arg\" != '%s' ] || exit 99\n    cp '%s' '%s'\n  fi\n  prev=\"$arg\"\ndone\nif [ \"$sub\" = ls-files ]; then\n  [ \"$GIT_INDEX_FILE\" != '%s' ] || exit 98\n  cp '%s' '%s'\nfi\nexec '%s' \"$@\"\n", cfg, safeCfgCopy, cfg, idx, safeIdxCopy, idx, realGit))
+		r, err := New(wrapper)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.runner = r
+		// Unsafe config swapped to safe during git config must still fail and stay uncached.
+		badCfg := strings.Replace(string(safeCfg), "bare", "barf", 1)
+		if err := os.WriteFile(cfg, []byte(badCfg), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.run(f.work, "status"); !errors.Is(err, ErrUnsafe) || strings.Contains(err.Error(), "exit status") {
+			t.Errorf("config ABA: err = %v, want ErrUnsafe from disallowed key", err)
+		}
+		badKey := fileDigestKey{path: cfg, sha256: sha256.Sum256([]byte(badCfg))}
+		if _, cached := cacheGet(&r.cacheMu, r.configCache, badKey); cached {
+			t.Error("unsafe config digest was cached after ABA swap")
+		}
+		// Index with sub swapped to clean index during ls-files must still fail and stay uncached.
+		head := f.git(f.clone.Dir, "rev-parse", "main")
+		f.git(f.work.WorkTree, "update-index", "--add", "--cacheinfo", "160000,"+head+",sub")
+		badIdx, err := os.ReadFile(idx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.write(filepath.Join(f.work.WorkTree, "sub", ".git"), "gitdir: nowhere\n")
+		if _, err := f.run(f.work, "status"); !errors.Is(err, ErrUnsafe) || strings.Contains(err.Error(), "exit status") {
+			t.Errorf("index ABA: err = %v, want ErrUnsafe from submodule check", err)
+		}
+		if afterIdx, err := os.ReadFile(idx); err != nil || string(afterIdx) != string(safeIdx) {
+			t.Errorf("expected wrapper to swap live index during ls-files: err=%v", err)
+		}
+		badIdxKey := fileDigestKey{path: idx, sha256: sha256.Sum256(badIdx)}
+		if _, cached := cacheGet(&r.cacheMu, r.indexCache, badIdxKey); cached {
+			t.Error("unsafe index digest was cached after ABA swap")
+		}
+	})
 }

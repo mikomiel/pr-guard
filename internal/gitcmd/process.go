@@ -25,12 +25,15 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/procgroup"
@@ -42,6 +45,10 @@ const (
 	// leaves it time to end.
 	stopGrace = time.Second
 	maxOutput = 16 << 20
+	// Cache bounds for verified repository config and worktree index digests.
+	maxCacheEntries     = 256
+	maxConfigCacheBytes = 64 << 10
+	maxIndexCacheBytes  = 4 << 20
 	// The empty tree. Git knows it in every SHA-1 repository.
 	emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 )
@@ -82,10 +89,18 @@ type Command struct {
 	Keep      *os.File      // Git and its children hold it open, such as a lock file.
 }
 
+type fileDigestKey struct {
+	path   string
+	sha256 [sha256.Size]byte
+}
+
 // Runner runs one Git executable.
 type Runner struct {
-	path  string
-	limit time.Duration
+	path        string
+	limit       time.Duration
+	cacheMu     sync.Mutex
+	configCache map[fileDigestKey]struct{}
+	indexCache  map[fileDigestKey][]string
 }
 
 // New takes the absolute path of Git.
@@ -96,7 +111,12 @@ func New(path string) (*Runner, error) {
 	if !filepath.IsAbs(path) {
 		return nil, errors.New("git needs an absolute path")
 	}
-	return &Runner{path, timeLimit}, nil
+	return &Runner{
+		path:        path,
+		limit:       timeLimit,
+		configCache: make(map[fileDigestKey]struct{}),
+		indexCache:  make(map[fileDigestKey][]string),
+	}, nil
 }
 
 // bounded adds the time limit of one call to ctx. Zero means the limit of r.
@@ -186,14 +206,12 @@ func (w *capped) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// exec runs one command without any check.
-func (r *Runner) exec(ctx context.Context, c Command) ([]byte, error) {
+// execStream runs one command without any check, streaming stdout to the writer
+// returned by newOut.
+func (r *Runner) execStream(ctx context.Context, c Command, newOut func(stop func()) (io.Writer, func() bool)) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	out := &capped{max: c.MaxOutput, stop: stop}
-	if out.max == 0 {
-		out.max = maxOutput
-	}
+	out, cut := newOut(stop)
 	cmd := exec.CommandContext(ctx, r.path, arguments(c)...)
 	cmd.Env, cmd.Dir = environment(c), "/"
 	if c.Keep != nil {
@@ -208,15 +226,29 @@ func (r *Runner) exec(ctx context.Context, c Command) ([]byte, error) {
 	err := run(ctx, cmd, c.Stdin, out) // Stderr is discarded.
 	var exit *exec.ExitError
 	switch {
-	case out.cut:
-		err = ErrOutputTooLarge
+	case cut():
+		return ErrOutputTooLarge
 	case err != nil && ctx.Err() != nil:
-		err = ctx.Err()
+		return ctx.Err()
 	case errors.As(err, &exit):
-		return out.buf.Bytes(), &ExitError{c.Args[0], exit.ExitCode()}
+		return &ExitError{c.Args[0], exit.ExitCode()}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("git %s: %w", c.Args[0], err)
+		return fmt.Errorf("git %s: %w", c.Args[0], err)
 	}
-	return out.buf.Bytes(), nil
+	return nil
+}
+
+// exec runs one command without any check.
+func (r *Runner) exec(ctx context.Context, c Command) ([]byte, error) {
+	var out *capped
+	err := r.execStream(ctx, c, func(stop func()) (io.Writer, func() bool) {
+		out = &capped{max: cmp.Or(c.MaxOutput, maxOutput), stop: stop}
+		return out, func() bool { return out.cut }
+	})
+	var exit *ExitError
+	if err != nil && !errors.As(err, &exit) {
+		return nil, err
+	}
+	return out.buf.Bytes(), err
 }
