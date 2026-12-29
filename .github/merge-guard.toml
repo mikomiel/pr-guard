@@ -30,8 +30,6 @@ allow_clean_refresh = true
 ordinary = [
     "README.md",
     "CHANGELOG.md",
-    "docs/usage.md",
-    "docs/usage/read-*.md",
     "docs/benchmarks.md",
     "docs/change-path.md",
     "docs/cli.md",
@@ -40,7 +38,6 @@ ordinary = [
     "docs/releases.md",
     "examples/backend/main.go",
     "cmd/pr-guard-bench/main.go",
-    "cmd/pr-guard-bench/latency_*_bench.go",
     "internal/adapter/backend.go",
     "internal/adapter/example_test.go",
     "internal/contract/*.go",
