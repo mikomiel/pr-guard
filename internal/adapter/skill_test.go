@@ -3,6 +3,7 @@
 package adapter
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 	"testing"
@@ -68,6 +69,66 @@ func TestTheSkillNamesOnlyToolsThatExist(t *testing.T) {
 	for _, m := range ident.FindAllStringSubmatch(plugin.Skill, -1) {
 		if !allowed[m[1]] {
 			t.Errorf("skill references unknown identifier %q", m[1])
+		}
+	}
+}
+
+func TestDefinitionsStaySmall(t *testing.T) {
+	ctx, cs := connect(t, NewServer())
+	readList, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readRaw, err := json.Marshal(readList.Tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst := cs.InitializeResult().Instructions
+	t.Logf("read-only tools=%d bytes=%d instructions=%d", len(readList.Tools), len(readRaw), len(inst))
+	if len(readRaw) > 6500 {
+		t.Errorf("read-only tools/list = %d bytes, want <= 6500", len(readRaw))
+	}
+	if len(inst) > 1000 {
+		t.Errorf("instructions = %d bytes, want <= 1000", len(inst))
+	}
+
+	p, _ := testProgram(t, "exit 1")
+	wctx, wcs := connect(t, NewProgramServer(p))
+	fullList, err := wcs.ListTools(wctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullRaw, err := json.Marshal(fullList.Tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("workspace tools=%d bytes=%d", len(fullList.Tools), len(fullRaw))
+	if len(fullRaw) > 13500 {
+		t.Errorf("workspace tools/list = %d bytes, want <= 13500", len(fullRaw))
+	}
+}
+
+func TestRefusedHints(t *testing.T) {
+	want := []contract.Reason{
+		contract.NotHolder, contract.Held, contract.StaleRevision, contract.Busy, contract.Unresolved,
+		contract.UnknownWorkspace, contract.UnknownCursor, contract.PullRequestClosed, contract.LocalChanges,
+	}
+	if len(refusedHints) != len(want) {
+		t.Fatalf("refusedHints has %d entries, want %d", len(refusedHints), len(want))
+	}
+	problems := []contract.ProblemEntry{{Field: "paths", Message: "check"}}
+	for _, reason := range want {
+		r := toolResult("", contract.Response{Outcome: contract.Refused, Reason: reason, Field: "handle", Problems: &problems})
+		text := r.Content[0].(*mcp.TextContent).Text
+		exp := "refused: " + string(reason) + " (handle). " + refusedHints[reason]
+		if !r.IsError || text != exp || r.Meta[outcomeKey] != "refused" || r.Meta[reasonKey] != string(reason) || r.Meta[fieldKey] != "handle" || r.Meta[problemsKey] == nil {
+			t.Errorf("%s: text=%q meta=%v (want %q)", reason, text, r.Meta, exp)
+		}
+	}
+	for _, reason := range []contract.Reason{contract.NotFound, contract.BackendUnavailable, contract.RequirementsNotMet} {
+		r := toolResult("", contract.Response{Outcome: contract.Refused, Reason: reason})
+		if text := r.Content[0].(*mcp.TextContent).Text; text != "refused: "+string(reason) {
+			t.Errorf("%s: text=%q, want plain refused reason", reason, text)
 		}
 	}
 }

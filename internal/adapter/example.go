@@ -93,9 +93,9 @@ func ci(ctx context.Context, in pullInput) (contract.CheckList, error) {
 
 type waitInput struct {
 	pullInput
-	After     int64  `json:"after" jsonschema:"Last cursor received for this repository, pull request and head, or 0 to start. Start from 0 again when head changes. A wait refused with unknown_cursor, or without a reason, can mean that the cursor no longer fits: read status and start from 0."`
-	TimeoutMS int    `json:"timeout_ms" jsonschema:"Maximum wait in milliseconds (1 to 7200000). A backend can allow less."`
-	Until     string `json:"until,omitempty" jsonschema:"Omit it to wait for the next CI completion. settled: wait until the pull request needs its author or a maintainer, or is no longer open. Use after 0 then, which fits every head."`
+	After     int64  `json:"after" jsonschema:"Last cursor for this head, or 0 to start."`
+	TimeoutMS int    `json:"timeout_ms" jsonschema:"Max wait in ms (1-7200000); backend may cap lower."`
+	Until     string `json:"until,omitempty" jsonschema:"Omit for next CI completion; settled for author/maintainer action."`
 }
 
 func waitEvent(ctx context.Context, in waitInput) (contract.Event, error) {

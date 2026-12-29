@@ -80,7 +80,7 @@ func TestBuiltInCommands(t *testing.T) {
 }
 
 // publish, refresh and resolve are offered only if a repository has a choice about the
-// secret scan.
+// secret scan; hold and release_hold are offered only with forge.hold_label.
 func TestBuiltInTools(t *testing.T) {
 	const head = `version = 1
 [forge]
@@ -108,12 +108,14 @@ secret_scan = "off"
 	for name, tc := range map[string]struct {
 		content string
 		pushes  int
+		holds   int
 		reads   bool
 	}{
-		"no choice":  {head + other, 0, true},
-		"off":        {head + "secret_scan = \"off\"\n", 1, true},
-		"one of two": {head + other + "secret_scan = \"off\"\n", 1, true},
-		"github":     {github, 0, false},
+		"no choice":  {head + other, 0, 0, true},
+		"off":        {head + "secret_scan = \"off\"\n", 1, 0, true},
+		"one of two": {head + other + "secret_scan = \"off\"\n", 1, 0, true},
+		"hold label": {strings.Replace(head, "[[repositories]]", "hold_label = \"hold\"\n[[repositories]]", 1), 0, 1, true},
+		"github":     {github, 0, 0, false},
 	} {
 		path := configFile(t)
 		if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
@@ -127,7 +129,7 @@ secret_scan = "off"
 		}
 		for tool, count := range map[string]int{"lanes": 1, "status": 1, "publish_requirements": 1,
 			"workflow_status": 1, "ci_status": 1, "wait_event": 1,
-			"prepare": ws, "claim": ws, "preview": ws, "hold": ws, "release_hold": ws, "retire": ws,
+			"prepare": ws, "claim": ws, "preview": ws, "hold": tc.holds, "release_hold": tc.holds, "retire": ws,
 			"publish": tc.pushes, "refresh": tc.pushes, "resolve": tc.pushes} {
 			if code != 0 || strings.Count(out.String(), `"name":"`+tool+`"`) != count {
 				t.Errorf("%s: exit %d, %s is not listed %d times", name, code, tool, count)
@@ -253,17 +255,17 @@ func TestBuiltInMCP(t *testing.T) {
 	}
 	defer cs.Close()
 	list, err := cs.ListTools(ctx, nil)
-	if err != nil || len(list.Tools) != len(cases)+6 { // The reads and the workspace tools of the backend.
+	if err != nil || len(list.Tools) != len(cases)+4 { // The reads and the workspace tools offered without secret_scan or hold_label.
 		t.Fatalf("tools: %+v, %v", list, err)
 	}
 	for _, tool := range list.Tools {
 		if !knownRead(contract.Operation(tool.Name)) &&
-			!slices.Contains([]string{"prepare", "claim", "preview", "hold", "release_hold", "retire"}, tool.Name) {
+			!slices.Contains([]string{"prepare", "claim", "preview", "retire"}, tool.Name) {
 			t.Errorf("unimplemented tool %s", tool.Name)
 		}
 	}
 	// A tool that is not offered is unknown, also with arguments that no contract accepts.
-	for _, name := range []string{"resolve", "publish", "refresh"} { // No repository has a choice to push.
+	for _, name := range []string{"resolve", "publish", "refresh", "hold", "release_hold"} { // No repository has a choice to push or a hold_label.
 		for _, args := range []map[string]any{{"repository": "sample"}, {"credentials": "synthetic-marker"}} {
 			if res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args}); err == nil {
 				t.Errorf("%s %v: %+v", name, args, res)
