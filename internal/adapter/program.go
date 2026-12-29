@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -328,17 +327,12 @@ type clientKey struct{}
 func nameClient(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		if call, ok := req.(*mcp.CallToolRequest); ok {
-			if info := call.ClientInfo(); info != nil && isClientName(info.Name) {
+			if info := call.ClientInfo(); info != nil && contract.IsClientName(info.Name) {
 				ctx = context.WithValue(ctx, clientKey{}, info.Name)
 			}
 		}
 		return next(ctx, method, req)
 	}
-}
-
-// isClientName allows 1 to 100 printable ASCII characters.
-func isClientName(name string) bool {
-	return name != "" && len(name) <= 100 && !strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r > '~' })
 }
 
 func newRequest(ctx context.Context, version int, session string, op contract.Operation, args any) programRequest {

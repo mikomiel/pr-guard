@@ -102,17 +102,8 @@ func backendOption(ctx context.Context, args []string) ([]string, *adapter.Progr
 			return rest, program, nil, nil
 		}
 		if _, loadErr := config.Load(path); loadErr != nil {
-			if limits.MaxPrograms != 0 || limits.MaxWaits != 0 {
-				programs, waits := config.DefaultMaxPrograms, config.DefaultMaxWaits
-				if limits.MaxPrograms != 0 {
-					programs = limits.MaxPrograms
-				}
-				if limits.MaxWaits != 0 {
-					waits = limits.MaxWaits
-				}
-				if waits >= programs {
-					return rest, nil, errors.New("max_waits must be less than max_programs"), nil
-				}
+			if limits.MaxPrograms != 0 && limits.MaxWaits != 0 && limits.MaxWaits >= limits.MaxPrograms {
+				return rest, nil, errors.New("max_waits must be less than max_programs"), nil
 			}
 			return rest, nil, nil, loadErr
 		}

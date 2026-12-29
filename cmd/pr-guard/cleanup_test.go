@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -350,7 +351,7 @@ func TestCleanupAndRunPerRepositoryWorkspaceDir(t *testing.T) {
 				outF.Close()
 				t.Fatal(err)
 			}
-			code := runLocked([]string{"--config", f.cfg, handle, pwd}, nil, outF, errF)
+			code := runLocked([]string{"--config", f.cfg, handle, pwd, "-P"}, nil, outF, errF)
 			outF.Close()
 			errF.Close()
 			outBytes, err := os.ReadFile(outFile)
@@ -358,8 +359,10 @@ func TestCleanupAndRunPerRepositoryWorkspaceDir(t *testing.T) {
 				t.Fatal(err)
 			}
 			errBytes, _ := os.ReadFile(errFile)
-			if code != 0 || strings.TrimSpace(string(outBytes)) != wantDir {
-				t.Fatalf("runLocked exit=%d stdout=%q stderr=%q want=%q", code, string(outBytes), string(errBytes), wantDir)
+			gotDir, gotErr := filepath.EvalSymlinks(strings.TrimSpace(string(outBytes)))
+			wantReal, wantErr := filepath.EvalSymlinks(wantDir)
+			if code != 0 || gotErr != nil || wantErr != nil || gotDir != wantReal {
+				t.Fatalf("runLocked exit=%d stdout=%q stderr=%q want=%q (%v, %v)", code, string(outBytes), string(errBytes), wantDir, gotErr, wantErr)
 			}
 
 			f.land(dir, "landed.txt")
@@ -381,6 +384,17 @@ func TestCleanupAndRunPerRepositoryWorkspaceDir(t *testing.T) {
 				t.Fatalf("workspace not removed %s: %v", wantDir, err)
 			}
 		})
+	}
+}
+
+func TestCleanupCanceled(t *testing.T) {
+	f := newCleanupFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var out, diag bytes.Buffer
+	code := runCLI(ctx, []string{"cleanup", "--config", f.cfg}, nil, &out, &diag, nil)
+	if code != 130 || !strings.Contains(out.String(), `"outcome":"canceled"`) {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, out.String(), diag.String())
 	}
 }
 
