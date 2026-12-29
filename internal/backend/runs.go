@@ -100,6 +100,11 @@ func jobMatchesConclusion(conclusion string, job forge.Job) bool {
 // prove. It changes no conclusion, and what it cannot read stays absent.
 func addRuns(ctx context.Context, reader forge.Reader, repository config.Repository, rev contract.Revision,
 	entries []forge.Status, list []contract.Check, token string) {
+	addRunsExcerpts(ctx, reader, repository, rev, entries, list, token, true)
+}
+
+func addRunsExcerpts(ctx context.Context, reader forge.Reader, repository config.Repository, rev contract.Revision,
+	entries []forge.Status, list []contract.Check, token string, includeExcerpts bool) {
 	jobReader, ok := reader.(forge.JobReader)
 	if !ok {
 		return
@@ -132,6 +137,9 @@ func addRuns(ctx context.Context, reader forge.Reader, repository config.Reposit
 		if job.Ran && (job.Conclusion == contract.ConclusionFailure || job.Conclusion == contract.ConclusionCanceled) {
 			logs = append(logs, failed{i, job, entry.Name})
 		}
+	}
+	if !includeExcerpts {
+		return
 	}
 	// Required names first, and failure before canceled.
 	rank := func(f failed) int {

@@ -122,7 +122,7 @@ func TestPullReads(t *testing.T) {
 	address, _ := fakeForge(t, reply{200, pull}, reply{200, rows})
 	cfg, _ := load(t, forgeFile(address, "%TOKEN%"))
 	for operation, want := range map[string]string{
-		"workflow_status":      `"state":"open","draft":true}}`,
+		"workflow_status":      `"state":"open","draft":true,"next_step_reason":"conflict_unknown"}}`,
 		"publish_requirements": `"required_checks":[{"name":"test"},{"name":"build"}]}}`,
 		"status":               `"conclusion":"pending"}}`,
 		"ci_status":            `"checks":[{"name":"build","conclusion":"pending"},{"name":"other","conclusion":"failure"},{"name":"test","conclusion":"success"}]}}`,
@@ -314,7 +314,7 @@ func review(id int, state, text string, more ...any) map[string]any {
 func findingsOf(t *testing.T, cfg *config.Config) []contract.Finding {
 	t.Helper()
 	out := ask(t, cfg, "workflow_status", `{"pull_request":7}`)
-	rest, found := strings.CutPrefix(out, revision+`"state":"open","draft":true`)
+	rest, found := strings.CutPrefix(out, revision+`"state":"open","draft":true,"next_step_reason":"conflict_unknown"`)
 	if !found {
 		t.Fatalf("other fields changed: %s", out)
 	}
@@ -463,10 +463,10 @@ func TestNextStep(t *testing.T) {
 		"requested":    {open, review("REQUEST_REVIEW"), entries, state + `,"next_step":"wait","findings":[]}}`},
 		"failed":       {open, none, reply{200, strings.Replace(rows, "success", "failure", 1)}, state + `,"next_step":"fix_checks","findings":[]}}`},
 		"waiting name": {open, none, reply{200, strings.Replace(rows, "failure", "pending", 1)}, state + `,"next_step":"wait","findings":[]}}`},
-		"draft":        {pull, none, reply{}, `"state":"open","draft":true,"findings":[]}}`},
-		"no statuses":  {open, none, reply{500, marker}, state + `,"findings":[]}}`},
-		"part of them": {open, none, reply{200, "[]"}, state + `,"findings":[]}}`},
-		"no reviews":   {open, reply{500, marker}, entries, state + `}}`},
+		"draft":        {pull, none, reply{}, `"state":"open","draft":true,"next_step_reason":"conflict_unknown","findings":[]}}`},
+		"no statuses":  {open, none, reply{500, marker}, state + `,"next_step_reason":"checks_unavailable","findings":[]}}`},
+		"part of them": {open, none, reply{200, "[]"}, state + `,"next_step_reason":"checks_unavailable","findings":[]}}`},
+		"no reviews":   {open, reply{500, marker}, entries, state + `,"next_step_reason":"reviews_unavailable"}}`},
 		// The answer is fixed, so the statuses are not read.
 		"closed": {strings.Replace(open, `"open"`, `"closed"`, 1), none, reply{}, `"state":"closed","draft":false,"findings":[]}}`},
 	} {
@@ -492,7 +492,7 @@ func TestNextStepQueued(t *testing.T) {
 		"blocked":  {"blocked", 200, `,"next_step":"ask_maintainer"`},
 		"running":  {"running", 200, `,"next_step":"wait"`},
 		"no run":   {"waiting", 404, `,"next_step":"wait"`},
-		"not read": {"waiting", 502, ``},
+		"not read": {"waiting", 502, `,"next_step_reason":"required_check_unread"`},
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch strings.TrimPrefix(r.URL.Path, "/api/v1/repos/owner/name/") {
@@ -919,4 +919,97 @@ func TestNextStepReviewsError(t *testing.T) {
 			t.Errorf("wait_event: %s", got)
 		}
 	})
+}
+
+func TestCIStatusCompactAndExcerpts(t *testing.T) {
+	t.Parallel()
+	cfg, read := runForge(t, http.StatusOK, nil,
+		fakeJob{name: "ok", entry: "success", status: "success", ran: true},
+		fakeJob{name: "skip", entry: "skipped", status: "skipped", ran: true},
+		fakeJob{name: "fail", entry: "failure", status: "failure", log: "boom", ran: true},
+		fakeJob{name: "cancel", entry: "cancelled", status: "cancelled", log: "stop", ran: true},
+		fakeJob{name: "wait", entry: "pending", status: "running"},
+	)
+	cfg.Repositories[0].RequiredChecks = nil
+	decode := func(args string) []contract.Check {
+		t.Helper()
+		raw := ask(t, cfg, "ci_status", args)
+		var res struct {
+			Data contract.CheckList `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(raw), &res); err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		return res.Data.Checks
+	}
+	all := decode(`{"pull_request":7,"include_excerpts":false}`)
+	if len(*read) != 0 || len(all) != 5 {
+		t.Fatalf("include_excerpts=false: read=%v checks=%+v", *read, all)
+	}
+	for _, c := range all {
+		if c.Excerpt != "" || c.RunID != 41 || c.Attempt != 2 {
+			t.Errorf("include_excerpts=false check=%+v", c)
+		}
+	}
+	compact := decode(`{"pull_request":7,"compact":true}`)
+	if len(*read) != 0 || len(compact) != 3 {
+		t.Fatalf("compact=true: read=%v checks=%+v", *read, compact)
+	}
+	for _, c := range compact {
+		if c.Conclusion == contract.ConclusionSuccess || c.Conclusion == contract.ConclusionSkipped || c.Excerpt != "" {
+			t.Errorf("compact=true check=%+v", c)
+		}
+	}
+	// Compact when all checks pass/skip still returns non-nil [].
+	passCfg, _ := runForge(t, http.StatusOK, nil, fakeJob{name: "ok", entry: "success", status: "success", ran: true})
+	passCfg.Repositories[0].RequiredChecks = nil
+	if got := ask(t, passCfg, "ci_status", `{"pull_request":7,"compact":true}`); !strings.Contains(got, `"checks":[]`) {
+		t.Errorf("compact empty: %s", got)
+	}
+}
+
+func TestPullStateNextStepReasons(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	setup := &stubHoldSetup{}
+	if _, err := (hold.Holds{Reader: setup, Writer: setup, StateDir: stateDir, Repository: "owner/name", Label: "hold"}).Place(t.Context(), hold.Request{Owner: "agent", PullRequest: 7}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Forge: &config.Forge{HoldLabel: "hold"}, StateDir: stateDir, Principal: "agent"}
+	repo := config.Repository{Alias: "sample", Repository: "owner/name", RequiredChecks: []string{"test"}, StartLimit: time.Minute}
+	rev := contract.Revision{Repository: "sample", PullRequest: 7, Head: head}
+	open := forge.Pull{Number: 7, Head: head, Base: "main", State: contract.StateOpen, Conflict: forge.ConflictNone, Changed: time.Now().Add(-time.Hour)}
+	okStatus := []forge.Status{{ID: 1, Name: "test", Conclusion: contract.ConclusionSuccess}}
+	for name, tc := range map[string]struct {
+		pull       forge.Pull
+		reader     *stubPullReader
+		wantStep   string
+		wantReason string
+	}{
+		"conflict_unknown":      {forge.Pull{Number: 7, Head: head, State: contract.StateOpen, Conflict: forge.ConflictUnknown}, &stubPullReader{}, "", contract.ReasonConflictUnknown},
+		"checks_unavailable":    {open, &stubPullReader{statusesErr: forge.ErrUnavailable}, "", contract.ReasonChecksUnavailable},
+		"reviews_unavailable":   {open, &stubPullReader{reviewsErr: forge.ErrUnavailable, statuses: okStatus}, "", contract.ReasonReviewsUnavailable},
+		"hold_unavailable":      {open, &stubPullReader{statuses: okStatus, historyErr: forge.ErrUnavailable}, "", contract.ReasonHoldUnavailable},
+		"required_check_unread": {open, &stubPullReader{statuses: []forge.Status{{ID: 1, Name: "test", Conclusion: contract.ConclusionSkipped, Unread: forge.ErrUnavailable}}, history: setup.history}, "", contract.ReasonRequiredCheckUnread},
+		"queued_unread": {
+			open,
+			&stubPullReader{
+				reviews:  []forge.Review{{ID: 1, Author: 1, State: forge.ReviewChangesRequested, Commit: strings.Repeat("b", 40)}},
+				statuses: []forge.Status{{ID: 1, Name: "test", Conclusion: contract.ConclusionPending}},
+				jobErr:   forge.ErrUnavailable,
+				history:  setup.history,
+			},
+			"", contract.ReasonRequiredCheckUnread,
+		},
+		"step_present_clears_reason": {open, &stubPullReader{statuses: okStatus, history: setup.history}, contract.NextReleaseHold, ""},
+		"closed_clears_reason":       {forge.Pull{Number: 7, Head: head, State: contract.StateClosed, Conflict: forge.ConflictUnknown}, &stubPullReader{}, "", ""},
+		"merged_clears_reason":       {forge.Pull{Number: 7, Head: head, State: contract.StateMerged, Conflict: forge.ConflictUnknown}, &stubPullReader{}, "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state, _ := pullState(t.Context(), cfg, tc.reader, repo, tc.pull, rev, secret.Token{})
+			if state.NextStep != tc.wantStep || state.NextStepReason != tc.wantReason {
+				t.Errorf("step=%q reason=%q, want step=%q reason=%q", state.NextStep, state.NextStepReason, tc.wantStep, tc.wantReason)
+			}
+		})
+	}
 }
