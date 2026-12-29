@@ -9,10 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,6 +39,8 @@ const (
 	endLimit    = 5 * time.Second // For release, which delays the exit.
 	maxPrograms = config.DefaultMaxPrograms
 	maxWaits    = config.DefaultMaxWaits // Less than maxPrograms, so that waits never block a read.
+
+	defaultBackendMemLimit = "256MiB"
 )
 
 // ProgramLimits overrides the adapter's default concurrency limits. A zero field
@@ -84,6 +89,7 @@ type Program struct {
 	failing sync.Mutex // Keeps concurrent lines apart.
 	path    string
 	args    []string // Fixed at the start. Nothing from a request is added.
+	builtIn bool     // True only for the built-in pr-guard backend subprocess.
 	// offers limits the workspace tools. Nil offers all of them.
 	offers       func(contract.Operation) bool
 	stop         context.Context
@@ -153,6 +159,7 @@ func NewBuiltInWithLimits(stop context.Context, file string, limits ProgramLimit
 		return nil, err
 	}
 	p.args = []string{"backend", "--config", file}
+	p.builtIn = true
 	implemented := backend.Workspace(cfg)
 	p.offers = func(op contract.Operation) bool { return slices.Contains(implemented, op) }
 	return p, nil
@@ -468,7 +475,7 @@ func (p *Program) run(ctx context.Context, req programRequest) contract.Response
 
 	cmd := exec.CommandContext(ctx, p.path, p.args...)
 	// The adapter's own environment and directory come from the client.
-	cmd.Env, cmd.Dir = []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, "/"
+	cmd.Env, cmd.Dir = childEnv(p.builtIn, os.LookupEnv), "/"
 
 	// Wait must end with the main process. It would also wait for a leftover
 	// child if it copied the streams itself.
@@ -642,4 +649,49 @@ func decode[Out contract.Payload](raw json.RawMessage) (contract.Payload, error)
 	var out Out
 	err = jsonv2.Unmarshal(raw, &out)
 	return out, err
+}
+
+func validGoMemLimit(v string) bool {
+	if v == "off" {
+		return true
+	}
+	var mult uint64 = 1
+	digits := v
+	for _, u := range []struct {
+		suffix string
+		factor uint64
+	}{
+		{"TiB", 1 << 40},
+		{"GiB", 1 << 30},
+		{"MiB", 1 << 20},
+		{"KiB", 1 << 10},
+		{"B", 1},
+	} {
+		if trimmed, ok := strings.CutSuffix(v, u.suffix); ok {
+			digits, mult = trimmed, u.factor
+			break
+		}
+	}
+	if len(digits) == 0 {
+		return false
+	}
+	for i := range len(digits) {
+		if digits[i] < '0' || digits[i] > '9' {
+			return false
+		}
+	}
+	n, err := strconv.ParseUint(digits, 10, 64)
+	return err == nil && n > 0 && n <= math.MaxInt64/mult
+}
+
+func childEnv(builtIn bool, lookup func(string) (string, bool)) []string {
+	env := []string{"PATH=/usr/local/bin:/usr/bin:/bin"}
+	if !builtIn {
+		return env
+	}
+	limit := defaultBackendMemLimit
+	if v, ok := lookup("GOMEMLIMIT"); ok && validGoMemLimit(v) {
+		limit = v
+	}
+	return append(env, "GOMEMLIMIT="+limit)
 }
