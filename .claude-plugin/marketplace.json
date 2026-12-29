@@ -1,0 +1,20 @@
+{
+  "name": "pr-guard",
+  "owner": { "name": "mikomiel" },
+  "description": "Pull request checks and isolated workspace workflows for coding agents",
+  "plugins": [
+    {
+      "name": "pr-guard",
+      "source": { "source": "url", "url": "https://github.com/mikomiel/pr-guard.git" },
+      "strict": false,
+      "description": "MCP server and skill for pull request checks and isolated workspace workflows",
+      "author": { "name": "mikomiel" },
+      "repository": "https://github.com/mikomiel/pr-guard",
+      "license": "Apache-2.0",
+      "skills": ["./internal/plugin/skills/pr-guard"],
+      "mcpServers": {
+        "pr-guard": { "command": "pr-guard", "args": ["mcp"] }
+      }
+    }
+  ]
+}

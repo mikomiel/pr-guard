@@ -37,12 +37,12 @@ jobs:
     # Hosted arm64 runners can stay queued for a long time.
     runs-on: macos-15-intel
     timeout-minutes: 30
-    # The two slowest packages share their tests between five runners each. "rest"
-    # is every other package, also a new one.
+    # Run the two slowest packages on their own runners. "rest" is every other
+    # package, also a new one.
     strategy:
       fail-fast: false
       matrix:
-        part: [backend 0, backend 1, backend 2, backend 3, backend 4, workspace 0, workspace 1, workspace 2, workspace 3, workspace 4, rest]
+        part: [backend, workspace, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -57,19 +57,15 @@ jobs:
         env:
           PART: ${{ matrix.part }}
         run: |
-          set -o pipefail
           if [ "$PART" != rest ]; then
-            package=./internal/${PART% *}
-            tests=$(go test -race -list . "$package" | grep -E '^(Test|Fuzz|Example)' |
-              awk -v part="${PART#* }" 'NR % 5 == part' | paste -s -d '|' -)
-            go test -race -timeout 25m -run "^($tests)\$" "$package"
+            go test -race -shuffle=on -timeout 25m "./internal/$PART"
             exit
           fi
           go build ./...
           go vet ./...
           packages=$(go list ./... | grep -vE '/internal/(backend|workspace)$')
           # shellcheck disable=SC2086 # One argument for each package.
-          go test -race -timeout 25m $packages
+          go test -race -shuffle=on -timeout 25m $packages
 
   fuzz:
     runs-on: ubuntu-24.04
