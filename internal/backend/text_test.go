@@ -3,6 +3,8 @@
 package backend
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -421,4 +423,90 @@ func TestResolveText(t *testing.T) {
 		t.Error("the command did not run")
 	}
 	f.described()
+}
+
+func (f *publishing) callAs(client, op string, args any) string {
+	f.t.Helper()
+	raw, err := json.Marshal(args)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	req := `{"version":1,"session":"one","client":"` + client + `","operation":"` + op + `","arguments":` + string(raw) + `}`
+	var out bytes.Buffer
+	if err := Serve(f.loaded(), strings.NewReader(req), &out, watch); err != nil {
+		f.t.Fatal(err)
+	}
+	return out.String()
+}
+
+func TestPublishTextContextAndKeepBody(t *testing.T) {
+	f := newWriting(t)
+	f.configuration += "\n[[repositories.inputs]]\nname=\"risk\"\ndescription=\"Risk.\"\nrequired=true\n"
+	writer := `in=$(cat); printf '%s\n' "$in" >>"$dir/runs"
+head=$(printf '%s' "$in" | sed -n 's/.*"head":"\([0-9a-f]*\)".*/\1/p')
+repo=$(printf '%s' "$in" | sed -n 's/.*"repository":"\([^"]*\)".*/\1/p')
+tree=$(printf '%s' "$in" | sed -n 's/.*"tree":"\([0-9a-f]*\)".*/\1/p')
+if [ -n "$head" ]; then
+	if [ -f "$dir/keep" ]; then echo '{"version":1,"result":"passed"}'; else printf '{"version":1,"result":"passed","body":"Head: %s"}' "$head"; fi
+else
+	[ "$(git --git-dir "$repo" cat-file -t "$tree")" = tree ] || exit 9
+	printf '%s\n' '{"version":1,"result":"passed","message":"Sub\n\nMsg\n","title":"PR Title","body":"Draft"}'
+fi`
+	f.script("writer", "dir='"+f.root+"'\n"+writer)
+	f.script("rule", "dir='"+f.root+"'\ncat >>\"$dir/checks\"; echo '{\"version\":1,\"result\":\"passed\"}'")
+
+	r1 := f.request()
+	r1.Title, r1.Body, r1.Inputs = "First", "First body", map[string]any{"risk": "low"}
+	f.published(f.callAs("agent-1", "publish", r1))
+	runs := f.runs()
+	for _, s := range []string{`"handle":"` + f.handle + `"`, `"client":"agent-1"`, `"inputs":{"risk":"low"}`,
+		`"parent":"` + f.base + `"`, `"paths":["a.txt"]`, `"tree":"`} {
+		want(t, runs[0], s)
+	}
+	checksRaw, err := os.ReadFile(filepath.Join(f.root, "checks"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{`"handle":"` + f.handle + `"`, `"client":"agent-1"`, `"inputs":{"risk":"low"}`} {
+		want(t, string(checksRaw), s)
+	}
+
+	// Commit 2 passes live PR metadata and preserves Commit 1's texts/inputs for Run 2.
+	f.pulls[0].title, f.pulls[0].body = "Human Title", "Human Body"
+	f.put(filepath.Join(f.dir, "a.txt"), "more\n")
+	r2 := f.request()
+	r2.Title, r2.Body, r2.Inputs = "Second", "Second body", map[string]any{"risk": "high"}
+	want(t, f.callAs("agent-2", "publish", r2), `"outcome":"ok"`, `"pull_request":1`)
+	runs = f.runs()
+	want(t, runs[2], `"client":"agent-2"`, `"title":"Second"`, `"body":"Second body"`,
+		`"inputs":{"risk":"high"}`, `"pull_request":{"number":1,"title":"Human Title","body":"Human Body"}`)
+	want(t, runs[3], `"client":"agent-2"`, `"title":"First"`, `"body":"First body"`,
+		`"inputs":{"risk":"low"}`, `"pull_request":{"number":1,"title":"Human Title","body":"Human Body"}`)
+
+	// Refresh falls back to record.Client; resolve by a distinct client uses the caller's name.
+	f.pulls[0].body = "Edited"
+	f.advance("n.txt", "new\n")
+	f.refresh(`"outcome":"ok"`)
+	want(t, f.runs()[4], `"client":"agent-2"`, `"title":"First"`, `"body":"First body"`, `"inputs":{"risk":"low"}`,
+		`"pull_request":{"number":1,"title":"Human Title","body":"Edited"}`)
+	f.advance("a.txt", "theirs\n")
+	f.refresh(`"state":"resolving"`)
+	f.put(filepath.Join(f.dir, "a.txt"), "both\n")
+	f.pulls[0].body = "Edited"
+	f.put(filepath.Join(f.root, "keep"), "1")
+	if err := os.WriteFile(filepath.Join(f.root, "checks"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	edits := f.edits
+	want(t, f.callAs("agent-3", "resolve", map[string]any{"handle": f.handle, "step": contract.StepComplete}), `"outcome":"ok"`, `"state":"updated"`)
+	want(t, f.runs()[5], `"client":"agent-3"`, `"title":"First"`, `"body":"First body"`, `"inputs":{"risk":"low"}`,
+		`"pull_request":{"number":1,"title":"Human Title","body":"Edited"}`)
+	resolveChecks, err := os.ReadFile(filepath.Join(f.root, "checks"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want(t, string(resolveChecks), `"handle":"`+f.handle+`"`, `"client":"agent-3"`, `"inputs":{"risk":"high"}`)
+	if f.edits != edits || f.pulls[0].body != "Edited" {
+		t.Errorf("omitted body edited PR: edits %d->%d, body=%q", edits, f.edits, f.pulls[0].body)
+	}
 }
