@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -42,7 +43,8 @@ func TestCheckUpdateStatusesAndFormats(t *testing.T) {
 			code := runCheckUpdate(t.Context(), args, checkUpdateOptions{
 				CurrentVersion: tc.current, EndpointURL: srv.URL, HTTPClient: srv.Client(),
 				ExecutablePath: "/usr/local/bin/pr-guard", FileExists: func(string) bool { return false },
-				Stdout: &out, Stderr: &diag,
+				Getenv: func(string) string { return "" }, ReadFile: func(string) ([]byte, error) { return nil, errors.New("absent") },
+				GOOS: "linux", Stdout: &out, Stderr: &diag,
 			})
 			if code != 0 || diag.Len() != 0 {
 				t.Fatalf("code=%d out=%q diag=%q", code, out.String(), diag.String())
@@ -126,22 +128,67 @@ func TestCheckUpdateRefusalsAndInvalidArgs(t *testing.T) {
 
 func TestDetectInstallMethod(t *testing.T) {
 	hb := strings.Join([]string{"", "opt", "homebrew", "bin", "pr-guard"}, "/")
+	noFile := func(string) bool { return false }
+	noEnv := func(string) string { return "" }
+	noRead := func(string) ([]byte, error) { return nil, errors.New("unreadable") }
 	for _, tc := range []struct {
 		exe, want string
-		container bool
+		env       installEnv
 	}{
-		{"/x/uv/tools/pr-guard/bin/pr-guard", "uv_tool", false},
-		{"/x/pipx/venvs/pr-guard/bin/pr-guard", "pipx", false},
-		{"/x/.claude/plugins/cache/pr-guard", "claude_plugin", false},
-		{"/x/.cache/uv/archive-v0/abc/pr-guard", "claude_plugin", false},
-		{hb, "homebrew", false},
-		{"/nix/store/abc-pr-guard/bin/pr-guard", "nix", false},
-		{"/usr/local/bin/pr-guard", "container", true},
-		{"/usr/local/bin/pr-guard", "standalone", false},
+		{"/x/uv/tools/pr-guard/bin/pr-guard", "uv_tool", installEnv{}},
+		{"/x/pipx/venvs/pr-guard/bin/pr-guard", "pipx", installEnv{}},
+		{"/x/.claude/plugins/cache/pr-guard", "claude_plugin", installEnv{}},
+		{"/x/.cache/uv/archive-v0/abc/pr-guard", "claude_plugin", installEnv{}},
+		{hb, "homebrew", installEnv{}},
+		{"/nix/store/abc-pr-guard/bin/pr-guard", "nix", installEnv{}},
+		{"/usr/local/bin/pr-guard", "container", installEnv{fileExists: func(p string) bool { return p == "/.dockerenv" }}},
+		{"/usr/local/bin/pr-guard", "container", installEnv{fileExists: func(p string) bool { return p == "/run/.containerenv" }}},
+		{"/usr/local/bin/pr-guard", "container", installEnv{getenv: func(k string) string {
+			if k == "KUBERNETES_SERVICE_HOST" {
+				return "k8s.example.invalid"
+			}
+			return ""
+		}}},
+		{"/usr/local/bin/pr-guard", "container", installEnv{getenv: func(k string) string {
+			if k == "container" {
+				return "podman"
+			}
+			return ""
+		}}},
+		{"/usr/local/bin/pr-guard", "standalone", installEnv{goos: "linux", fileExists: noFile, getenv: func(string) string { return "   " }, readFile: noRead}},
+		{"/usr/local/bin/pr-guard", "standalone", installEnv{goos: "darwin", fileExists: noFile, getenv: noEnv, readFile: func(string) ([]byte, error) { return []byte("0::/docker/abc\n"), nil }}},
+		{"/usr/local/bin/pr-guard", "standalone", installEnv{goos: "linux", readFile: func(string) ([]byte, error) { return []byte("0::/\n"), nil }}},
+		{"/usr/local/bin/pr-guard", "standalone", installEnv{goos: "linux", readFile: func(string) ([]byte, error) { return []byte("0::/user.slice/user-1000.slice/session-1.scope\n"), nil }}},
+		{"/usr/local/bin/pr-guard", "standalone", installEnv{goos: "linux", readFile: func(string) ([]byte, error) { return []byte("0::/init.scope\n"), nil }}},
 	} {
-		got, cmd := detectInstallMethod(tc.exe, func(string) bool { return tc.container }, "1.2.3")
+		got, cmd := detectInstallMethod(tc.exe, tc.env, "1.2.3")
 		if got != tc.want || cmd == "" {
-			t.Errorf("%q container=%v: got %q (%q), want %q", tc.exe, tc.container, got, cmd, tc.want)
+			t.Errorf("%q: got %q (%q), want %q", tc.exe, got, cmd, tc.want)
 		}
+	}
+	for _, cg := range []string{
+		"12:pids:/docker/abc", "0::/system.slice/docker-abc.scope", "0::/kubepods.slice/pod-1",
+		"0::/containerd/abc", "0::/cri-containerd-abc.scope", "0::/crio-abc.scope",
+		"0::/machine.slice/libpod-abc.scope", "0::/lxc/ct1", "0::/buildkit/abc",
+	} {
+		env := installEnv{goos: "linux", fileExists: noFile, getenv: noEnv, readFile: func(string) ([]byte, error) { return []byte(cg + "\n"), nil }}
+		if got, cmd := detectInstallMethod("/usr/local/bin/pr-guard", env, "1.2.3"); got != "container" || !strings.Contains(cmd, "Pull the new container image digest") {
+			t.Errorf("cgroup %q: got %q (%q), want container", cg, got, cmd)
+		}
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"tag_name":"v1.2.3","html_url":"https://github.com/mikomiel/pr-guard/releases/tag/v1.2.3"}`)
+	}))
+	t.Cleanup(srv.Close)
+	var out, diag bytes.Buffer
+	code := runCheckUpdate(t.Context(), nil, checkUpdateOptions{
+		CurrentVersion: "1.0.0", EndpointURL: srv.URL, HTTPClient: srv.Client(),
+		ExecutablePath: "/usr/local/bin/pr-guard", FileExists: noFile, Getenv: noEnv,
+		ReadFile: func(string) ([]byte, error) { return []byte("0::/kubepods.slice/pod-1\n"), nil },
+		GOOS:     "linux", Stdout: &out, Stderr: &diag,
+	})
+	var got checkUpdateResult
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || code != 0 || got.InstallMethod != "container" || !strings.Contains(got.UpdateCommand, "Pull the new container image digest") {
+		t.Fatalf("check-update container: code=%d out=%q diag=%q err=%v", code, out.String(), diag.String(), err)
 	}
 }
