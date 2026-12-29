@@ -19,6 +19,8 @@ Usage:
   pr-guard install-skill --target NAME [--dir DIR] [--force]
                                        Install the skill for claude, codex, opencode or cursor
   pr-guard check-update [--text]       Check GitHub Releases for a newer version
+  pr-guard update [--check] [--version X.Y.Z]
+                                       Update a standalone install with attestation
   pr-guard doctor                      Check the MCP server and the backend
   pr-guard tools                       List the available tools and their schemas
   pr-guard read [--version N] NAME     Run one read with JSON arguments from stdin
@@ -60,7 +62,7 @@ starts it in the workspace and ends with its exit code, not with one of those be
 cleanup is for the operator and is no MCP tool. It removes only workspaces whose
 work has landed and has no force or discard option.
 
-All commands except help, skill, mcp, run and check-update --text write JSON to stdout. Diagnostics go to stderr.
+All commands except help, skill, mcp, run and check-update --text (text on success, JSON on failure) write JSON to stdout. Diagnostics go to stderr.
 Exit codes: 0 success, 1 MCP session failed (mcp only), 2 invalid request,
 3 refused, 4 uncertain or I/O failure, 130 canceled.
 `
@@ -68,7 +70,7 @@ Exit codes: 0 success, 1 MCP session failed (mcp only), 2 invalid request,
 const helpHint = `. Run "pr-guard help" for usage.`
 
 func wantsHelp(args []string) bool {
-	if len(args) == 2 && slices.Contains([]string{"version", "skill", "install-skill", "check-update", "doctor", "tools", "read", "mcp", "backend", "config", "cleanup", "run"}, args[0]) {
+	if len(args) == 2 && slices.Contains([]string{"version", "skill", "install-skill", "check-update", "update", "doctor", "tools", "read", "mcp", "backend", "config", "cleanup", "run"}, args[0]) {
 		return args[1] == "--help" || args[1] == "-h"
 	}
 	return len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h")
