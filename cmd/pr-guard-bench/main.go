@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"slices"
@@ -31,6 +32,7 @@ type sample struct {
 }
 
 type memory struct {
+	RSS     int `json:"rss_kib"`
 	PSS     int `json:"pss_kib"`
 	Private int `json:"private_kib"`
 }
@@ -61,9 +63,13 @@ func run() error {
 	}
 	mode := flag.String("mode", "direct", "backend, direct or bridged")
 	n := flag.Int("n", 1, "concurrent clients (1–50)")
+	assertIdleRSS := flag.Float64("assert-idle-rss-mib", 0, "fail if idle RSS exceeds this limit in MiB (0 disables)")
 	flag.Parse()
 	if flag.NArg() != 0 || *n < 1 || *n > 50 || !slices.Contains([]string{"backend", "direct", "bridged"}, *mode) {
 		return errors.New("expected -mode=backend|direct|bridged -n=1..50")
+	}
+	if *assertIdleRSS < 0 || math.IsNaN(*assertIdleRSS) || math.IsInf(*assertIdleRSS, 0) {
+		return errors.New("assert-idle-rss-mib must be a finite number >= 0")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -71,7 +77,29 @@ func run() error {
 	if err := r.measure(ctx); err != nil {
 		return err
 	}
-	return json.NewEncoder(os.Stdout).Encode(r)
+	if err := json.NewEncoder(os.Stdout).Encode(r); err != nil {
+		return err
+	}
+	return r.checkIdleRSS(*assertIdleRSS)
+}
+
+func (r *report) checkIdleRSS(limitMiB float64) error {
+	if limitMiB == 0 {
+		return nil
+	}
+	role := "adapter"
+	if r.Mode == "backend" {
+		role = "driver"
+	}
+	m, ok := r.Memory[role]
+	if !ok || m.RSS <= 0 {
+		return fmt.Errorf("missing idle RSS measurement for %s", role)
+	}
+	mib := float64(m.RSS) / float64(r.N) / 1024.0
+	if mib > limitMiB {
+		return fmt.Errorf("idle %s RSS %.2f MiB exceeds limit %.2f MiB", role, mib, limitMiB)
+	}
+	return nil
 }
 
 // The driver owns both children. FDs 3 and 4 connect to the adapter.
@@ -294,7 +322,7 @@ func (r *report) addMemory(role string, pid int) error {
 		return err
 	}
 	m := r.Memory[role]
-	fields := map[string]*int{"Pss:": &m.PSS, "Private_Clean:": &m.Private, "Private_Dirty:": &m.Private}
+	fields := map[string]*int{"Rss:": &m.RSS, "Pss:": &m.PSS, "Private_Clean:": &m.Private, "Private_Dirty:": &m.Private}
 	for line := range strings.SplitSeq(string(data), "\n") {
 		f := strings.Fields(line)
 		if len(f) != 3 || fields[f[0]] == nil || f[2] != "kB" {
