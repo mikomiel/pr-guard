@@ -14,7 +14,7 @@ const usage = `pr-guard serves pull request reads. By default they describe a sy
 
 Usage:
   pr-guard help                        Show this text (also --help, -h)
-  pr-guard version                     Print the program and contract versions
+  pr-guard version                     Print the program and contract versions (also --version)
   pr-guard doctor                      Check the MCP server and the backend
   pr-guard tools                       List the available tools and their schemas
   pr-guard read [--version N] NAME     Run one read with JSON arguments from stdin
