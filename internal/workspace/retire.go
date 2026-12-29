@@ -189,6 +189,9 @@ func (j *retiring) remove(ctx context.Context, records *store.Dir, dir fs.FileIn
 	var none contract.Retired
 	_, tip, err := FetchTarget(ctx, j.git, j.setup.StateDir, j.setup.Remote)
 	var rewritten *RewrittenError
+	if j.cachedTip != "" {
+		tip, err = j.cachedTip, nil
+	}
 	switch {
 	case errors.As(err, &rewritten):
 		return none, err
@@ -211,6 +214,18 @@ func (j *retiring) remove(ctx context.Context, records *store.Dir, dir fs.FileIn
 	}
 	if err := j.free(ctx, j.handle); err != nil {
 		return none, err
+	}
+	if j.cachedTip != "" && !j.freshTip {
+		_, tip, err = FetchTarget(ctx, j.git, j.setup.StateDir, j.setup.Remote)
+		switch {
+		case errors.As(err, &rewritten):
+			return none, err
+		case err != nil:
+			return none, unavailable(err)
+		}
+		if j.onTip != nil {
+			j.onTip(tip)
+		}
 	}
 
 	before := j.entry
@@ -268,7 +283,7 @@ func (j *retiring) remove(ctx context.Context, records *store.Dir, dir fs.FileIn
 // workspace: pr-guard created the branch, its tip has landed, kept does not need
 // it and no open pull request uses it. Otherwise it returns "".
 func (j *retiring) deletable(ctx context.Context, tip string, seen found, guard Guard) (string, error) {
-	if guard.Delete == nil || !j.entry.BranchCreated || seen.remote == contract.TipAbsent ||
+	if guard.Delete == nil || j.pruned || !j.entry.BranchCreated || seen.remote == contract.TipAbsent ||
 		slices.Contains(seen.kept, contract.Kept{Kind: contract.KeptBranch, Name: Branch(j.handle)}) {
 		return "", nil
 	}
@@ -449,6 +464,10 @@ type retiring struct {
 	clone      string
 	discard    string
 	requireOwn bool
+	pruned     bool
+	cachedTip  string
+	freshTip   bool
+	onTip      func(string)
 }
 
 // found is what a look saw in a workspace that can be removed.
@@ -578,22 +597,48 @@ func (j *retiring) restore() bool {
 	return true
 }
 
+func (j *retiring) checkDir(name, admin string) error {
+	if j.location(name) == "" {
+		return errMoved
+	}
+	for _, state := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"} {
+		if _, err := os.Lstat(filepath.Join(admin, state)); !errors.Is(err, fs.ErrNotExist) {
+			return LocalError("a merge, rebase or pick is in progress, end it first")
+		}
+	}
+	// Git keeps the repository of a submodule there, also after "deinit".
+	if _, err := os.Lstat(filepath.Join(admin, "modules")); !errors.Is(err, fs.ErrNotExist) {
+		return LocalError("the workspace has a submodule repository, which would be lost")
+	}
+	return nil
+}
+
+func (j *retiring) checkClean(state State) error {
+	if j.discard != "" && state.Snapshot != j.discard {
+		return ErrNotConfirmed
+	}
+	if j.discard == "" && len(state.Changes) > 0 {
+		var paths []string
+		for _, change := range state.Changes {
+			paths = append(paths, change.Path)
+		}
+		return blocked("the workspace has uncommitted changes", paths)
+	}
+	return nil
+}
+
+func cleanLost(commits []string) []string {
+	slices.Sort(commits)
+	return slices.DeleteFunc(slices.Compact(commits), func(c string) bool { return c == "" })
+}
+
 // look proves that the workspace at name loses nothing, or with discard only
 // what the caller has confirmed and what an archive can keep. It returns the refs
 // that keep its commits which are not in the target branch.
 func (j *retiring) look(ctx context.Context, tip, name, admin string) (found, error) {
 	var none found
-	if j.location(name) == "" {
-		return none, errMoved
-	}
-	for _, state := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"} {
-		if _, err := os.Lstat(filepath.Join(admin, state)); !errors.Is(err, fs.ErrNotExist) {
-			return none, LocalError("a merge, rebase or pick is in progress, end it first")
-		}
-	}
-	// Git keeps the repository of a submodule there, also after "deinit".
-	if _, err := os.Lstat(filepath.Join(admin, "modules")); !errors.Is(err, fs.ErrNotExist) {
-		return none, LocalError("the workspace has a submodule repository, which would be lost")
+	if err := j.checkDir(name, admin); err != nil {
+		return none, err
 	}
 	repo := gitcmd.Repo{Dir: j.clone, GitDir: admin, WorkTree: filepath.Join(j.setup.WorkspaceDir, name)}
 	hide := func(err error) error { return shown(ctx, errRetire, err) }
@@ -606,22 +651,15 @@ func (j *retiring) look(ctx context.Context, tip, name, admin string) (found, er
 	if err != nil {
 		return none, hide(err)
 	}
-	if j.discard != "" && state.Snapshot != j.discard {
-		return none, ErrNotConfirmed
+	if err := j.checkClean(state); err != nil {
+		return none, err
 	}
-	if j.discard == "" && len(state.Changes) > 0 {
-		var paths []string
-		for _, change := range state.Changes {
-			paths = append(paths, change.Path)
-		}
-		return none, blocked("the workspace has uncommitted changes", paths)
+	if j.pruned && (remote != contract.TipAbsent || state.Head != j.entry.Base) {
+		return none, ErrNotLanded
 	}
 	// A reset and an expired reflog leave only the record to name these.
-	seen := found{state: state, remote: remote, lost: j.entry.commits()}
-	// Each once, as kept names them.
-	slices.Sort(seen.lost)
-	seen.lost = slices.DeleteFunc(slices.Compact(seen.lost), func(commit string) bool { return commit == "" })
-	if j.requireOwn {
+	seen := found{state: state, remote: remote, lost: cleanLost(j.entry.commits())}
+	if j.requireOwn && !j.pruned {
 		if err := j.requireLanded(ctx, tip, remote, state.Head, seen.lost); err != nil {
 			return none, err
 		}
@@ -636,10 +674,7 @@ func (j *retiring) look(ctx context.Context, tip, name, admin string) (found, er
 	return seen, nil
 }
 
-// requireLanded verifies that head contains at least one commit of its own
-// that has landed in tip, and that any remote branch commits ahead of head have
-// landed as well.
-func (j *retiring) requireLanded(ctx context.Context, tip, remote, head string, recorded []string) error {
+func (j *retiring) checkHeadLanded(ctx context.Context, tip, head string, recorded []string) error {
 	landing, err := ProveLanded(ctx, j.git, j.clone, Commits{Head: head, Start: j.entry.Base, Target: tip})
 	if err != nil {
 		return Hide(ctx, errRetire, err)
@@ -661,6 +696,16 @@ func (j *retiring) requireLanded(ctx context.Context, tip, remote, head string, 
 		if slices.Contains(strings.Fields(string(out)), head) {
 			return ErrNoOwnCommits
 		}
+	}
+	return nil
+}
+
+// requireLanded verifies that head contains at least one commit of its own
+// that has landed in tip, and that any remote branch commits ahead of head have
+// landed as well.
+func (j *retiring) requireLanded(ctx context.Context, tip, remote, head string, recorded []string) error {
+	if err := j.checkHeadLanded(ctx, tip, head, recorded); err != nil {
+		return err
 	}
 	if remote != contract.TipAbsent && remote != head {
 		on, err := IsAncestor(ctx, j.git, j.clone, remote, head)

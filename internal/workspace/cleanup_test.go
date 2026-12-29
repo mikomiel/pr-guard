@@ -499,6 +499,112 @@ func TestCleanKilled(t *testing.T) {
 	t.Fatalf("the process was not killed: %+v, %v", res, err)
 }
 
+func TestCleanPrechecksSharedFetchDeleteAndUnstarted(t *testing.T) {
+	f := newRetire(t)
+	serverRepo, cloneDir := filepath.Join(filepath.Dir(f.repo.Dir), "repo.git"), filepath.Join(f.state, "clones", "sample.git")
+	countLog := func() (porcelain, quiet int) {
+		raw, _ := os.ReadFile(f.log)
+		for line := range strings.Lines(string(raw)) {
+			if strings.Contains(line, " fetch --porcelain ") {
+				porcelain++
+			} else if strings.Contains(line, " fetch --quiet ") {
+				quiet++
+			}
+		}
+		return porcelain, quiet
+	}
+	var pulled, deleted []string
+	hooks := func(used map[string]bool, canDel func(string) bool, maxAge time.Duration) CleanHooks {
+		return CleanHooks{
+			Setup:     func(string) (Setup, bool) { return f.setup, true },
+			Pulls:     func(_ context.Context, _, h string) error { pulled = append(pulled, h); return nil },
+			Used:      func(_ context.Context, _, h string) (bool, error) { return used[h], nil },
+			CanDelete: canDel,
+			Delete: func(_ context.Context, _, h, tip string, _ *os.File) (string, error) {
+				deleted = append(deleted, h)
+				f.plain(serverRepo, "update-ref", "-d", "refs/heads/"+Branch(h), tip)
+				return contract.TipAbsent, nil
+			},
+			UnstartedMaxAge: maxAge,
+		}
+	}
+	// Sweep 1: all workspaces fail local pre-checks -> 0 fetches, 0 Pulls.
+	dirty, dirtyDir := f.lane()
+	f.do(os.WriteFile(filepath.Join(dirtyDir, "d.txt"), []byte("d"), 0o600))
+	f.releaseLease(dirty)
+	young, _ := f.lane()
+	f.releaseLease(young)
+	f.do(os.WriteFile(f.log, nil, 0o600))
+	if res, err := f.clean(hooks(nil, nil, 0)); err != nil || len(res.Removed) != 0 || len(pulled) != 0 {
+		t.Fatalf("sweep1: %+v pulled=%v err=%v", res, pulled, err)
+	} else if p, q := countLog(); p != 0 || q != 0 {
+		t.Fatalf("sweep1 fetches: porcelain=%d quiet=%d", p, q)
+	}
+	// Sweep 2: unlanded + newerTarget share 1 FetchTarget; 0 Pulls, 0 fetchBranch.
+	unlanded, unlandedDir := f.lane()
+	f.commit(unlandedDir, "unlanded")
+	f.releaseLease(unlanded)
+	newerTarget, newerDir := f.lane()
+	f.do(os.WriteFile(filepath.Join(f.seed, "u.txt"), []byte("u\n"), 0o600))
+	f.plain(f.seed, "add", "u.txt")
+	f.plain(f.seed, "commit", "--quiet", "-m", "u")
+	f.push()
+	f.plain(newerDir, "fetch", "--quiet", serverRepo, "main")
+	f.plain(newerDir, "reset", "--quiet", "--hard", "FETCH_HEAD")
+	f.releaseLease(newerTarget)
+	f.do(os.WriteFile(f.log, nil, 0o600))
+	if res, err := f.clean(hooks(nil, nil, 0)); err != nil || len(res.Removed) != 0 || len(pulled) != 0 {
+		t.Fatalf("sweep2: %+v pulled=%v err=%v", res, pulled, err)
+	} else if p, q := countLog(); p != 1 || q != 0 {
+		t.Fatalf("sweep2 fetches: porcelain=%d quiet=%d", p, q)
+	}
+	// Sweep 3: delete_landed_branch (crash recovery, deleted, Used, CanDelete=false).
+	makeLanded := func(name string) (string, string) {
+		h, d := f.lane()
+		c := f.landMerge(d, name+".txt", name+"\n")
+		f.plain(d, "push", "--quiet", serverRepo, c+":refs/heads/"+Branch(h))
+		f.edit(h, func(r *record) { r.BranchCreated = true })
+		f.releaseLease(h)
+		return h, c
+	}
+	branchTip := func(h string) string {
+		tip, _, _ := f.remote.Tip(t.Context(), f.git, gitcmd.Repo{Dir: cloneDir}, Branch(h), 0)
+		return tip
+	}
+	recH, recTip := makeLanded("rec")
+	f.killClean("proven")
+	f.edit(recH, func(r *record) { r.Removal.Branch = recTip })
+	delH, _ := makeLanded("del")
+	usedH, usedTip := makeLanded("used")
+	res, err := f.clean(hooks(map[string]bool{usedH: true}, func(string) bool { return true }, 0))
+	if err != nil || len(res.Removed) != 3 || !slices.Contains(deleted, delH) || !slices.Contains(deleted, recH) || slices.Contains(deleted, usedH) || branchTip(delH) != contract.TipAbsent || branchTip(recH) != contract.TipAbsent || branchTip(usedH) != usedTip {
+		t.Fatalf("sweep3: removed=%+v deleted=%v tips=(%s,%s,%s) err=%v", res.Removed, deleted, branchTip(delH), branchTip(recH), branchTip(usedH), err)
+	}
+	skipH, skipTip := makeLanded("skip")
+	if res, err = f.clean(hooks(nil, func(string) bool { return false }, 0)); err != nil || len(res.Removed) != 1 || slices.Contains(deleted, skipH) || len(res.Removed[0].Kept) != 0 || branchTip(skipH) != skipTip {
+		t.Fatalf("skip delete: removed=%+v deleted=%v tip=%s err=%v", res.Removed, deleted, branchTip(skipH), err)
+	}
+	// Sweep 4: UnstartedMaxAge prunes old clean unstarted only (never calls Delete).
+	age := func(h string) {
+		f.edit(h, func(r *record) { r.Created, r.Holder, r.LeaseEnd = time.Now().Add(-2*time.Hour).UTC(), "", time.Time{} })
+	}
+	oldOK, _ := f.lane()
+	age(oldOK)
+	oldRemote, oldRemoteDir := f.lane()
+	f.plain(oldRemoteDir, "push", "--quiet", serverRepo, "HEAD:refs/heads/"+Branch(oldRemote))
+	age(oldRemote)
+	oldLog, oldLogDir := f.lane()
+	f.commit(oldLogDir, "extra")
+	f.plain(oldLogDir, "reset", "--quiet", "--hard", "HEAD^")
+	age(oldLog)
+	deleted = nil
+	res, err = f.clean(hooks(nil, nil, time.Hour))
+	if err != nil || len(res.Removed) != 1 || res.Removed[0].Handle != oldOK || len(deleted) != 0 ||
+		findKept(t, res, young).Reason != ErrNoOwnCommits.Error() || findKept(t, res, oldRemote).Reason != ErrNotLanded.Error() || !strings.Contains(findKept(t, res, oldLog).Reason, "exists only in this workspace") {
+		t.Fatalf("sweep4: removed=%+v kept=%+v deleted=%v err=%v", res.Removed, res.Kept, deleted, err)
+	}
+}
+
 func (f *retireFixture) killClean(at string) {
 	f.t.Helper()
 	helper := exec.Command(os.Args[0], "-test.run=^TestCleanKilled$", "-test.v")

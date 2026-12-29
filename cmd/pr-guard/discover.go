@@ -20,7 +20,8 @@ Usage:
   pr-guard read [--version N] NAME     Run one read with JSON arguments from stdin
   pr-guard mcp                         Serve MCP over stdio
   pr-guard config check --config FILE  Check the configuration file
-  pr-guard cleanup --config FILE       Remove workspaces whose work has landed
+  pr-guard cleanup --config FILE [--unstarted-max-age-seconds N]
+                                       Remove landed (and old unstarted) workspaces
   pr-guard run --config FILE HANDLE PROGRAM [ARG...]
                                        Run a program while it locks a workspace
   pr-guard backend --config FILE       Answer one request as the built-in backend

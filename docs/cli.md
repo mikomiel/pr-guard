@@ -12,7 +12,7 @@
 | `pr-guard read [--version N] NAME` | Runs one [read operation](contract.md#read-operations). |
 | `pr-guard mcp` | Serves one [MCP client](../README.md#connect-an-mcp-client) over stdio. |
 | `pr-guard config check --config FILE` | [Checks the configuration file](#configuration-file). |
-| `pr-guard cleanup --config FILE` | [Removes workspaces whose work has landed](#clean-up-landed-workspaces). |
+| `pr-guard cleanup --config FILE [--unstarted-max-age-seconds SECONDS]` | [Removes workspaces whose work has landed](#clean-up-landed-workspaces). |
 | `pr-guard run --config FILE HANDLE PROGRAM [ARG...]` | [Runs a program while it holds the lock of a workspace](#run-a-program-in-a-workspace). |
 | `pr-guard backend --config FILE` | Answers one request as the [built-in backend](#built-in-backend). pr-guard starts it itself. |
 
@@ -286,8 +286,9 @@ secret_scan = "secrets"
 - The title has at most 255 bytes. There are no `inputs`.
 - With a [text command](#text-command), the command writes the message, the title and
   the description, and writes the description again for each new head.
-- Every [check](#checks) runs before the commit becomes the `HEAD` of the workspace, and
-  again before the push. `secret_scan` also judges the title and the body.
+- Every [check](#checks) runs once before the commit becomes the `HEAD` of the
+  workspace, and a normal `publish` reuses that verdict for the push. `secret_scan` also
+  judges the title and the body.
 - A request that did not end can be repeated with the same values, while nothing in the
   workspace changes. Empty `paths` push the recorded commit and open the missing pull
   request. Neither makes a second commit. With empty `paths`, leave out `title`, `body`
@@ -305,9 +306,10 @@ secret_scan = "secrets"
   `pull_request_closed`, without pushing or opening another pull request.
   Prepare a new workspace and copy the changes into it. If a person has opened another
   pull request from the same branch, publishing goes on.
-- A check can refuse the recorded commit when it runs again before the push. Then empty
-  `paths` get the same refusal. A problem names the `git reset --soft` that undoes the
-  commit and keeps the files. Change them, preview and publish again.
+- An interrupted retry reruns the checks on the recorded commit before the push. If a
+  check refuses it, empty `paths` get the same refusal. A problem names the
+  `git reset --soft` that undoes the commit and keeps the files. Change them, preview and
+  publish again.
 - If the remote branch has commits that the workspace does not have, `publish` does not
   merge them. [`refresh`](#refresh) takes them over, but not with uncommitted changes.
 
@@ -643,14 +645,27 @@ saved: if Git does not accept a restored nested repository, run `git init` in it
 its target branch, using the same removal route and checks as [`retire`](#retire):
 
 ```sh
-pr-guard cleanup --config /etc/pr-guard/config.toml
+pr-guard cleanup --config /etc/pr-guard/config.toml [--unstarted-max-age-seconds SECONDS]
 ```
 
 The command is for the operator. It is not an MCP tool, and no client can run it
-through pr-guard. It needs `[forge]` with `kind = "forgejo"`, the read token
-(no write token), `state_dir`, `workspace_dir` and `principal`, Linux or macOS,
-and the account of the MCP server. There is no force or discard option, and no
-remote branch is deleted, even if `delete_landed_branch` is set for `retire`.
+through pr-guard. It needs `[forge]` with `kind = "forgejo"`, the read token,
+`state_dir`, `workspace_dir` and `principal`, Linux or macOS, and the account of
+the MCP server. There is no force or discard option. When `delete_landed_branch = true`
+and `forge.write_token` is set, `cleanup` lazily reads `write_token` on the first
+deletion and deletes the landed remote branch (including on crash recovery) unless
+an open pull request uses it as head or base; a forge refusal leaves the branch and
+notes it in `kept`.
+
+`cleanup` runs local workspace checks before contacting the forge, shares one
+target-branch fetch per repository per sweep (re-fetching before committing
+removal of a workspace checked against a cached tip), skips remote branch and
+pull-request reads when `HEAD` has not landed, and prunes unreachable objects
+older than 24 hours in each private bare clone at most once per 24 hours (unless
+a linked worktree has an unfinished Git operation). With
+`--unstarted-max-age-seconds N` (`1` to `315360000`), it also removes clean
+abandoned unstarted workspaces at least `N` seconds old whose remote branch is
+absent, with no open pull request and no extra commits beyond `Base`.
 
 It removes a workspace only when it has at least one commit of its own that has
 landed in `target_branch` (as an ancestor or with the same result), and when any
@@ -687,13 +702,14 @@ and decide again. An interrupted `retire` stays unresolved and is left for
 `retire`.
 
 `cleanup` writes JSON to stdout with `outcome`, `removed` (each removed
-workspace with `repository`, `handle` and `kept`) and `kept` (each kept
+workspace with `repository`, `handle` and `kept`), `kept` (each kept
 workspace with `handle`, `repository`, `reason` and, when a check or removal
-failed, `failed: true`). A failure on one workspace does not hide the results of
-the others. It exits with 0 when every workspace was removed or safely kept, 2
-for invalid arguments, 3 when the configuration, token or directories cannot be
-used, 4 (`outcome: "uncertain"`) when at least one workspace failed to be checked
-or removed, and 130 when canceled.
+failed, `failed: true`), and `pruned_clones` (repository aliases pruned during
+this run, omitted when empty). A failure on one workspace or clone does not hide
+the results of the others. It exits with 0 when every workspace was removed or
+safely kept, 2 for invalid arguments, 3 when the configuration, token or
+directories cannot be used, 4 (`outcome: "uncertain"`) when at least one
+workspace or clone failed to be checked, removed or pruned, and 130 when canceled.
 
 #### Run a program in a workspace
 
