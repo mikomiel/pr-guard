@@ -104,7 +104,7 @@ func addRuns(ctx context.Context, reader forge.Reader, repository config.Reposit
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, runLimit)
+	ctx, cancel := context.WithTimeout(ctx, getRunLimit(ctx))
 	defer cancel()
 	newest := uniqueShown(checks.Newest(entries), repository.RequiredChecks)
 	jobOf := jobReader.Jobs(ctx, repository.Repository, rev.PullRequest, rev.Head)

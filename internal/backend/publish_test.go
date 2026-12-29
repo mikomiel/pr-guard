@@ -74,7 +74,19 @@ type publishing struct {
 
 func newPublishing(t *testing.T) *publishing {
 	t.Helper()
-	f := &publishing{fixture: newFixture(t)}
+	f := initPublishing(t, newFixture(t))
+	t.Cleanup(func() { publishStep = func(string) {} })
+	return f
+}
+
+func newParallelPublishing(t *testing.T) *publishing {
+	t.Helper()
+	return initPublishing(t, newParallelFixture(t))
+}
+
+func initPublishing(t *testing.T, base *fixture) *publishing {
+	t.Helper()
+	f := &publishing{fixture: base}
 	f.git("-C", "owner/name.git", "config", "http.receivepack", "true")
 	bin, err := exec.LookPath("git")
 	if err != nil {
@@ -156,7 +168,6 @@ elif grep -rq broken files; then exit 7; else echo '{"version":1,"result":"passe
 	f.dir = filepath.Join(f.root, "work", f.handle)
 	f.base = f.out("-C", "seed", "rev-parse", "HEAD")
 	f.put(filepath.Join(f.dir, "a.txt"), "content\n")
-	t.Cleanup(func() { publishStep = func(string) {} })
 	return f
 }
 
@@ -327,7 +338,12 @@ func (f *publishing) snapshot(tip string) string {
 // request is a publication of what preview shows.
 func (f *publishing) request() contract.PublishRequest {
 	f.t.Helper()
-	r := reported(f.t, f.loaded(), "one", `{"handle":"`+f.handle+`"}`)
+	argument := `{"handle":"` + f.handle + `"}`
+	got := f.call(f.loaded(), "one", "preview", argument)
+	r, ok := checked(f.t, got, argument).Data.(contract.Report)
+	if !ok {
+		f.t.Fatal("no report:", got)
+	}
 	return contract.PublishRequest{Handle: f.handle, Base: r.Base, ExpectedTip: r.Tip, Snapshot: r.Snapshot,
 		Paths: []string{"a.txt"}, Title: "Add a file", Body: "Because."}
 }
@@ -344,7 +360,7 @@ func (f *publishing) publish(session string, r contract.PublishRequest) string {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	got := call(f.t, f.loaded(), session, "publish", string(raw))
+	got := f.call(f.loaded(), session, "publish", string(raw))
 	if strings.Contains(got, writeMarker) || strings.Contains(got, f.root) {
 		f.t.Error("the reply shows too much:", got)
 	}
@@ -358,7 +374,7 @@ func (f *publishing) commits() string {
 
 func (f *publishing) lanes() string {
 	f.t.Helper()
-	return call(f.t, f.loaded(), "one", "lanes", `{}`)
+	return f.call(f.loaded(), "one", "lanes", `{}`)
 }
 
 // published expects one commit, on the server too, and one pull request.
@@ -385,7 +401,8 @@ func (f *publishing) nothing(got string, parts ...string) {
 }
 
 func TestPublish(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	r := f.request()
 	f.published(f.publish("one", r))
 	if parent, main := f.out("-C", f.dir, "rev-parse", "HEAD^"), f.out("-C", "owner/name.git", "rev-parse", "main"); parent != f.base || main != f.base {
@@ -404,7 +421,7 @@ func TestPublish(t *testing.T) {
 	}
 	f.setLease(f.handle, -1)
 	f.published(f.publish("one", r))
-	want(t, call(t, f.loaded(), "two", "claim", `{"handle":"`+f.handle+`"}`), `"held"`)
+	want(t, f.call(f.loaded(), "two", "claim", `{"handle":"`+f.handle+`"}`), `"held"`)
 	f.published(f.publish("one", finishing(r)))
 	f.put(filepath.Join(f.root, "write-token"), writeMarker+"\n")
 	changed := r
@@ -423,7 +440,8 @@ func TestPublish(t *testing.T) {
 }
 
 func TestPublishRefused(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	r := f.request()
 	change := func(edit func(*contract.PublishRequest)) contract.PublishRequest {
 		next := r
@@ -458,10 +476,7 @@ func TestPublishRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer records.Close()
-	lock, err := records.Lock(f.handle)
-	if err != nil {
-		t.Fatal(err)
-	}
+	lock := mustLock(t, records, f.handle)
 	if got := f.publish("one", r); got != busy {
 		t.Error(got)
 	}
@@ -512,11 +527,24 @@ func (f *publishing) stop(at string, r contract.PublishRequest) {
 // interrupt ends act behind one step.
 func (f *publishing) interrupt(at string, act func()) {
 	f.t.Helper()
-	publishStep = func(name string) {
+	stop := func(name string) {
 		if name == at {
 			panic(at)
 		}
 	}
+	if f.hooks.diagnostics != nil {
+		prev := f.hooks.publishStep
+		f.hooks.publishStep = stop
+		defer func() {
+			f.hooks.publishStep = prev
+			if recover() != at {
+				f.t.Fatal("did not stop at", at)
+			}
+		}()
+		act()
+		return
+	}
+	publishStep = stop
 	defer func() {
 		publishStep = func(string) {}
 		if recover() != at {
@@ -527,17 +555,19 @@ func (f *publishing) interrupt(at string, act func()) {
 }
 
 func TestPublishStopped(t *testing.T) {
+	t.Parallel()
 	for _, at := range []string{"committed", "pushed", "opened"} {
 		for _, empty := range []bool{false, true} {
 			t.Run(at+strconv.FormatBool(empty), func(t *testing.T) {
-				f := newPublishing(t)
+				t.Parallel()
+				f := newParallelPublishing(t)
 				r := f.request()
 				f.stop(at, r)
 				session := "one"
 				if empty {
 					session = "two"
 					f.setLease(f.handle, -1)
-					want(t, call(t, f.loaded(), session, "claim", `{"handle":"`+f.handle+`"}`), `"taken_over":true`)
+					want(t, f.call(f.loaded(), session, "claim", `{"handle":"`+f.handle+`"}`), `"taken_over":true`)
 					r = finishing(f.request())
 				}
 				got := f.publish(session, r)
@@ -556,9 +586,9 @@ func TestPublishStopped(t *testing.T) {
 }
 
 func TestPublishOutOfTimeAfterCommit(t *testing.T) {
-	f := newPublishing(t)
-	t.Cleanup(func() { afterCommit = func(ctx context.Context) context.Context { return ctx } })
-	afterCommit = func(ctx context.Context) context.Context {
+	t.Parallel()
+	f := newParallelPublishing(t)
+	f.hooks.afterCommit = func(ctx context.Context) context.Context {
 		ctx, cancel := context.WithTimeout(ctx, config.PushLimit)
 		t.Cleanup(cancel)
 		return ctx
@@ -571,7 +601,7 @@ func TestPublishOutOfTimeAfterCommit(t *testing.T) {
 		t.Error(f.commits(), f.pushes)
 	}
 	// The way that the answer names works.
-	afterCommit = func(ctx context.Context) context.Context { return ctx }
+	f.hooks.afterCommit = nil
 	f.published(f.publish("one", finishing(r)))
 	if f.commits() != "1" || f.pushes != 1 {
 		t.Error(f.commits(), f.pushes)
@@ -579,7 +609,8 @@ func TestPublishOutOfTimeAfterCommit(t *testing.T) {
 }
 
 func TestPublishLostPush(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	r := f.request()
 	f.refusePush = true
 	got := f.publish("one", r)
@@ -600,7 +631,7 @@ func TestPublishLostPush(t *testing.T) {
 	next.Paths, next.Snapshot = []string{"b.txt"}, f.snapshot(contract.TipAbsent)
 	want(t, f.publish("one", next), "Publish it first")
 	want(t, f.publish("one", r), `"stale_revision","field":"snapshot"`)
-	want(t, call(t, f.loaded(), "two", "lanes", `{}`), `"holder":"none"`)
+	want(t, f.call(f.loaded(), "two", "lanes", `{}`), `"holder":"none"`)
 	if err := os.Remove(filepath.Join(f.dir, "b.txt")); err != nil {
 		t.Fatal(err)
 	}
@@ -609,7 +640,8 @@ func TestPublishLostPush(t *testing.T) {
 }
 
 func TestPublishLostCreate(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	f.loseCreate = true
 	r := f.request()
 	f.published(f.publish("one", r)) // A read finds it.
@@ -617,9 +649,10 @@ func TestPublishLostCreate(t *testing.T) {
 }
 
 func TestPublishBranchMovedAfterCommit(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	r := f.request()
-	publishStep = func(name string) {
+	f.hooks.publishStep = func(name string) {
 		if name == "committed" {
 			f.git("-C", "owner/name.git", "update-ref", "refs/heads/"+f.handle, f.base)
 		}
@@ -631,7 +664,8 @@ func TestPublishBranchMovedAfterCommit(t *testing.T) {
 }
 
 func TestPublishEnded(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	r := f.request()
 	f.stop("pushed", r)
 	f.pulls = []fakePull{{branch: f.handle, head: f.remote(), closed: true}}
@@ -647,7 +681,8 @@ func TestPublishEnded(t *testing.T) {
 
 // The commit that finish pushes passes the checks again.
 func TestPublishFinishChecks(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	r := f.request()
 	f.stop("committed", r)
 	f.script("rule", `echo '{"version":1,"result":"refused","text":"a new rule"}'`)
@@ -666,7 +701,8 @@ func TestPublishFinishChecks(t *testing.T) {
 
 // The texts of the record are scanned again before the pull request.
 func TestPublishFinishTexts(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	r := f.request()
 	f.stop("committed", r)
 	f.script("scan", `if grep -rq Because .; then echo '{"version":1,"result":"refused","text":"x"}'
@@ -678,7 +714,8 @@ else echo '{"version":1,"result":"passed"}'; fi`)
 }
 
 func TestPublishFinishAmbiguous(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	r := f.request()
 	f.stop("pushed", r)
 	pull := fakePull{branch: f.handle, head: f.remote()}
@@ -688,7 +725,8 @@ func TestPublishFinishAmbiguous(t *testing.T) {
 
 // The pull requests decide also before a recorded commit is pushed.
 func TestPublishFinishPulls(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	r := f.request()
 	f.stop("committed", r)
 	head := f.out("-C", f.dir, "rev-parse", "HEAD")
@@ -705,7 +743,8 @@ func TestPublishFinishPulls(t *testing.T) {
 
 // A new change needs the tip that is on the remote branch, also after a push.
 func TestPublishOldTip(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	r := f.request()
 	f.stop("pushed", r)
 	f.put(filepath.Join(f.dir, "a.txt"), "more\n")
@@ -715,7 +754,8 @@ func TestPublishOldTip(t *testing.T) {
 
 // Only the recorded commit can be below a new one, or be finished.
 func TestPublishOwnCommit(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	r := f.request()
 	f.published(f.publish("one", r))
 	// A clean workspace at another commit is not what was published.
@@ -737,7 +777,8 @@ func TestPublishOwnCommit(t *testing.T) {
 
 // A commit that HEAD never named leaves no record.
 func TestPublishHeadNotMoved(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	r := f.request()
 	lock := f.out("-C", f.dir, "rev-parse", "--path-format=absolute", "--git-path", "HEAD")
 	f.put(lock+".lock", "")
@@ -754,7 +795,8 @@ func TestPublishHeadNotMoved(t *testing.T) {
 
 // A branch with more than the commit is not the publication.
 func TestPublishBranchBeyondCommit(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	r := f.request()
 	f.stop("pushed", r)
 	commit := f.remote()
@@ -771,13 +813,17 @@ func TestPublishBranchBeyondCommit(t *testing.T) {
 
 // A call that has just pushed is not ok with another tip.
 func TestPublishOvertaken(t *testing.T) {
+	t.Parallel()
 	for _, finish := range []bool{false, true} {
-		t.Run(strconv.FormatBool(finish), func(t *testing.T) { overtaken(t, finish) })
+		t.Run(strconv.FormatBool(finish), func(t *testing.T) {
+			t.Parallel()
+			overtaken(t, finish)
+		})
 	}
 }
 
 func overtaken(t *testing.T, finish bool) {
-	f := newPublishing(t)
+	f := newParallelPublishing(t)
 	r := f.request()
 	if finish {
 		f.stop("committed", r)
@@ -799,6 +845,7 @@ git update-ref "$ref" "$(git -c user.name=a -c user.email=a@example.com commit-t
 // A closed or merged pull request of the first commit also stops publishing
 // a second commit that was recorded while it was open.
 func TestPublishAfterClosedPull(t *testing.T) {
+	t.Parallel()
 	for name, test := range map[string]struct {
 		end    func(f *publishing, c1 string)
 		replay func(f *publishing, r contract.PublishRequest) contract.PublishRequest
@@ -824,7 +871,8 @@ func TestPublishAfterClosedPull(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newPublishing(t)
+			t.Parallel()
+			f := newParallelPublishing(t)
 			f.published(f.publish("one", f.request()))
 			c1 := f.remote()
 			f.put(filepath.Join(f.dir, "a.txt"), "more\n")
@@ -850,13 +898,15 @@ func TestPublishAfterClosedPull(t *testing.T) {
 // A pull request closing after publishNew checks pulls and before OpenPull
 // does not open a duplicate pull request.
 func TestPublishClosedMidPublishNew(t *testing.T) {
+	t.Parallel()
 	t.Run("closed before openPull", func(t *testing.T) {
-		f := newPublishing(t)
+		t.Parallel()
+		f := newParallelPublishing(t)
 		f.published(f.publish("one", f.request()))
 		c1 := f.remote()
 		f.put(filepath.Join(f.dir, "a.txt"), "more\n")
 		r := f.request()
-		publishStep = func(name string) {
+		f.hooks.publishStep = func(name string) {
 			if name == "pushed" {
 				f.pulls[0].head, f.pulls[0].closed, f.pulls[0].merged = c1, true, true
 			}
@@ -868,7 +918,7 @@ func TestPublishClosedMidPublishNew(t *testing.T) {
 		if len(f.pulls) != 1 || f.pushes != 2 {
 			t.Error(len(f.pulls), f.pushes)
 		}
-		publishStep = func(string) {}
+		f.hooks.publishStep = nil
 		next := finishing(r)
 		next.ExpectedTip, next.Snapshot = head, f.snapshot(head)
 		want(t, f.publish("one", next), `"pull_request_closed","field":"handle"`, "No pull request was opened", "Prepare a new workspace")
@@ -877,12 +927,13 @@ func TestPublishClosedMidPublishNew(t *testing.T) {
 		}
 	})
 	t.Run("closed and another opened before openPull", func(t *testing.T) {
-		f := newPublishing(t)
+		t.Parallel()
+		f := newParallelPublishing(t)
 		f.published(f.publish("one", f.request()))
 		c1 := f.remote()
 		f.put(filepath.Join(f.dir, "a.txt"), "more\n")
 		r := f.request()
-		publishStep = func(name string) {
+		f.hooks.publishStep = func(name string) {
 			if name == "pushed" {
 				f.pulls[0].head, f.pulls[0].closed = c1, true
 				f.pulls = append(f.pulls, fakePull{branch: f.handle, head: f.remote()})
@@ -894,7 +945,8 @@ func TestPublishClosedMidPublishNew(t *testing.T) {
 		}
 	})
 	t.Run("closed after push stopped before openPull", func(t *testing.T) {
-		f := newPublishing(t)
+		t.Parallel()
+		f := newParallelPublishing(t)
 		f.published(f.publish("one", f.request()))
 		c1 := f.remote()
 		f.put(filepath.Join(f.dir, "a.txt"), "more\n")
@@ -913,7 +965,8 @@ func TestPublishClosedMidPublishNew(t *testing.T) {
 
 // A kill before HEAD moves to a second commit keeps the first publication.
 func TestPublishStoppedBeforeHead(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	f.published(f.publish("one", f.request()))
 	first := f.remote()
 	f.put(filepath.Join(f.dir, "a.txt"), "more\n")
@@ -925,7 +978,8 @@ func TestPublishStoppedBeforeHead(t *testing.T) {
 
 // The record below an unfinished one was pushed once, also when it applies again.
 func TestPublishStoppedBeforeHeadClosed(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	f.published(f.publish("one", f.request()))
 	first := f.remote()
 	f.git("-C", "owner/name.git", "update-ref", "-d", "refs/heads/"+f.handle)
@@ -944,7 +998,8 @@ func TestPublishStoppedBeforeHeadClosed(t *testing.T) {
 
 // A HEAD that pr-guard did not make is refused, also on top of a publication.
 func TestPublishOnOtherHead(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	f.published(f.publish("one", f.request()))
 	head := f.remote()
 	f.out("-C", f.dir, "-c", "user.name=a", "-c", "user.email=a@example.com",
@@ -958,7 +1013,7 @@ func TestPublishOnOtherHead(t *testing.T) {
 	}
 
 	// Below it, an unfinished publication is finished without it.
-	f = newPublishing(t)
+	f = newParallelPublishing(t)
 	f.stop("committed", f.request())
 	head = f.head()
 	f.git("-C", f.dir, "-c", "user.name=a", "-c", "user.email=a@example.invalid",
@@ -971,7 +1026,8 @@ func TestPublishOnOtherHead(t *testing.T) {
 
 // No commit is made while another ref can take the place of the branch.
 func TestPublishShadowed(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	r := f.request()
 	f.git("-C", "owner/name.git", "update-ref", "refs/tags/refs/heads/"+f.handle, f.base)
 	f.nothing(f.publish("one", r), "another ref of the remote")
@@ -987,7 +1043,8 @@ func (f *publishing) moveBranch(parent string) string {
 }
 
 func TestPublishOnUnknownTip(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	tip := f.moveBranch(f.base)
 	f.put(filepath.Join(f.dir, "a.txt"), "content\n")
 	want(t, f.publish("one", f.request()), "does not contain the expected tip", "prepare a new workspace")
@@ -998,7 +1055,8 @@ func TestPublishOnUnknownTip(t *testing.T) {
 
 // A closed record and a failed fetch prove nothing about the branch.
 func TestPublishUnreadable(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	r := f.request()
 	f.published(f.publish("one", r))
 	f.moveBranch(f.remote())
@@ -1008,7 +1066,8 @@ func TestPublishUnreadable(t *testing.T) {
 }
 
 func TestPublishInTarget(t *testing.T) {
-	f := newPublishing(t)
+	t.Parallel()
+	f := newParallelPublishing(t)
 	r := f.request()
 	f.stop("pushed", r)
 	f.git("-C", "owner/name.git", "update-ref", "refs/heads/main", f.remote())
@@ -1021,6 +1080,7 @@ func TestPublishInTarget(t *testing.T) {
 // A new change after a closed or merged pull request would open one that has the
 // old commits again.
 func TestPublishNewChangeAfterPull(t *testing.T) {
+	t.Parallel()
 	for name, test := range map[string]struct {
 		end    func(f *publishing)
 		closed bool
@@ -1046,7 +1106,8 @@ func TestPublishNewChangeAfterPull(t *testing.T) {
 		}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newPublishing(t)
+			t.Parallel()
+			f := newParallelPublishing(t)
 			f.published(f.publish("one", f.request()))
 			test.end(f)
 			f.put(filepath.Join(f.dir, "a.txt"), "more\n")
@@ -1069,6 +1130,7 @@ func TestPublishNewChangeAfterPull(t *testing.T) {
 // A push that the forge refuses says so, for a new commit and for a recorded one,
 // and empty paths finish it when the cause is gone.
 func TestPublishRefusedPush(t *testing.T) {
+	t.Parallel()
 	for name, set := range map[string]func(f *publishing, on bool){
 		"401":           func(f *publishing, on bool) { f.denyPush = map[bool]int{true: http.StatusUnauthorized}[on] },
 		"403":           func(f *publishing, on bool) { f.denyPush = map[bool]int{true: http.StatusForbidden}[on] },
@@ -1091,7 +1153,8 @@ func TestPublishRefusedPush(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newPublishing(t)
+			t.Parallel()
+			f := newParallelPublishing(t)
 			r := f.request()
 			set(f, true)
 			refused := func(got string) {
@@ -1119,6 +1182,7 @@ func TestPublishRefusedPush(t *testing.T) {
 }
 
 func TestPublishAndRefreshRunCommitChecksOnce(t *testing.T) {
+	t.Parallel()
 	lines := func(path string) int {
 		t.Helper()
 		raw, err := os.ReadFile(path)
@@ -1136,7 +1200,7 @@ func TestPublishAndRefreshRunCommitChecksOnce(t *testing.T) {
 		}
 	}
 
-	f := newPublishing(t)
+	f := newParallelPublishing(t)
 	scanCount := filepath.Join(f.root, "scan.count")
 	ruleCount := filepath.Join(f.root, "rule.count")
 	f.script("scan", `echo 1 >>'`+scanCount+`'; if grep -rq secret commits files; then echo '{"version":1,"result":"refused","text":"x"}'
@@ -1159,7 +1223,7 @@ elif grep -rq broken files; then exit 7; else echo '{"version":1,"result":"passe
 	f.git("-C", "seed", "add", "other.txt")
 	f.git("-C", "seed", "commit", "--quiet", "-m", "upstream")
 	f.git("-C", "seed", "push", "--quiet", "../owner/name.git", "main")
-	want(t, call(t, f.loaded(), "one", "refresh", `{"handle":"`+f.handle+`"}`), `"outcome":"ok"`)
+	want(t, f.call(f.loaded(), "one", "refresh", `{"handle":"`+f.handle+`"}`), `"outcome":"ok"`)
 	if got := lines(ruleCount); got != 1 {
 		t.Fatalf("refresh rule count=%d, want 1", got)
 	}
@@ -1168,13 +1232,12 @@ elif grep -rq broken files; then exit 7; else echo '{"version":1,"result":"passe
 	}
 
 	// Retry via finish() keeps Judged nil and re-runs every check fresh.
-	f2 := newPublishing(t)
+	f2 := newParallelPublishing(t)
 	scanCount2 := filepath.Join(f2.root, "scan.count")
 	ruleCount2 := filepath.Join(f2.root, "rule.count")
 	f2.script("scan", `echo 1 >>'`+scanCount2+`'; echo '{"version":1,"result":"passed"}'`)
 	f2.script("rule", `echo 1 >>'`+ruleCount2+`'; echo '{"version":1,"result":"passed"}'`)
-	t.Cleanup(func() { afterCommit = func(ctx context.Context) context.Context { return ctx } })
-	afterCommit = func(ctx context.Context) context.Context {
+	f2.hooks.afterCommit = func(ctx context.Context) context.Context {
 		ctx, cancel := context.WithTimeout(ctx, config.PushLimit)
 		t.Cleanup(cancel)
 		return ctx
@@ -1182,7 +1245,7 @@ elif grep -rq broken files; then exit 7; else echo '{"version":1,"result":"passe
 	r := f2.request()
 	want(t, f2.publish("one", r), `"reason":"backend_unavailable"`, "Publish it with empty paths")
 	reset(scanCount2, ruleCount2)
-	afterCommit = func(ctx context.Context) context.Context { return ctx }
+	f2.hooks.afterCommit = nil
 	f2.published(f2.publish("one", finishing(r)))
 	if got := lines(ruleCount2); got != 1 {
 		t.Fatalf("retry rule count=%d, want 1", got)
@@ -1193,6 +1256,7 @@ elif grep -rq broken files; then exit 7; else echo '{"version":1,"result":"passe
 }
 
 func TestPerRepositoryWorkspaceDirPublishRefreshHold(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		withDefault bool
@@ -1201,7 +1265,8 @@ func TestPerRepositoryWorkspaceDirPublishRefreshHold(t *testing.T) {
 		{"mixed-root", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &holding{publishing: newPublishing(t), result: "success"}
+			t.Parallel()
+			f := &holding{publishing: newParallelPublishing(t), result: "success"}
 			f.more = f.serve
 			defaultWork := filepath.Join(f.root, "work")
 			overrideWork := filepath.Join(f.root, "override-work")
@@ -1213,7 +1278,7 @@ func TestPerRepositoryWorkspaceDirPublishRefreshHold(t *testing.T) {
 			cfgText += "workspace_dir = \"" + overrideWork + "\"\n"
 			f.configuration = cfgText
 
-			got := call(t, f.loaded(), "one", "prepare", `{"repository":"sample"}`)
+			got := f.call(f.loaded(), "one", "prepare", `{"repository":"sample"}`)
 			handle := regexp.MustCompile(`work-[a-z0-9]+`).FindString(got)
 			wantDir := filepath.Join(overrideWork, handle)
 			want(t, got, `"outcome":"ok"`, `"path":"`+wantDir+`"`)
@@ -1228,7 +1293,7 @@ func TestPerRepositoryWorkspaceDirPublishRefreshHold(t *testing.T) {
 
 			f.published(f.publish("one", f.request()))
 			f.head = f.remote()
-			want(t, call(t, f.loaded(), "one", "refresh", `{"handle":"`+f.handle+`"}`), `"outcome":"ok"`)
+			want(t, f.call(f.loaded(), "one", "refresh", `{"handle":"`+f.handle+`"}`), `"outcome":"ok"`)
 			id := holdID(t, f.hold(""))
 			want(t, f.release(id), `"outcome":"ok"`)
 		})
