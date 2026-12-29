@@ -8,6 +8,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/cgi"
@@ -17,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,14 +27,43 @@ import (
 	"github.com/mikomiel/pr-guard/internal/workspace"
 )
 
+type safeWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *safeWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
 type fixture struct {
 	t                *testing.T
 	root, state, url string
 	log              bytes.Buffer // What the operator is told. Not for parallel calls.
+	hooks            hooks        // Non-zero for parallel fixtures using context-scoped hooks.
 }
 
 // newFixture serves a repository with one commit over HTTP.
 func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := initFixture(t)
+	old := diagnostics
+	diagnostics = &f.log
+	t.Cleanup(func() { diagnostics = old })
+	return f
+}
+
+// newParallelFixture is newFixture with diagnostics scoped to context hooks.
+func newParallelFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := initFixture(t)
+	f.hooks = hooks{diagnostics: &safeWriter{w: &f.log}}
+	return f
+}
+
+func initFixture(t *testing.T) *fixture {
 	t.Helper()
 	root := t.TempDir()
 	f := &fixture{t: t, root: root, state: filepath.Join(root, "state")}
@@ -47,10 +78,39 @@ func newFixture(t *testing.T) *fixture {
 		Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1"}})
 	t.Cleanup(server.Close)
 	f.url = server.URL
-	old := diagnostics
-	diagnostics = &f.log
-	t.Cleanup(func() { diagnostics = old })
 	return f
+}
+
+// mustLock waits briefly for a record lock so a sibling test's fork cannot
+// make test setup fail with a transient store.ErrBusy (see store.Lock.Close).
+func mustLock(t *testing.T, dir *store.Dir, name string) *store.Lock {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		lock, err := dir.Lock(name)
+		if !errors.Is(err, store.ErrBusy) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			return lock
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func (f *fixture) watch() (context.Context, context.CancelFunc) {
+	if f.hooks.diagnostics == nil {
+		return watch()
+	}
+	return context.WithCancel(withHooks(f.t.Context(), f.hooks))
+}
+
+func (f *fixture) call(cfg *config.Config, session, operation, arguments string) string {
+	f.t.Helper()
+	return callWith(f.t, f.watch, cfg, session, operation, arguments)
 }
 
 func (f *fixture) git(args ...string) {
@@ -73,9 +133,14 @@ func (f *fixture) config(principal, extra string) *config.Config {
 
 func call(t *testing.T, cfg *config.Config, session, operation, arguments string) string {
 	t.Helper()
+	return callWith(t, watch, cfg, session, operation, arguments)
+}
+
+func callWith(t *testing.T, watchFn func() (context.Context, context.CancelFunc), cfg *config.Config, session, operation, arguments string) string {
+	t.Helper()
 	var out bytes.Buffer
 	request := `{"version":1,"session":"` + session + `","operation":"` + operation + `","arguments":` + arguments + `}`
-	if err := Serve(cfg, strings.NewReader(request), &out, watch); err != nil {
+	if err := Serve(cfg, strings.NewReader(request), &out, watchFn); err != nil {
 		t.Error(operation, err)
 	}
 	if strings.Contains(out.String(), marker) || strings.Contains(out.String(), "127.0.0.1") {
@@ -95,7 +160,7 @@ func want(t *testing.T, got string, parts ...string) {
 
 func (f *fixture) prepare(cfg *config.Config, session string) (handle, argument string) {
 	f.t.Helper()
-	got := call(f.t, cfg, session, "prepare", `{"repository":"sample"}`)
+	got := f.call(cfg, session, "prepare", `{"repository":"sample"}`)
 	handle = regexp.MustCompile(`work-[a-z0-9]+`).FindString(got)
 	want(f.t, got, `"outcome":"ok"`, `"path":"`+filepath.Join(f.root, "work", handle)+`"`)
 	return handle, `{"handle":"` + handle + `"}`
@@ -144,17 +209,18 @@ const (
 )
 
 func TestLease(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := newParallelFixture(t)
 	cfg, other := f.config("agent", ""), f.config("second", "")
 	handle, arg := f.prepare(cfg, "one")
-	want(t, call(t, cfg, "one", "lanes", `{}`), `"handle":"`+handle+`"`, `"holder":"self"`, `"unresolved":false`,
+	want(t, f.call(cfg, "one", "lanes", `{}`), `"handle":"`+handle+`"`, `"holder":"self"`, `"unresolved":false`,
 		`"path":"`+filepath.Join(f.root, "work", handle)+`"`, `"created_at":"`)
-	want(t, call(t, cfg, "two", "lanes", `{"repository":"sample"}`), `"holder":"other"`)
-	want(t, call(t, cfg, "", "lanes", `{}`), `"holder":"other"`)
-	want(t, call(t, other, "one", "lanes", `{}`), `"lanes":[]`)
+	want(t, f.call(cfg, "two", "lanes", `{"repository":"sample"}`), `"holder":"other"`)
+	want(t, f.call(cfg, "", "lanes", `{}`), `"holder":"other"`)
+	want(t, f.call(other, "one", "lanes", `{}`), `"lanes":[]`)
 	for _, session := range []string{"one", "two"} {
 		for _, arguments := range []string{arg, `{"handle":"work-none"}`} {
-			if got := call(t, other, session, "claim", arguments); got != unknown {
+			if got := f.call(other, session, "claim", arguments); got != unknown {
 				t.Error(got)
 			}
 		}
@@ -165,18 +231,18 @@ func TestLease(t *testing.T) {
 	// A refused request and a listing do not renew the lease.
 	f.setLease(handle, time.Minute)
 	end := f.leaseEnd(handle)
-	if got := call(t, cfg, "two", "claim", arg); got != held {
+	if got := f.call(cfg, "two", "claim", arg); got != held {
 		t.Error(got)
 	}
-	want(t, call(t, cfg, "", "claim", arg), `"backend_unavailable"`)
-	if got := call(t, other, "one", "claim", arg); got != unknown {
+	want(t, f.call(cfg, "", "claim", arg), `"backend_unavailable"`)
+	if got := f.call(other, "one", "claim", arg); got != unknown {
 		t.Error(got)
 	}
-	call(t, cfg, "one", "lanes", `{}`)
+	f.call(cfg, "one", "lanes", `{}`)
 	if !f.leaseEnd(handle).Equal(end) {
 		t.Error("renewed")
 	}
-	want(t, call(t, cfg, "one", "claim", arg), `"lease_seconds":1800,"unresolved":false,"taken_over":false`)
+	want(t, f.call(cfg, "one", "claim", arg), `"lease_seconds":1800,"unresolved":false,"taken_over":false`)
 	if f.leaseEnd(handle).Before(time.Now().Add(29 * time.Minute)) {
 		t.Error("not renewed")
 	}
@@ -184,7 +250,7 @@ func TestLease(t *testing.T) {
 	// The clock moved back. A refused claim and lanes cut the lease.
 	for operation, arguments := range map[string]string{"claim": arg, "lanes": `{}`} {
 		f.setLease(handle, 2*time.Hour)
-		call(t, cfg, "two", operation, arguments)
+		f.call(cfg, "two", operation, arguments)
 		if f.leaseEnd(handle).After(time.Now().Add(30 * time.Minute)) {
 			t.Error("not cut by", operation)
 		}
@@ -197,69 +263,68 @@ func TestLease(t *testing.T) {
 	}
 	defer records.Close()
 	f.edit(handle, func(r map[string]any) { r["unresolved"] = true })
-	lock, err := records.Lock(handle)
-	if err != nil {
-		t.Fatal(err)
-	}
+	lock := mustLock(t, records, handle)
 	end = f.leaseEnd(handle)
-	if got := call(t, cfg, "one", "claim", arg); got != busy || !f.leaseEnd(handle).Equal(end) {
+	if got := f.call(cfg, "one", "claim", arg); got != busy || !f.leaseEnd(handle).Equal(end) {
 		t.Error("claim during a write:", got)
 	}
-	if got := call(t, other, "one", "claim", arg); got != unknown {
+	if got := f.call(other, "one", "claim", arg); got != unknown {
 		t.Error(got)
 	}
-	want(t, call(t, cfg, "one", "lanes", `{}`), `"unresolved":false`)
-	if got := call(t, cfg, "one", "release", `{}`); got != done {
+	want(t, f.call(cfg, "one", "lanes", `{}`), `"unresolved":false`)
+	if got := f.call(cfg, "one", "release", `{}`); got != done {
 		t.Error(got)
 	}
-	want(t, call(t, cfg, "one", "lanes", `{}`), `"holder":"self"`)
+	want(t, f.call(cfg, "one", "lanes", `{}`), `"holder":"self"`)
 	lock.Close()
-	got := call(t, cfg, "one", "lanes", `{}`)
+	got := f.call(cfg, "one", "lanes", `{}`)
 	want(t, got, `"unresolved":true`)
 	if strings.Contains(got, `"path"`) {
 		t.Error(got)
 	}
 
 	// Only the leases of this label and principal end.
-	for _, got := range []string{call(t, cfg, "two", "release", `{}`), call(t, other, "one", "release", `{}`)} {
+	for _, got := range []string{f.call(cfg, "two", "release", `{}`), f.call(other, "one", "release", `{}`)} {
 		if got != done {
 			t.Error(got)
 		}
 	}
-	want(t, call(t, cfg, "one", "lanes", `{}`), `"holder":"self"`)
-	call(t, cfg, "one", "release", `{}`)
-	want(t, call(t, cfg, "one", "lanes", `{}`), `"holder":"none"`)
-	want(t, call(t, cfg, "", "lanes", `{}`), `"holder":"none"`)
+	want(t, f.call(cfg, "one", "lanes", `{}`), `"holder":"self"`)
+	f.call(cfg, "one", "release", `{}`)
+	want(t, f.call(cfg, "one", "lanes", `{}`), `"holder":"none"`)
+	want(t, f.call(cfg, "", "lanes", `{}`), `"holder":"none"`)
 	for range 2 {
-		want(t, call(t, cfg, "two", "claim", arg), `"unresolved":true,"taken_over":true`)
+		want(t, f.call(cfg, "two", "claim", arg), `"unresolved":true,"taken_over":true`)
 	}
 	// A late release does not affect the new holder.
-	call(t, cfg, "one", "release", `{}`)
-	want(t, call(t, cfg, "two", "lanes", `{}`), `"holder":"self"`)
+	f.call(cfg, "one", "release", `{}`)
+	want(t, f.call(cfg, "two", "lanes", `{}`), `"holder":"self"`)
 	// An ended lease stays with its holder until another claim, which wins.
 	f.setLease(handle, -time.Minute)
-	want(t, call(t, cfg, "two", "lanes", `{}`), `"holder":"self"`)
-	want(t, call(t, cfg, "one", "lanes", `{}`), `"holder":"none"`)
-	want(t, call(t, cfg, "one", "claim", arg), `"taken_over":true`)
+	want(t, f.call(cfg, "two", "lanes", `{}`), `"holder":"self"`)
+	want(t, f.call(cfg, "one", "lanes", `{}`), `"holder":"none"`)
+	want(t, f.call(cfg, "one", "claim", arg), `"taken_over":true`)
 }
 
 // The claim cannot be confirmed if its record cannot be written.
 func TestClaimNotWritten(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := newParallelFixture(t)
 	cfg := f.config("agent", "")
 	handle, arg := f.prepare(cfg, "one")
 	// The new content of a record goes to this name first.
 	if err := os.MkdirAll(filepath.Join(f.state, "workspaces", handle+".tmp", "full"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if got := call(t, cfg, "one", "claim", arg); got != `{"version":1,"outcome":"uncertain"}` {
+	if got := f.call(cfg, "one", "claim", arg); got != `{"version":1,"outcome":"uncertain"}` {
 		t.Error(got)
 	}
 }
 
 // A claim or a listing of another process holds a lock only for a moment.
 func TestShortLock(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := newParallelFixture(t)
 	cfg := f.config("agent", "")
 	handle, arg := f.prepare(cfg, "one")
 	records, err := store.Open(f.state, "workspaces")
@@ -269,12 +334,9 @@ func TestShortLock(t *testing.T) {
 	defer records.Close()
 	during := func(operation, arguments string) string {
 		t.Helper()
-		lock, err := records.Lock(handle)
-		if err != nil {
-			t.Fatal(err)
-		}
+		lock := mustLock(t, records, handle)
 		timer := time.AfterFunc(20*time.Millisecond, func() { lock.Close() })
-		got := call(t, cfg, "one", operation, arguments)
+		got := f.call(cfg, "one", operation, arguments)
 		if timer.Stop() {
 			lock.Close()
 		}
@@ -282,17 +344,18 @@ func TestShortLock(t *testing.T) {
 	}
 	want(t, during("claim", arg), `"outcome":"ok"`)
 	during("release", `{}`)
-	want(t, call(t, cfg, "one", "lanes", `{}`), `"holder":"none"`)
+	want(t, f.call(cfg, "one", "lanes", `{}`), `"holder":"none"`)
 	f.edit(handle, func(r map[string]any) { r["unresolved"] = true })
 	want(t, during("lanes", `{}`), `"unresolved":true`)
 }
 
 // The record of another principal is not locked and not written.
 func TestLanesLeavesForeignRecords(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := newParallelFixture(t)
 	handle, _ := f.prepare(f.config("agent", ""), "one")
 	f.setLease(handle, 2*time.Hour)
-	want(t, call(t, f.config("second", ""), "one", "lanes", `{}`), `"lanes":[]`)
+	want(t, f.call(f.config("second", ""), "one", "lanes", `{}`), `"lanes":[]`)
 	if f.leaseEnd(handle).Before(time.Now().Add(time.Hour)) {
 		t.Error("the lease was cut")
 	}
@@ -300,7 +363,8 @@ func TestLanesLeavesForeignRecords(t *testing.T) {
 
 // A directory with the same .git content is not the worktree.
 func TestLanesReplacedDirectory(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := newParallelFixture(t)
 	cfg := f.config("agent", "")
 	handle, _ := f.prepare(cfg, "one")
 	dir := filepath.Join(f.root, "work", handle)
@@ -311,7 +375,7 @@ func TestLanesReplacedDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := call(t, cfg, "one", "lanes", `{}`)
+	got := f.call(cfg, "one", "lanes", `{}`)
 	want(t, got, handle)
 	if strings.Contains(got, `"path"`) {
 		t.Error(got)
@@ -320,7 +384,7 @@ func TestLanesReplacedDirectory(t *testing.T) {
 	if err := errors.Join(os.RemoveAll(dir), os.Symlink(dir+"-old", dir)); err != nil {
 		t.Fatal(err)
 	}
-	if got := call(t, cfg, "one", "lanes", `{}`); strings.Contains(got, `"path"`) {
+	if got := f.call(cfg, "one", "lanes", `{}`); strings.Contains(got, `"path"`) {
 		t.Error(got)
 	}
 	// Neither is remembered. The old directory resolves again.
@@ -328,21 +392,22 @@ func TestLanesReplacedDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := `"path":"` + dir + `"`
-	want(t, call(t, cfg, "one", "lanes", `{}`), path)
+	want(t, f.call(cfg, "one", "lanes", `{}`), path)
 	// A link in the place of the .git file is not followed.
 	file := filepath.Join(dir, ".git")
 	if err := errors.Join(os.Rename(file, dir+"-link"), os.Symlink(dir+"-link", file)); err != nil {
 		t.Fatal(err)
 	}
-	if got := call(t, cfg, "one", "lanes", `{}`); strings.Contains(got, path) {
+	if got := f.call(cfg, "one", "lanes", `{}`); strings.Contains(got, path) {
 		t.Error(got)
 	}
 }
 
 // A stop of the process ends a fetch that hangs.
 func TestPrepareStopped(t *testing.T) {
-	f := newFixture(t)
-	ctx, cancel := context.WithCancel(t.Context())
+	t.Parallel()
+	f := newParallelFixture(t)
+	ctx, cancel := context.WithCancel(withHooks(t.Context(), f.hooks))
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		cancel()
@@ -378,7 +443,9 @@ func TestPrepareStopped(t *testing.T) {
 }
 
 func TestAnswer(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := newParallelFixture(t)
+	ctx := withHooks(t.Context(), f.hooks)
 	for err, outcome := range map[error]string{
 		workspace.ErrUnresolved: "uncertain",
 		workspace.ErrUncertain:  "uncertain",
@@ -386,7 +453,7 @@ func TestAnswer(t *testing.T) {
 		fmt.Errorf("%w: %w", workspace.ErrUnavailable, store.ErrBusy): "refused backend_unavailable",
 		store.ErrBusy: "refused busy",
 	} {
-		res := answer(nil, err)
+		res := answerCtx(ctx, nil, err)
 		if got := strings.TrimSpace(string(res.Outcome) + " " + string(res.Reason)); got != outcome {
 			t.Error(err, got)
 		}
@@ -395,13 +462,14 @@ func TestAnswer(t *testing.T) {
 }
 
 func TestParallelClaims(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := newParallelFixture(t)
 	cfg := f.config("agent", "")
 	_, arg := f.prepare(cfg, "one")
-	call(t, cfg, "one", "release", `{}`)
+	f.call(cfg, "one", "release", `{}`)
 	replies := make(chan string)
 	for _, session := range []string{"a", "b", "c", "d"} {
-		go func() { replies <- call(t, cfg, session, "claim", arg) }()
+		go func() { replies <- f.call(cfg, session, "claim", arg) }()
 	}
 	won := 0
 	for range 4 {
@@ -419,7 +487,8 @@ func TestParallelClaims(t *testing.T) {
 }
 
 func TestLanesAllOrNothing(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := newParallelFixture(t)
 	cfg := f.config("agent", "")
 	handle, arg := f.prepare(cfg, "one")
 	// The damaged one comes first in the order of the names.
@@ -436,18 +505,18 @@ func TestLanesAllOrNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := call(t, cfg, "one", "lanes", `{}`); strings.Count(got, `"path"`) != 1 {
+	if got := f.call(cfg, "one", "lanes", `{}`); strings.Count(got, `"path"`) != 1 {
 		t.Error(got)
 	}
 	// A repository that left the file keeps its workspaces in the list.
 	cfg.Repositories[0].Alias = "renamed"
-	want(t, call(t, cfg, "one", "lanes", `{}`), `"repositories":["renamed","sample"]`, handle)
-	want(t, call(t, cfg, "one", "lanes", `{"repository":"renamed"}`), `"lanes":[]`)
-	want(t, call(t, cfg, "one", "lanes", `{"repository":"sample"}`), `"repositories":["sample"]`, handle)
-	want(t, call(t, cfg, "one", "lanes", `{"repository":"other"}`), `"not_found"`)
+	want(t, f.call(cfg, "one", "lanes", `{}`), `"repositories":["renamed","sample"]`, handle)
+	want(t, f.call(cfg, "one", "lanes", `{"repository":"renamed"}`), `"lanes":[]`)
+	want(t, f.call(cfg, "one", "lanes", `{"repository":"sample"}`), `"repositories":["sample"]`, handle)
+	want(t, f.call(cfg, "one", "lanes", `{"repository":"other"}`), `"not_found"`)
 	lost := f.config("agent", "")
 	lost.Principal = ""
-	if got := call(t, lost, "one", "lanes", `{}`); got != refused {
+	if got := f.call(lost, "one", "lanes", `{}`); got != refused {
 		t.Error(got)
 	}
 	record := filepath.Join(f.state, "workspaces", handle+".json")
@@ -467,7 +536,7 @@ func TestLanesAllOrNothing(t *testing.T) {
 		f.edit(handle, change)
 		f.log.Reset()
 		for operation, arguments := range map[string]string{"lanes": `{}`, "claim": arg} {
-			if got := call(t, cfg, "one", operation, arguments); got != refused {
+			if got := f.call(cfg, "one", operation, arguments); got != refused {
 				t.Error(operation, got)
 			}
 		}
@@ -477,7 +546,7 @@ func TestLanesAllOrNothing(t *testing.T) {
 	want(t, f.log.String(), line)
 	f.log.Reset()
 	// The other workspace is still released.
-	if got := call(t, cfg, "one", "release", `{}`); got != refused {
+	if got := f.call(cfg, "one", "release", `{}`); got != refused {
 		t.Error(got)
 	}
 	paths, _ := filepath.Glob(f.state + "/workspaces/*.json")
@@ -498,7 +567,8 @@ func TestLanesAllOrNothing(t *testing.T) {
 
 // The first example of the configuration lists its workspaces.
 func TestDocumentedConfig(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := newParallelFixture(t)
 	page, err := os.ReadFile("../../docs/cli.md")
 	if err != nil {
 		t.Fatal(err)
@@ -507,11 +577,12 @@ func TestDocumentedConfig(t *testing.T) {
 	_, block, _ = strings.Cut(block, "```toml\n")
 	block, _, _ = strings.Cut(block, "```")
 	cfg, _ := load(t, strings.Replace(block, "/var/lib/pr-guard", f.state, 1))
-	want(t, call(t, cfg, "one", "lanes", `{}`), `"outcome":"ok"`, `"repositories":["sample"]`)
+	want(t, f.call(cfg, "one", "lanes", `{}`), `"outcome":"ok"`, `"repositories":["sample"]`)
 }
 
 // The example configuration for writes is complete and loads.
 func TestDocumentedWriteConfig(t *testing.T) {
+	t.Parallel()
 	page, err := os.ReadFile("../../docs/cli.md")
 	if err != nil {
 		t.Fatal(err)
@@ -557,13 +628,14 @@ func (f *fixture) sh(script string) string {
 
 // The request of the manual makes a workspace.
 func TestRequestByHand(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := newParallelFixture(t)
 	found := regexp.MustCompile(`'(\{.*\})'`).FindStringSubmatch(f.manual("### Workspaces", "")[0])
 	if found == nil {
 		t.Fatal("no request in docs/cli.md")
 	}
 	var out bytes.Buffer
-	if err := Serve(f.config("agent", ""), strings.NewReader(found[1]), &out, watch); err != nil {
+	if err := Serve(f.config("agent", ""), strings.NewReader(found[1]), &out, f.watch); err != nil {
 		t.Fatal(err)
 	}
 	want(t, out.String(), `"outcome":"ok"`)
@@ -571,11 +643,12 @@ func TestRequestByHand(t *testing.T) {
 
 // A changed configuration stops prepare until the command of the manual.
 func TestRepairByHand(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := newParallelFixture(t)
 	cfg := f.config("agent", "")
 	handle, _ := f.prepare(cfg, "one")
 	f.git("-C", filepath.Join("work", handle), "config", "user.name", "Example")
-	want(t, call(t, cfg, "one", "prepare", `{"repository":"sample"}`), `"backend_unavailable"`)
+	want(t, f.call(cfg, "one", "prepare", `{"repository":"sample"}`), `"backend_unavailable"`)
 	f.sh(f.manual("#### Keep the Git configuration", "")[0])
 	f.prepare(cfg, "one")
 }
@@ -583,7 +656,8 @@ func TestRepairByHand(t *testing.T) {
 // The commands of the manual remove a workspace and free its place. They run
 // nothing that the agent can set.
 func TestRemoveByHand(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := newParallelFixture(t)
 	cfg := f.config("agent", "max_workspaces = 1\n")
 	ran, program := filepath.Join(f.root, "ran"), filepath.Join(f.root, "program")
 	if err := os.WriteFile(program, []byte("#!/bin/sh\ntouch '"+ran+"'\n"), 0o700); err != nil {
@@ -622,14 +696,15 @@ func TestRemoveByHand(t *testing.T) {
 }
 
 func TestPrepareRefused(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := newParallelFixture(t)
 	cfg := f.config("agent", "max_workspaces = 1\n")
 	for arguments, reply := range map[string]string{
 		`{"repository":"other"}`: `"reason":"not_found","field":"repository"`,
 		`{}`:                     `"reason":"missing_field","field":"repository"`,
 		`{"repository":"sample","base":"` + head + `"}`: `"reason":"stale_revision","field":"base"`,
 	} {
-		want(t, call(t, cfg, "one", "prepare", arguments), reply)
+		want(t, f.call(cfg, "one", "prepare", arguments), reply)
 	}
 	for name, unset := range map[string]func(*config.Config){
 		"state_dir":     func(c *config.Config) { c.StateDir = "" },
@@ -646,7 +721,7 @@ func TestPrepareRefused(t *testing.T) {
 			session = ""
 		}
 		f.log.Reset()
-		if got := call(t, broken, session, "prepare", `{"repository":"sample"}`); got != refused {
+		if got := f.call(broken, session, "prepare", `{"repository":"sample"}`); got != refused {
 			t.Error(name, got)
 		}
 		switch name {
@@ -661,18 +736,19 @@ func TestPrepareRefused(t *testing.T) {
 		t.Error("made", found)
 	}
 	// Without a label, nothing is said about a repository.
-	if got := call(t, cfg, "", "prepare", `{"repository":"other"}`); got != refused {
+	if got := f.call(cfg, "", "prepare", `{"repository":"other"}`); got != refused {
 		t.Error(got)
 	}
 	f.prepare(cfg, "one")
-	want(t, call(t, cfg, "one", "prepare", `{"repository":"sample"}`), `"requirements_not_met"`, `"field":"repository"`, "Retire a workspace")
+	want(t, f.call(cfg, "one", "prepare", `{"repository":"sample"}`), `"requirements_not_met"`, `"field":"repository"`, "Retire a workspace")
 	f.git("-C", "seed", "commit", "--quiet", "--amend", "--allow-empty", "-m", "other")
 	f.git("-C", "seed", "push", "--quiet", "--force", "../owner/name.git", "main")
-	want(t, call(t, f.config("agent", ""), "one", "prepare", `{"repository":"sample"}`), `"requirements_not_met"`, "rewritten")
+	want(t, f.call(f.config("agent", ""), "one", "prepare", `{"repository":"sample"}`), `"requirements_not_met"`, "rewritten")
 }
 
 func TestPerRepositoryWorkspaceDir(t *testing.T) {
-	f := newFixture(t)
+	t.Parallel()
+	f := newParallelFixture(t)
 	f.git("clone", "--quiet", "--bare", "seed", "owner/alpha.git")
 	f.git("clone", "--quiet", "--bare", "seed", "owner/beta.git")
 	f.git("clone", "--quiet", "--bare", "seed", "owner/gamma.git")
@@ -703,14 +779,14 @@ func TestPerRepositoryWorkspaceDir(t *testing.T) {
 		"[[repositories]]\nalias = \"gamma\"\nrepository = \"owner/gamma\"\n")
 
 	f.log.Reset()
-	if got := call(t, cfg, "one", "prepare", `{"repository":"gamma"}`); got != refused {
+	if got := f.call(cfg, "one", "prepare", `{"repository":"gamma"}`); got != refused {
 		t.Fatalf("gamma prepare: %s", got)
 	}
 	want(t, f.log.String(), "pr-guard: backend: prepare needs [forge], state_dir, workspace_dir and principal\n")
 
 	prepRepo := func(alias, workDir string) string {
 		t.Helper()
-		got := call(t, cfg, "one", "prepare", `{"repository":"`+alias+`"}`)
+		got := f.call(cfg, "one", "prepare", `{"repository":"`+alias+`"}`)
 		h := regexp.MustCompile(`work-[a-z0-9]+`).FindString(got)
 		want(t, got, `"outcome":"ok"`, `"path":"`+filepath.Join(workDir, h)+`"`)
 		if _, err := os.Stat(filepath.Join(workDir, h, ".git")); err != nil {
@@ -721,7 +797,7 @@ func TestPerRepositoryWorkspaceDir(t *testing.T) {
 	alphaHandle := prepRepo("alpha", alphaWork)
 	betaHandle := prepRepo("beta", betaWork)
 
-	lanes := call(t, cfg, "one", "lanes", `{}`)
+	lanes := f.call(cfg, "one", "lanes", `{}`)
 	want(t, lanes,
 		`"handle":"`+alphaHandle+`"`, `"path":"`+filepath.Join(alphaWork, alphaHandle)+`"`,
 		`"handle":"`+betaHandle+`"`, `"path":"`+filepath.Join(betaWork, betaHandle)+`"`,
@@ -734,10 +810,10 @@ func TestPerRepositoryWorkspaceDir(t *testing.T) {
 		{"beta", betaHandle},
 	} {
 		arg := `{"handle":"` + tc.handle + `"}`
-		want(t, call(t, cfg, "one", "preview", arg), `"outcome":"ok"`)
-		want(t, call(t, cfg, "one", "claim", arg), `"outcome":"ok"`)
+		want(t, f.call(cfg, "one", "preview", arg), `"outcome":"ok"`)
+		want(t, f.call(cfg, "one", "claim", arg), `"outcome":"ok"`)
 		f.log.Reset()
-		got := call(t, cfg, "one", "retire", arg)
+		got := f.call(cfg, "one", "retire", arg)
 		if !strings.Contains(got, `"outcome":"ok"`) {
 			t.Logf("retire log: %s", f.log.String())
 		}
@@ -748,7 +824,7 @@ func TestPerRepositoryWorkspaceDir(t *testing.T) {
 			t.Fatalf("left %s: %v", path, err)
 		}
 	}
-	want(t, call(t, cfg, "one", "lanes", `{}`), `"lanes":[]`)
+	want(t, f.call(cfg, "one", "lanes", `{}`), `"lanes":[]`)
 
 	// Mixed-root: top-level default workspace_dir + alpha override + beta inheriting default.
 	defaultWork := filepath.Join(f.root, "default-work")
@@ -758,7 +834,7 @@ func TestPerRepositoryWorkspaceDir(t *testing.T) {
 		"[[repositories]]\nalias = \"beta\"\nrepository = \"owner/beta\"\n")
 	prepIn := func(alias, workDir string) string {
 		t.Helper()
-		got := call(t, mixedCfg, "one", "prepare", `{"repository":"`+alias+`"}`)
+		got := f.call(mixedCfg, "one", "prepare", `{"repository":"`+alias+`"}`)
 		h := regexp.MustCompile(`work-[a-z0-9]+`).FindString(got)
 		want(t, got, `"outcome":"ok"`, `"path":"`+filepath.Join(workDir, h)+`"`)
 		if _, err := os.Stat(filepath.Join(workDir, h, ".git")); err != nil {
@@ -768,7 +844,7 @@ func TestPerRepositoryWorkspaceDir(t *testing.T) {
 	}
 	mixedAlpha := prepIn("alpha", alphaWork)
 	mixedBeta := prepIn("beta", defaultWork)
-	want(t, call(t, mixedCfg, "one", "lanes", `{}`),
+	want(t, f.call(mixedCfg, "one", "lanes", `{}`),
 		`"handle":"`+mixedAlpha+`"`, `"path":"`+filepath.Join(alphaWork, mixedAlpha)+`"`,
 		`"handle":"`+mixedBeta+`"`, `"path":"`+filepath.Join(defaultWork, mixedBeta)+`"`,
 	)
@@ -779,14 +855,14 @@ func TestPerRepositoryWorkspaceDir(t *testing.T) {
 		{"beta", mixedBeta},
 	} {
 		arg := `{"handle":"` + tc.handle + `"}`
-		want(t, call(t, mixedCfg, "one", "preview", arg), `"outcome":"ok"`)
-		want(t, call(t, mixedCfg, "one", "claim", arg), `"outcome":"ok"`)
+		want(t, f.call(mixedCfg, "one", "preview", arg), `"outcome":"ok"`)
+		want(t, f.call(mixedCfg, "one", "claim", arg), `"outcome":"ok"`)
 		f.log.Reset()
-		got := call(t, mixedCfg, "one", "retire", arg)
+		got := f.call(mixedCfg, "one", "retire", arg)
 		if !strings.Contains(got, `"outcome":"ok"`) {
 			t.Logf("mixed retire log: %s", f.log.String())
 		}
 		want(t, got, `"outcome":"ok"`, `"repository":"`+tc.alias+`"`)
 	}
-	want(t, call(t, mixedCfg, "one", "lanes", `{}`), `"lanes":[]`)
+	want(t, f.call(mixedCfg, "one", "lanes", `{}`), `"lanes":[]`)
 }

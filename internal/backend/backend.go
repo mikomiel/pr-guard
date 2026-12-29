@@ -134,7 +134,7 @@ func Serve(cfg *config.Config, in io.Reader, out io.Writer, watch func() (contex
 
 // lanes covers every configured repository, or only the named one. Without
 // state_dir there is no workspace.
-func lanes(_ context.Context, cfg *config.Config, req request) (contract.Response, error) {
+func lanes(ctx context.Context, cfg *config.Config, req request) (contract.Response, error) {
 	var args struct {
 		Repository string `json:"repository"`
 	}
@@ -147,11 +147,11 @@ func lanes(_ context.Context, cfg *config.Config, req request) (contract.Respons
 	}
 	if cfg.StateDir != "" {
 		if cfg.Principal == "" { // An empty list would hide its workspaces.
-			return refuse("lanes needs principal"), nil
+			return refuseCtx(ctx, "lanes needs principal"), nil
 		}
 		all, err := workspace.LanesIn(cfg.StateDir, workspaceRoots(cfg), cfg.Principal, req.Session)
 		if err != nil {
-			return refuse(err.Error()), nil
+			return refuseCtx(ctx, err.Error()), nil
 		}
 		for _, lane := range all {
 			// A workspace outlives its entry in the file, and stays listed.
