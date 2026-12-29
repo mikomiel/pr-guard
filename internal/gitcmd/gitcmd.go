@@ -3,12 +3,15 @@ package gitcmd
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 )
 
@@ -148,6 +151,16 @@ func (r *Runner) check(ctx context.Context, dir string) error {
 	if info, err := os.Lstat(config); err != nil || !info.Mode().IsRegular() {
 		return fmt.Errorf("%w: the configuration is not a regular file", ErrUnsafe)
 	}
+	var (
+		key       fileDigestKey
+		cacheable bool
+	)
+	if sum, ok := hashRegularFile(config, maxConfigCacheBytes); ok {
+		key, cacheable = fileDigestKey{path: config, sha256: sum}, true
+		if _, hit := cacheGet(&r.cacheMu, r.configCache, key); hit {
+			return nil
+		}
+	}
 	keys, err := r.exec(ctx, Command{Args: []string{"config", "--file", config,
 		"--no-includes", "--name-only", "--list", "-z"}})
 	if ctx.Err() != nil {
@@ -166,28 +179,191 @@ func (r *Runner) check(ctx context.Context, dir string) error {
 			return fmt.Errorf("%w: %s", ErrUnsafe, key)
 		}
 	}
+	if cacheable {
+		// Re-hash so a concurrent change between hashing and git config cannot
+		// bind an unverified digest to a passing result.
+		if sum, ok := hashRegularFile(config, maxConfigCacheBytes); ok && sum == key.sha256 {
+			cachePut(&r.cacheMu, &r.configCache, key, struct{}{})
+		}
+	}
 	return nil
+}
+
+const (
+	maxSubmoduleEntry = 64 << 10
+	submodulePrefix   = "160000 "
+)
+
+// submoduleScanner parses NUL-terminated `git ls-files --stage -z` records in
+// place, rejecting any single entry larger than maxEntry bytes.
+type submoduleScanner struct {
+	maxEntry int
+	entryLen int
+	cur      []byte
+	skip     bool
+	paths    []string
+	cut      bool
+	stop     func()
+}
+
+func (w *submoduleScanner) Write(b []byte) (int, error) {
+	total := len(b)
+	for len(b) > 0 && !w.cut {
+		end := bytes.IndexByte(b, 0)
+		chunk := b
+		if end >= 0 {
+			chunk = b[:end]
+		}
+		if w.entryLen+len(chunk) > w.maxEntry {
+			w.cut = true
+			if w.stop != nil {
+				w.stop()
+			}
+			return total, nil
+		}
+		w.entryLen += len(chunk)
+		if !w.skip {
+			w.cur = append(w.cur, chunk...)
+			prefixLen := min(len(w.cur), len(submodulePrefix))
+			if string(w.cur[:prefixLen]) != submodulePrefix[:prefixLen] {
+				w.skip = true
+				w.cur = w.cur[:0]
+			}
+		}
+		if end < 0 {
+			break
+		}
+		w.finishEntry()
+		b = b[end+1:]
+	}
+	return total, nil
+}
+
+func (w *submoduleScanner) finish() {
+	if !w.cut && w.entryLen > 0 {
+		w.finishEntry()
+	}
+}
+
+func (w *submoduleScanner) finishEntry() {
+	if !w.skip {
+		if info, path, ok := bytes.Cut(w.cur, []byte{'\t'}); ok && bytes.HasPrefix(info, []byte(submodulePrefix)) {
+			w.paths = append(w.paths, string(path))
+		}
+	}
+	w.entryLen, w.cur, w.skip = 0, w.cur[:0], false
 }
 
 // checkSubmodules refuses a work tree with a repository at a submodule path. Some
 // commands run Git inside it, with its own configuration. status and the diff
 // commands never do, also if one appears after this check.
 func (r *Runner) checkSubmodules(ctx context.Context, c Command) error {
-	c.Args, c.Stdin, c.MaxOutput = []string{"ls-files", "--stage", "-z"}, nil, 4*maxOutput
-	entries, err := r.exec(ctx, c)
+	var (
+		key       fileDigestKey
+		cacheable bool
+	)
+	if c.Index != "" && !overridesIndexEnv(c.Env) && !hasSplitIndex(c.Repo.GitDir) {
+		if sum, ok := hashRegularFile(c.Index, maxIndexCacheBytes); ok {
+			key, cacheable = fileDigestKey{path: c.Index, sha256: sum}, true
+			if paths, hit := cacheGet(&r.cacheMu, r.indexCache, key); hit {
+				return checkSubmodulePaths(c.Repo.WorkTree, paths)
+			}
+		}
+	}
+	c.Args, c.Stdin, c.MaxOutput = []string{"ls-files", "--stage", "-z"}, nil, 0
+	var scan *submoduleScanner
+	err := r.execStream(ctx, c, func(stop func()) (io.Writer, func() bool) {
+		scan = &submoduleScanner{maxEntry: maxSubmoduleEntry, stop: stop}
+		return scan, func() bool { return scan.cut }
+	})
 	if err != nil {
 		return err
 	}
-	for entry := range bytes.SplitSeq(entries, []byte{0}) {
-		info, path, ok := bytes.Cut(entry, []byte{'\t'})
-		if !ok || !bytes.HasPrefix(info, []byte("160000 ")) {
-			continue
+	scan.finish()
+	if err := checkSubmodulePaths(c.Repo.WorkTree, scan.paths); err != nil {
+		return err
+	}
+	if cacheable && !hasSplitIndex(c.Repo.GitDir) {
+		if sum, ok := hashRegularFile(c.Index, maxIndexCacheBytes); ok && sum == key.sha256 {
+			cachePut(&r.cacheMu, &r.indexCache, key, slices.Clone(scan.paths))
 		}
-		_, err := os.Lstat(filepath.Join(c.Repo.WorkTree, string(path), ".git"))
+	}
+	return nil
+}
+
+func checkSubmodulePaths(workTree string, paths []string) error {
+	for _, sub := range paths {
+		_, err := os.Lstat(filepath.Join(workTree, sub, ".git"))
 		// ENOTDIR: a file is at the path or above it, so no repository is there.
 		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 			return fmt.Errorf("%w: a submodule has a repository", ErrUnsafe)
 		}
 	}
 	return nil
+}
+
+// hashRegularFile hashes path without following symlinks at the final component,
+// returning ok=false if missing, non-regular, larger than maxBytes, or swapped.
+func hashRegularFile(path string, maxBytes int64) ([sha256.Size]byte, bool) {
+	var sum [sha256.Size]byte
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBytes {
+		return sum, false
+	}
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return sum, false
+	}
+	defer root.Close()
+	f, err := root.Open(filepath.Base(path))
+	if err != nil {
+		return sum, false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || !os.SameFile(info, fi) || fi.Size() > maxBytes {
+		return sum, false
+	}
+	h := sha256.New()
+	if n, err := io.Copy(h, io.LimitReader(f, maxBytes+1)); err != nil || n > maxBytes {
+		return sum, false
+	}
+	h.Sum(sum[:0])
+	return sum, true
+}
+
+func hasSplitIndex(gitDir string) bool {
+	entries, err := os.ReadDir(gitDir)
+	if err != nil {
+		return true
+	}
+	return slices.ContainsFunc(entries, func(e os.DirEntry) bool {
+		return strings.HasPrefix(e.Name(), "sharedindex.")
+	})
+}
+
+func overridesIndexEnv(env []string) bool {
+	return slices.ContainsFunc(env, func(e string) bool {
+		return strings.HasPrefix(e, "GIT_INDEX_FILE=") || strings.HasPrefix(e, "GIT_DIR=") ||
+			strings.HasPrefix(e, "GIT_COMMON_DIR=") || strings.HasPrefix(e, "GIT_WORK_TREE=")
+	})
+}
+
+func cacheGet[V any](mu *sync.Mutex, m map[fileDigestKey]V, key fileDigestKey) (V, bool) {
+	mu.Lock()
+	defer mu.Unlock()
+	v, ok := m[key]
+	return v, ok
+}
+
+func cachePut[V any](mu *sync.Mutex, m *map[fileDigestKey]V, key fileDigestKey, val V) {
+	mu.Lock()
+	defer mu.Unlock()
+	if *m == nil {
+		*m = make(map[fileDigestKey]V)
+	}
+	if _, ok := (*m)[key]; !ok && len(*m) >= maxCacheEntries {
+		clear(*m)
+	}
+	(*m)[key] = val
 }
