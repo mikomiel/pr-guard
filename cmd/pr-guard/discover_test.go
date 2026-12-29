@@ -55,8 +55,25 @@ func TestUnknownCommand(t *testing.T) {
 	}
 	diag.Reset()
 	// A known command with extra arguments is a different problem.
-	if code := runCLI(t.Context(), []string{"mcp", "extra"}, nil, io.Discard, &diag, nil); code != 2 || diag.String() != "pr-guard: invalid_request"+helpHint+"\n" {
+	if code := runCLI(t.Context(), []string{"mcp", "extra"}, nil, io.Discard, &diag, nil); code != 2 || diag.String() != "pr-guard: unexpected argument"+helpHint+"\n" {
 		t.Errorf("exit %d, stderr %q", code, diag.String())
+	}
+}
+
+func TestVersionFlagAlias(t *testing.T) {
+	var vOut, vDiag, fOut, fDiag bytes.Buffer
+	vCode := runCLI(t.Context(), []string{"version"}, nil, &vOut, &vDiag, nil)
+	fCode := runCLI(t.Context(), []string{"--version"}, nil, &fOut, &fDiag, nil)
+	if vCode != 0 || fCode != vCode || fOut.String() != vOut.String() || fDiag.String() != vDiag.String() || fDiag.Len() != 0 {
+		t.Fatalf("--version mismatch: version=(%d,%q,%q) --version=(%d,%q,%q)", vCode, vOut.String(), vDiag.String(), fCode, fOut.String(), fDiag.String())
+	}
+	var eOut, eDiag bytes.Buffer
+	if code := runCLI(t.Context(), []string{"--version", "extra"}, nil, &eOut, &eDiag, nil); code != 2 || eOut.String() != "{\"outcome\":\"invalid_request\"}\n" || eDiag.String() != "pr-guard: unexpected argument"+helpHint+"\n" {
+		t.Fatalf("--version extra: exit %d, stdout %q, stderr %q", code, eOut.String(), eDiag.String())
+	}
+	var rOut, rDiag bytes.Buffer
+	if code := runCLI(t.Context(), []string{"read", "--version", "1", "lanes"}, strings.NewReader("{}"), &rOut, &rDiag, adapter.Example); code != 0 || !strings.Contains(rOut.String(), `"outcome":"ok"`) || rDiag.Len() != 0 {
+		t.Fatalf("read --version 1 lanes: exit %d, stdout %q, stderr %q", code, rOut.String(), rDiag.String())
 	}
 }
 

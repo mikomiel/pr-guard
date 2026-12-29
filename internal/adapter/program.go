@@ -107,9 +107,15 @@ func newProgram(stop context.Context, path string, base, override ProgramLimits)
 	if !programsSupported {
 		return nil, errors.New("a backend program needs Linux or macOS")
 	}
+	if !filepath.IsAbs(path) {
+		return nil, errors.New("a backend program path must be absolute")
+	}
 	info, err := os.Stat(path)
-	if err != nil || !filepath.IsAbs(path) || !info.Mode().IsRegular() {
-		return nil, errors.New("a backend program needs the absolute path of a regular file")
+	if err != nil {
+		return nil, errors.New("the backend program file cannot be found or read")
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("the backend program path must be a regular file")
 	}
 	programs, waits, err := resolveLimits(base, override)
 	if err != nil {
