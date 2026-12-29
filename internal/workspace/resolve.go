@@ -308,7 +308,7 @@ func (p *Publication) restore(ctx context.Context, git *gitcmd.Runner, repo gitc
 	if err := p.turn.write(); err != nil {
 		return err
 	}
-	mergeStep("abort-staged")
+	callMergeStep(ctx, "abort-staged")
 	before := stamps(repo.WorkTree, f.paths)
 	err = Apply(ctx, git, back)
 	untouched := false
@@ -333,7 +333,7 @@ func (p *Publication) restore(ctx context.Context, git *gitcmd.Runner, repo gitc
 		}
 		return err
 	}
-	mergeStep("restored")
+	callMergeStep(ctx, "restored")
 	after, err := readMove(ctx, git, repo, m)
 	if err != nil {
 		return err

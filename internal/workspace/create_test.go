@@ -158,6 +158,7 @@ func TestCreate(t *testing.T) {
 }
 
 func TestCreateRefused(t *testing.T) {
+	t.Parallel()
 	f := newCreate(t)
 	old := f.output(f.seed, "rev-parse", "main")
 	f.push()
@@ -186,17 +187,17 @@ func TestCreateRefused(t *testing.T) {
 }
 
 func TestCreateLimit(t *testing.T) {
+	t.Parallel()
 	f := newCreate(t)
 	f.setup.MaxWorkspaces = 2
-	defer func(old func() string) { newHandle = old }(newHandle)
 	random := newHandle
 	// Called between the count and the record: without a lock, all would count none.
-	newHandle = func() string { time.Sleep(500 * time.Millisecond); return random() }
+	ctx := withHooks(t.Context(), hooks{newHandle: func() string { time.Sleep(500 * time.Millisecond); return random() }})
 	var wg sync.WaitGroup
 	errs := make(chan error, 5)
 	for range cap(errs) {
 		wg.Go(func() {
-			_, err := f.create(t.Context(), "")
+			_, err := f.create(ctx, "")
 			errs <- err
 		})
 	}
@@ -224,6 +225,7 @@ func TestCreateLimit(t *testing.T) {
 }
 
 func TestCreateDamagedRecord(t *testing.T) {
+	t.Parallel()
 	f := newCreate(t)
 	handle, err := f.create(t.Context(), "")
 	f.do(err)
@@ -240,6 +242,7 @@ func TestCreateDamagedRecord(t *testing.T) {
 }
 
 func TestCreateKeepsWhatExisted(t *testing.T) {
+	t.Parallel()
 	f := newCreate(t)
 	_, err := f.create(t.Context(), "")
 	f.do(err)
@@ -254,16 +257,14 @@ func TestCreateKeepsWhatExisted(t *testing.T) {
 	records, err := store.Open(f.state, recordKind)
 	f.do(err)
 	defer records.Close()
-	lock, err := records.Lock("work-used")
-	f.do(err)
+	lock := mustLock(t, records, "work-used")
 	f.do(lock.Close())
 
-	defer func(old func() string) { newHandle = old }(newHandle)
 	before := f.names()
 	for taken, want := range map[string]error{"work-dir": errDirectory, "work-link": errDirectory,
 		"work-admin": errWorktree, "work-used": store.ErrTaken} {
-		newHandle = func() string { return taken }
-		f.refused(t.Context(), "", want)
+		ctx := withHooks(t.Context(), hooks{newHandle: func() string { return taken }})
+		f.refused(ctx, "", want)
 	}
 	if !slices.Equal(before, f.names()) {
 		t.Errorf("changed: %v", f.names())
@@ -277,13 +278,13 @@ func TestCreateKeepsWhatExisted(t *testing.T) {
 
 // The tip is the one of after the wait for another request of the repository.
 func TestCreateTipAfterWait(t *testing.T) {
+	t.Parallel()
 	f := newCreate(t)
 	locks, err := store.Open(f.state, "repositories")
 	f.do(err)
 	defer locks.Close()
 	for _, explicit := range []bool{false, true} {
-		turn, err := locks.Lock("sample")
-		f.do(err)
+		turn := mustLock(t, locks, "sample")
 		base := ""
 		if explicit {
 			base = f.output(f.seed, "rev-parse", "main")
@@ -308,6 +309,7 @@ func TestCreateTipAfterWait(t *testing.T) {
 }
 
 func TestCreateWorkspaceDirUnusable(t *testing.T) {
+	t.Parallel()
 	f := newCreate(t)
 	f.setup.WorkspaceDir = filepath.Join(f.setup.WorkspaceDir, "missing", "workspaces")
 	f.refused(t.Context(), "", errWorkspaceDir)
@@ -315,11 +317,11 @@ func TestCreateWorkspaceDirUnusable(t *testing.T) {
 
 // A removal that fails after it deleted the record leaves an unresolved one.
 func TestCreateRemovalFails(t *testing.T) {
+	t.Parallel()
 	f := newCreate(t)
-	defer func(old func(*store.Lock) error) { removeRecord = old }(removeRecord)
-	removeRecord = func(l *store.Lock) error { return errors.Join(l.Remove(), errors.New("sync failed")) }
+	ctx := withHooks(t.Context(), hooks{removeRecord: func(l *store.Lock) error { return errors.Join(l.Remove(), errors.New("sync failed")) }})
 	f.shim("exit 1")
-	f.refused(t.Context(), "", ErrUnresolved)
+	f.refused(ctx, "", ErrUnresolved)
 	records, err := filepath.Glob(f.state + "/workspaces/*.json")
 	f.do(err)
 	if len(records) != 1 || !f.record(strings.TrimSuffix(filepath.Base(records[0]), ".json")).Unresolved {
@@ -328,6 +330,7 @@ func TestCreateRemovalFails(t *testing.T) {
 }
 
 func TestCreateRemovesAfterFailure(t *testing.T) {
+	t.Parallel()
 	f := newCreate(t)
 	first, err := f.create(t.Context(), "")
 	f.do(err)
@@ -357,19 +360,17 @@ func TestCreateRemovesAfterFailure(t *testing.T) {
 	f.refused(ctx, "", context.Canceled)
 	unchanged("canceled")
 
-	defer func(limit time.Duration) { createLimit = limit }(createLimit)
-	createLimit = 3 * time.Second
-	f.refused(t.Context(), "", context.DeadlineExceeded)
+	limitCtx := withHooks(t.Context(), hooks{createLimit: 3 * time.Second})
+	f.refused(limitCtx, "", context.DeadlineExceeded)
 	unchanged("time limit")
 
 	// The limit covers the whole request, also the wait for another one.
 	locks, err := store.Open(f.state, "repositories")
 	f.do(err)
 	defer locks.Close()
-	turn, err := locks.Lock("sample")
-	f.do(err)
+	turn := mustLock(t, locks, "sample")
 	defer turn.Close()
-	ctx, cancel = context.WithTimeout(t.Context(), 30*time.Second)
+	ctx, cancel = context.WithTimeout(limitCtx, 30*time.Second)
 	defer cancel()
 	f.refused(ctx, "", context.DeadlineExceeded)
 	if ctx.Err() != nil {
@@ -380,6 +381,7 @@ func TestCreateRemovesAfterFailure(t *testing.T) {
 
 // What has the name after Git is not removed, and a link is not followed.
 func TestCreateUnresolved(t *testing.T) {
+	t.Parallel()
 	f := newCreate(t)
 	outside := t.TempDir()
 	keep := filepath.Join(outside, "keep")
@@ -465,6 +467,7 @@ func TestCreateKilled(t *testing.T) {
 }
 
 func TestCloneURL(t *testing.T) {
+	t.Parallel()
 	for _, base := range []string{"https://forge.example/git", "https://forge.example/git/"} {
 		if got := CloneURL(base, "owner/name"); got != "https://forge.example/git/owner/name.git" {
 			t.Error(got)
@@ -474,6 +477,7 @@ func TestCloneURL(t *testing.T) {
 
 // A damaged record of a publication refuses writes and is not overwritten.
 func TestDamagedPublication(t *testing.T) {
+	t.Parallel()
 	f := newCreate(t)
 	handle, err := f.create(t.Context(), "")
 	f.do(err)
@@ -481,8 +485,7 @@ func TestDamagedPublication(t *testing.T) {
 	records, err := store.Open(f.state, recordKind)
 	f.do(err)
 	defer records.Close()
-	lock, err := records.Lock(handle)
-	f.do(err)
+	lock := mustLock(t, records, handle)
 	entry.Publication = &Pending{Request: contract.PublishRequest{ExpectedTip: "absent", Snapshot: "s"}}
 	f.do(lock.Write(recordVersion, entry))
 	f.do(lock.Close())
