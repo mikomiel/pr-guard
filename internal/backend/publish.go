@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/mikomiel/pr-guard/internal/config"
@@ -306,6 +308,44 @@ func sameRequest(a, b contract.PublishRequest) bool {
 	return reflect.DeepEqual(a, b)
 }
 
+func validateInputs(declared []config.Input, supplied map[string]any) contract.Response {
+	byName := make(map[string]config.Input, len(declared))
+	for _, in := range declared {
+		byName[in.Name] = in
+	}
+	for _, name := range slices.Sorted(maps.Keys(supplied)) {
+		in, ok := byName[name]
+		if !ok {
+			res := refusal(contract.InvalidValue, "inputs", "The preview has no input with one of these names.")
+			res.Outcome = contract.Invalid
+			return res
+		}
+		v, msg := supplied[name], ""
+		_, isAny := v.([]any)
+		_, isStr := v.([]string)
+		_, isOne := v.(string)
+		if in.Many && !isAny && !isStr {
+			msg = "Input " + name + " expects a list of strings."
+		} else if !in.Many && !isOne {
+			msg = "Input " + name + " expects one string."
+		}
+		if msg != "" {
+			return contract.Response{Outcome: contract.Invalid, Reason: contract.InvalidValue, Field: "inputs",
+				Problems: &[]contract.ProblemEntry{{Field: name, Message: msg}}}
+		}
+	}
+	var missing []contract.ProblemEntry
+	for _, in := range declared {
+		if in.Required && supplied[in.Name] == nil {
+			missing = append(missing, contract.ProblemEntry{Field: in.Name, Message: "Input " + in.Name + " is required."})
+		}
+	}
+	if len(missing) > 0 {
+		return contract.Response{Outcome: contract.Refused, Reason: contract.RequirementsNotMet, Problems: &missing}
+	}
+	return contract.Response{}
+}
+
 // pulls returns the pull requests of the branch of the workspace.
 func (p *publisher) pulls(ctx context.Context) ([]forge.Pull, error) {
 	return p.reader.Pulls(ctx, p.repository.Repository, p.delivery.Branch, p.repository.TargetBranch)
@@ -393,13 +433,13 @@ func (p *publisher) identity() publish.Identity {
 
 // publishNew makes the commit of the named files and delivers it.
 func (p *publisher) publishNew(ctx context.Context) contract.Response {
-	switch {
-	case p.shadowed:
+	if p.shadowed {
 		return notSent(publish.ErrShadowed)
-	case p.req.Inputs != nil: // The preview of this backend has none.
-		res := refusal(contract.InvalidValue, "inputs", "The preview has no input with one of these names.")
-		res.Outcome = contract.Invalid
+	}
+	if res := validateInputs(p.repository.Inputs, p.req.Inputs); res.Outcome != "" {
 		return res
+	}
+	switch {
 	case p.req.Title == "":
 		return refusal(contract.RequirementsNotMet, "title", "A new commit needs a title.")
 	// A text command writes the title, and Write refuses a long one.

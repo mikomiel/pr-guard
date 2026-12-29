@@ -77,12 +77,7 @@ func reportInputs(declared []config.Input) []contract.Input {
 		if list, ok := value.([]string); ok {
 			value = slices.Clone(list)
 		}
-		out[i] = contract.Input{
-			Name:        in.Name,
-			Description: in.Description,
-			Required:    in.Required,
-			Value:       value,
-		}
+		out[i] = contract.Input{Name: in.Name, Description: in.Description, Required: in.Required, Value: value}
 	}
 	return out
 }

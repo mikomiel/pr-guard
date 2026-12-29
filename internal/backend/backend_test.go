@@ -118,39 +118,23 @@ func TestServeCanceledRead(t *testing.T) {
 func TestServeClient(t *testing.T) {
 	old := reads[contract.Lanes]
 	t.Cleanup(func() { reads[contract.Lanes] = old })
-	var gotClient string
+	var got string
 	reads[contract.Lanes] = func(_ context.Context, _ *config.Config, req request) (contract.Response, error) {
-		gotClient = req.Client
+		got = req.Client
 		return contract.Response{Outcome: contract.OK, Data: contract.LaneList{Repositories: []string{}, Lanes: []contract.Lane{}}}, nil
 	}
 	cfg := &config.Config{Repositories: []config.Repository{{Alias: "alpha"}}}
 	maxValid := strings.Repeat("~", 100)
-	for _, tc := range []struct{ name, raw, want string }{
-		{"valid", `"example-agent"`, "example-agent"},
-		{"max printable ascii", `"` + maxValid + `"`, maxValid},
-		{"absent", "", ""},
-		{"null", "null", ""},
-		{"control char", `"bad\nname"`, ""},
-		{"tab", `"bad\tname"`, ""},
-		{"del", `"bad\u007fname"`, ""},
-		{"non-ascii", `"café"`, ""},
-		{"too long", `"` + strings.Repeat("a", 101) + `"`, ""},
+	for _, tc := range []struct{ raw, want string }{
+		{`,"client":"example-agent"`, "example-agent"}, {`,"client":"` + maxValid + `"`, maxValid},
+		{"", ""}, {`,"client":null`, ""}, {`,"client":"bad\nname"`, ""}, {`,"client":"bad\tname"`, ""},
+		{`,"client":"bad\u007fname"`, ""}, {`,"client":"café"`, ""}, {`,"client":"` + strings.Repeat("a", 101) + `"`, ""},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			gotClient = "sentinel"
-			body := `{"version":1,"operation":"lanes","arguments":{}`
-			if tc.raw != "" {
-				body += `,"client":` + tc.raw
-			}
-			body += `}`
-			var out bytes.Buffer
-			if err := Serve(cfg, strings.NewReader(body), &out, watch); err != nil {
-				t.Fatalf("unexpected err: %v", err)
-			}
-			if gotClient != tc.want {
-				t.Fatalf("client=%q, want %q", gotClient, tc.want)
-			}
-		})
+		got = "sentinel"
+		var out bytes.Buffer
+		if err := Serve(cfg, strings.NewReader(`{"version":1,"operation":"lanes","arguments":{}`+tc.raw+`}`), &out, watch); err != nil || got != tc.want {
+			t.Errorf("%q: got=%q want=%q err=%v", tc.raw, got, tc.want, err)
+		}
 	}
 	for _, body := range []string{
 		`{"version":1,"client":123,"operation":"lanes","arguments":{}}`,
@@ -164,16 +148,17 @@ func TestServeClient(t *testing.T) {
 		}
 	}
 	reads[contract.Lanes] = old
-	t.Run("grants no authorization", func(t *testing.T) {
+	const req = `{"version":1,"client":"example-agent","operation":"lanes","arguments":{}}`
+	for name, tc := range map[string]struct {
+		cfg  *config.Config
+		want string
+	}{
+		"nil cfg":           {nil, `"reason":"backend_unavailable"`},
+		"missing principal": {&config.Config{StateDir: t.TempDir(), Repositories: cfg.Repositories}, `"outcome":"refused"`},
+	} {
 		var out bytes.Buffer
-		const req = `{"version":1,"client":"example-agent","operation":"lanes","arguments":{}}`
-		if err := Serve(nil, strings.NewReader(req), &out, watch); err != nil || !strings.Contains(out.String(), `"reason":"backend_unavailable"`) {
-			t.Fatalf("nil cfg: out=%q err=%v", out.String(), err)
+		if err := Serve(tc.cfg, strings.NewReader(req), &out, watch); err != nil || !strings.Contains(out.String(), tc.want) {
+			t.Errorf("%s: out=%q err=%v", name, out.String(), err)
 		}
-		out.Reset()
-		noPrincipal := &config.Config{StateDir: t.TempDir(), Repositories: []config.Repository{{Alias: "alpha"}}}
-		if err := Serve(noPrincipal, strings.NewReader(req), &out, watch); err != nil || !strings.Contains(out.String(), `"outcome":"refused"`) {
-			t.Fatalf("missing principal: out=%q err=%v", out.String(), err)
-		}
-	})
+	}
 }

@@ -453,9 +453,8 @@ func TestPreviewLongProblem(t *testing.T) {
 
 func TestPreviewDeclaredInputs(t *testing.T) {
 	_, cfg, _, argument, _ := lane(t)
-	raw := call(t, cfg, "one", "preview", argument)
-	if strings.Contains(raw, `"inputs"`) {
-		t.Fatalf("unexpected inputs key when none declared: %s", raw)
+	if raw := call(t, cfg, "one", "preview", argument); strings.Contains(raw, `"inputs"`) {
+		t.Fatalf("unexpected inputs key: %s", raw)
 	}
 	cfg.Repositories[0].Inputs = []config.Input{
 		{Name: "risk", Description: "What can go wrong.", Required: true, Value: "low"},
@@ -471,15 +470,42 @@ func TestPreviewDeclaredInputs(t *testing.T) {
 	if !reflect.DeepEqual(report.Inputs, want) {
 		t.Fatalf("inputs=%+v, want %+v", report.Inputs, want)
 	}
-	// Verify reportInputs clones []string so callers cannot mutate config state.
-	cloned := reportInputs(cfg.Repositories[0].Inputs)
-	clonedList, ok := cloned[1].Value.([]string)
+	clonedList, ok := reportInputs(cfg.Repositories[0].Inputs)[1].Value.([]string)
 	if !ok {
-		t.Fatalf("cloned value type=%T, want []string", cloned[1].Value)
+		t.Fatal("cloned value is not []string")
 	}
 	clonedList[0] = "changed"
-	origList, ok := cfg.Repositories[0].Inputs[1].Value.([]string)
-	if !ok || origList[0] != "core" {
+	if origList, ok := cfg.Repositories[0].Inputs[1].Value.([]string); !ok || origList[0] != "core" {
 		t.Fatalf("config slice mutated: %+v", cfg.Repositories[0].Inputs[1].Value)
 	}
+}
+
+func TestPreviewToPublishInputs(t *testing.T) {
+	f := newPublishing(t)
+	f.configuration += "\n[[repositories.inputs]]\nname=\"risk\"\ndescription=\"What can go wrong.\"\nrequired=true\n" +
+		"[[repositories.inputs]]\nname=\"areas\"\ndescription=\"Affected areas.\"\nmany=true\n"
+	rep := reported(t, f.loaded(), "one", `{"handle":"`+f.handle+`"}`)
+	if want := []contract.Input{{Name: "risk", Description: "What can go wrong.", Required: true}, {Name: "areas", Description: "Affected areas."}}; !reflect.DeepEqual(rep.Inputs, want) {
+		t.Fatalf("preview inputs=%+v, want %+v", rep.Inputs, want)
+	}
+	base := contract.PublishRequest{Handle: f.handle, Base: rep.Base, ExpectedTip: rep.Tip, Snapshot: rep.Snapshot,
+		Paths: []string{"a.txt"}, Title: "Add a file", Body: "Because."}
+	with := func(inputs map[string]any) contract.PublishRequest { r := base; r.Inputs = inputs; return r }
+	for _, tc := range []struct {
+		inputs map[string]any
+		want   []string
+	}{
+		{map[string]any{"other": "x"}, []string{`"invalid_value","field":"inputs"`, "no input with one of these names"}},
+		{map[string]any{"risk": "low", "areas": "core"}, []string{`"invalid_value","field":"inputs"`, `"field":"areas"`, "expects a list of strings"}},
+		{map[string]any{"risk": []any{"low"}}, []string{`"invalid_value","field":"inputs"`, `"field":"risk"`, "expects one string"}},
+		{nil, []string{`"requirements_not_met"`, `"field":"risk"`, "Input risk is required."}},
+		{map[string]any{"areas": []any{"core"}}, []string{`"requirements_not_met"`, `"field":"risk"`, "Input risk is required."}},
+	} {
+		f.nothing(f.publish("one", with(tc.inputs)), tc.want...)
+	}
+	valid := with(map[string]any{"risk": "low", "areas": []any{"core", "docs"}})
+	f.stop("committed", valid)
+	done := finishing(valid)
+	done.Inputs = nil
+	f.published(f.publish("one", done))
 }
