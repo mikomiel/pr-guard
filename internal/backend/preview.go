@@ -29,22 +29,22 @@ func preview(ctx context.Context, cfg *config.Config, req request) (contract.Res
 		return contract.Response{}, errRequest
 	}
 	if cfg.StateDir == "" || !cfg.HasWorkspaceDir() || cfg.Principal == "" {
-		return refuse("preview needs state_dir, workspace_dir and principal"), nil
+		return refuseCtx(ctx, "preview needs state_dir, workspace_dir and principal"), nil
 	}
 	git, err := newGit()
 	if err != nil {
-		return refuse(err.Error()), nil
+		return refuseCtx(ctx, err.Error()), nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, readLimit)
+	ctx, cancel := context.WithTimeout(ctx, getReadLimit(ctx))
 	defer cancel()
 	view, err := workspace.LookIn(cfg.StateDir, workspaceRoots(cfg), cfg.Principal, args.Handle)
 	if err != nil {
-		return refusedPreview(err), nil
+		return refusedPreview(ctx, err), nil
 	}
 	// Without its entry the checks are not known, and none would look like no gap.
 	repository, missing := find(cfg, view.Repository)
 	if missing != nil {
-		return refuse("the repository of the workspace is not configured"), nil
+		return refuseCtx(ctx, "the repository of the workspace is not configured"), nil
 	}
 	// Settling reads the remote branch already.
 	tip, read, _ := settleFirst(ctx, cfg, repository, git, view)
@@ -53,16 +53,16 @@ func preview(ctx context.Context, cfg *config.Config, req request) (contract.Res
 	}
 	report, err := view.Report(ctx, git, tip, repository.Checks)
 	if err != nil {
-		return refusedPreview(err), nil
+		return refusedPreview(ctx, err), nil
 	}
 	report.Inputs = reportInputs(repository.Inputs)
 	res := contract.Response{Version: req.Version, Outcome: contract.OK, Data: report}
 	// The adapter drops a larger reply and reports the read as uncertain.
 	if reply, err := json.Marshal(res); err != nil || len(reply) >= maxRequest { // Serve adds a newline.
-		return refusedPreview(errTooLarge), nil
+		return refusedPreview(ctx, errTooLarge), nil
 	}
 	if err := view.Renew(req.Session); err != nil {
-		tell("the lease of the workspace is not renewed") // The report still holds.
+		tellCtx(ctx, "the lease of the workspace is not renewed") // The report still holds.
 	}
 	return res, nil
 }
@@ -89,27 +89,28 @@ func remoteTip(ctx context.Context, cfg *config.Config, repository config.Reposi
 	view *workspace.View) (string, workspace.Remote) {
 	var none workspace.Remote
 	if cfg.Forge == nil {
-		tell("the forge is not configured")
+		tellCtx(ctx, "the forge is not configured")
 		return "", none
 	}
-	ctx, cancel := context.WithTimeout(ctx, tipLimit)
+	limit := getTipLimit(ctx)
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	token, err := secret.Read(ctx, cfg.Forge.Token)
 	if err != nil {
-		tell("cannot read the token")
+		tellCtx(ctx, "cannot read the token")
 		return "", none
 	}
 	remote := workspace.Remote{Alias: repository.Alias, URL: workspace.CloneURL(cfg.Forge.URL, repository.Repository),
 		Branch: repository.TargetBranch, Token: token}
-	tip, _, err := remote.Tip(ctx, git, view.Clone, workspace.Branch(view.Handle), tipLimit)
+	tip, _, err := remote.Tip(ctx, git, view.Clone, workspace.Branch(view.Handle), limit)
 	if err != nil {
-		tell("cannot read the remote branch")
+		tellCtx(ctx, "cannot read the remote branch")
 		return "", none
 	}
 	return tip, remote
 }
 
-func refusedPreview(err error) contract.Response {
+func refusedPreview(ctx context.Context, err error) contract.Response {
 	var refusal workspace.Refusal
 	switch {
 	case errors.As(err, &refusal):
@@ -127,5 +128,5 @@ func refusedPreview(err error) contract.Response {
 	case errors.Is(err, gitcmd.ErrIndexLocked):
 		return contract.Response{Outcome: contract.Refused, Reason: contract.Busy}
 	}
-	return answer(nil, err)
+	return answerCtx(ctx, nil, err)
 }
