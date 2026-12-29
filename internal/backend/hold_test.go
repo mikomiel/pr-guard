@@ -39,7 +39,16 @@ const (
 
 func newHolding(t *testing.T) *holding {
 	t.Helper()
-	f := &holding{publishing: newPublishing(t), result: "success"}
+	return initHolding(newPublishing(t))
+}
+
+func newParallelHolding(t *testing.T) *holding {
+	t.Helper()
+	return initHolding(newParallelPublishing(t))
+}
+
+func initHolding(pub *publishing) *holding {
+	f := &holding{publishing: pub, result: "success"}
 	f.configuration = strings.Replace(f.configuration, "[forge]\n", "[forge]\nhold_label = \""+holdLabel+"\"\n", 1) +
 		"required_checks = [\"test\"]\n"
 	f.published(f.publish("one", f.request()))
@@ -164,7 +173,7 @@ func (f *holding) serve(w http.ResponseWriter, r *http.Request, path string) boo
 
 func (f *holding) ask(session, operation, arguments string) string {
 	f.t.Helper()
-	got := call(f.t, f.loaded(), session, operation, arguments)
+	got := f.call(f.loaded(), session, operation, arguments)
 	if strings.Contains(got, writeMarker) || strings.Contains(got, f.root) || strings.Contains(got, f.url) {
 		f.t.Error("the reply shows too much:", got)
 	}
@@ -206,7 +215,8 @@ func (f *holding) done(on bool, writes ...string) {
 }
 
 func TestHold(t *testing.T) {
-	f := newHolding(t)
+	t.Parallel()
+	f := newParallelHolding(t)
 	want(t, f.state(), `"next_step":"ask_maintainer"`)
 	f.setLease(f.handle, -1)
 	got := f.hold("Wait for the release.")
@@ -215,7 +225,7 @@ func TestHold(t *testing.T) {
 	if len(f.comments) != 1 || !strings.HasSuffix(f.comments[0], "Reason: Wait for the release.") {
 		t.Fatalf("comments %q", f.comments)
 	}
-	want(t, call(t, f.loaded(), "two", "claim", `{"handle":"`+f.handle+`"}`), `"held"`) // The lease is new.
+	want(t, f.call(f.loaded(), "two", "claim", `{"handle":"`+f.handle+`"}`), `"held"`) // The lease is new.
 	if again := holdID(t, f.hold("Another reason.")); again != id {
 		t.Error("a second hold", again)
 	}
@@ -256,7 +266,8 @@ func TestHold(t *testing.T) {
 // Each dropped reply and repeated request leaves one hold and no other write
 // than the hold, its label and its reason.
 func TestHoldDroppedReplies(t *testing.T) {
-	f := newHolding(t)
+	t.Parallel()
+	f := newParallelHolding(t)
 	f.lose = "comment"
 	id := holdID(t, f.hold(""))
 	f.done(true, "comment", "add")
@@ -303,7 +314,8 @@ func TestHoldDroppedReplies(t *testing.T) {
 }
 
 func TestHoldRefused(t *testing.T) {
-	f := newHolding(t)
+	t.Parallel()
+	f := newParallelHolding(t)
 	good := f.configuration
 	refused := func(got string, parts ...string) {
 		t.Helper()
