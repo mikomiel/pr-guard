@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"slices"
 	"strconv"
 
@@ -37,7 +38,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), stopSignals()...)
 	context.AfterFunc(ctx, stop) // A second signal ends the adapter at once.
-	if args, program, err := backendOption(ctx, os.Args[1:]); err == nil && program != nil && len(args) == 1 && args[0] == "mcp" {
+	if args, program, err, badConfig := backendOption(ctx, os.Args[1:]); err == nil && badConfig == nil && program != nil && len(args) == 1 && args[0] == "mcp" {
 		if err := serveProgram(ctx, program); err != nil {
 			fmt.Fprintln(os.Stderr, "MCP session failed")
 			os.Exit(1)
@@ -50,7 +51,7 @@ func main() {
 }
 
 func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer, backend contract.Backend) int {
-	args, program, badBackend := backendOption(ctx, args)
+	args, program, badBackend, badConfig := backendOption(ctx, args)
 	server := adapter.NewServer
 	if program != nil {
 		program.Failures = stderr
@@ -70,6 +71,18 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 	switch {
 	case badBackend != nil:
 		problem = badBackend.Error() + helpHint
+	case badConfig != nil && len(args) == 1 && (args[0] == "mcp" || args[0] == "tools"):
+		res.Outcome = contract.Refused
+		result, problem = map[string]contract.Outcome{"outcome": contract.Refused}, badConfig.Error()
+	case badConfig != nil && len(args) == 1 && args[0] == "doctor":
+		c, _ := inspect(ctx, adapter.NewServer())
+		d := diagnosis{
+			Response: contract.Response{Version: contract.Version, Outcome: contract.Refused, Reason: contract.BackendUnavailable},
+			Build:    c.build, Go: runtime.Version(), Contract: contract.Version, Protocols: c.protocols,
+			Backend: "program",
+			Checks:  map[string]contract.Outcome{"mcp_server": contract.Refused, "backend_read": contract.Refused},
+		}
+		res, result, problem = d.Response, d, badConfig.Error()
 	case len(args) == 1 && args[0] == "version":
 		result = map[string]any{"name": "pr-guard", "version": adapter.BuildVersion(), "contract_version": contract.Version}
 		res.Outcome = contract.OK
@@ -102,8 +115,13 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 			break
 		}
 		op := contract.Operation(args[len(args)-1])
-		if !knownRead(op) {
+		if version == contract.Version && !knownRead(op) {
 			problem = "unknown operation" + helpHint
+		}
+		if badConfig != nil {
+			backend = func(context.Context, contract.Request) contract.Response {
+				return contract.Response{Version: contract.Version, Outcome: contract.Refused, Reason: contract.BackendUnavailable}
+			}
 		}
 		res = readCLI(ctx, in, backend, version, op)
 		result = res

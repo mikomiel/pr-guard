@@ -480,9 +480,16 @@ func TestNewBuiltInWithLimits(t *testing.T) {
 	if err := os.WriteFile(emptyPath, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	p, err = NewBuiltInWithLimits(t.Context(), emptyPath, ProgramLimits{MaxPrograms: 20, MaxWaits: 10})
+	if _, err := NewBuiltInWithLimits(t.Context(), emptyPath, ProgramLimits{MaxPrograms: 20, MaxWaits: 10}); err == nil || !strings.Contains(err.Error(), "key version is missing") {
+		t.Fatalf("empty config: %v", err)
+	}
+	minimalPath := filepath.Join(dir, "minimal.toml")
+	if err := os.WriteFile(minimalPath, []byte("version = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err = NewBuiltInWithLimits(t.Context(), minimalPath, ProgramLimits{MaxPrograms: 20, MaxWaits: 10})
 	if err != nil || cap(p.slots) != 20 || cap(p.waits) != 10 {
-		t.Fatalf("empty config with overrides: err=%v, slots=%d, waits=%d", err, cap(p.slots), cap(p.waits))
+		t.Fatalf("minimal config with overrides: err=%v, slots=%d, waits=%d", err, cap(p.slots), cap(p.waits))
 	}
 }
 

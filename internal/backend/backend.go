@@ -71,7 +71,10 @@ var pushes = []contract.Operation{contract.OpPublish, contract.OpRefresh, contra
 // cfg, which is nil if the file cannot be used. Those that push are left out
 // while no repository has a secret_scan.
 func Workspace(cfg *config.Config) []contract.Operation {
-	choice := cfg != nil && slices.ContainsFunc(cfg.Repositories, func(r config.Repository) bool { return r.SecretScan != "" })
+	if cfg == nil || (cfg.Forge != nil && !forge.CanWrite(cfg.Forge.Kind)) {
+		return nil
+	}
+	choice := slices.ContainsFunc(cfg.Repositories, func(r config.Repository) bool { return r.SecretScan != "" })
 	return slices.DeleteFunc(slices.Sorted(maps.Keys(workspaces)), func(op contract.Operation) bool {
 		return !choice && slices.Contains(pushes, op)
 	})
