@@ -94,7 +94,7 @@ func TestRepositoriesAndLimits(t *testing.T) {
 		{Example, "status", `{"pull_request":1,"repository":"alpha"}`, "refused: not_found (repository)"},
 		{Example, "status", `{"pull_request":2,"repository":"example"}`, "refused: not_found (pull_request)"},
 		{Example, "lanes", `{"repository":"alpha"}`, "refused: not_found (repository)"},
-		{Example, "wait_event", `{"pull_request":1,"after":2,"timeout_ms":1}`, "refused: unknown_cursor (after)"},
+		{Example, "wait_event", `{"pull_request":1,"after":2,"timeout_ms":1}`, "refused: unknown_cursor (after). " + refusedHints[contract.UnknownCursor]},
 		{Example, "wait_event", `{"pull_request":1,"after":0,"timeout_ms":30001}`, "invalid_request: invalid_value (timeout_ms)"},
 		{Example, "wait_event", `{"pull_request":1,"after":0,"timeout_ms":1,"until":"settled"}`, `"cursor":0,"event":"timeout",`},
 		{one, "wait_event", `{"pull_request":1,"after":3,"timeout_ms":7200000,"until":"settled"}`, `"cursor":3,"event":"settled",`},
@@ -140,7 +140,7 @@ func describe(t reflect.Type) map[string]any {
 			}
 			name, option, _ := strings.Cut(f.Tag.Get("json"), ",")
 			properties[name] = describe(f.Type)
-			if text := f.Tag.Get("jsonschema"); text != "" {
+			if text := f.Tag.Get("jsonschema"); text != "" && keepDescription(text) {
 				properties[name].(map[string]any)["description"] = text
 			}
 			if option == "" {

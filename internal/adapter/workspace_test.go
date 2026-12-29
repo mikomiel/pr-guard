@@ -192,7 +192,7 @@ func TestClaimAfterReconnect(t *testing.T) {
 	if _, data := callTool(t, ctx, old, "claim", args); !strings.Contains(data, `"taken_over":false`) {
 		t.Errorf("claim by the holder: %s", data)
 	}
-	if text, _ := callTool(t, ctx, cs, "claim", args); text != "refused: held" {
+	if text, _ := callTool(t, ctx, cs, "claim", args); text != "refused: held. "+refusedHints[contract.Held] {
 		t.Errorf("claim before the first connection ends: %q", text)
 	}
 	for ss := range server.Sessions() {
