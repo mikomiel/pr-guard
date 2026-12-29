@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Run the actual entry point in a child with the test binary's race instrumentation.
@@ -131,4 +135,63 @@ func TestStdio(t *testing.T) {
 	testCall("wait_event", `{"pull_request":1,"after":0,"timeout_ms":5,"until":"settled"}`, `{"synthetic":true,"repository":"example","pull_request":1,"head":"`+head+`","cursor":0,"event":"timeout"}`)
 	// A read never consumes the event, even after a timeout.
 	testCall("wait_event", wait, cases["wait_event"].want)
+}
+
+func TestMCPProtocolRevisions(t *testing.T) {
+	for _, rev := range []string{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"} {
+		t.Run(rev, func(t *testing.T) {
+			if rev == "2026-07-28" {
+				p := startPeer(t, "mcp", true)
+				p.send(3, "tools/list", nil)
+				if got := p.read(3, "").Result.Tools; len(got) != len(cases) {
+					t.Fatalf("tools: %d, want %d", len(got), len(cases))
+				}
+				p.send(4, "tools/call", map[string]any{"name": "status", "arguments": map[string]any{"pull_request": 1}})
+				if r := p.read(4, "").Result; r.IsError || r.Data["conclusion"] != "success" {
+					t.Fatalf("status: %+v", r)
+				}
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			cmd := exec.CommandContext(ctx, os.Args[0], "mcp")
+			in, err := cmd.StdinPipe()
+			if err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			out, err := cmd.StdoutPipe()
+			if err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				in.Close()
+				if err := cmd.Wait(); err != nil {
+					t.Error(err)
+				}
+				cancel()
+			})
+			p := &peer{t: t, in: in, out: bufio.NewScanner(out)}
+			p.send(1, "initialize", map[string]any{
+				"protocolVersion": rev, "capabilities": map[string]any{},
+				"clientInfo": map[string]string{"name": "example", "version": "1"},
+			})
+			if r := p.read(1, ""); r.Result.Protocol != rev {
+				t.Fatalf("negotiated %q, want %q", r.Result.Protocol, rev)
+			}
+			p.send(0, "notifications/initialized", nil)
+			p.send(2, "tools/list", nil)
+			if got := p.read(2, "").Result.Tools; len(got) != len(cases) {
+				t.Fatalf("tools: %d, want %d", len(got), len(cases))
+			}
+			p.send(3, "tools/call", map[string]any{"name": "status", "arguments": map[string]any{"pull_request": 1}})
+			if r := p.read(3, "").Result; r.IsError || r.Data["conclusion"] != "success" {
+				t.Fatalf("status: %+v", r)
+			}
+		})
+	}
 }

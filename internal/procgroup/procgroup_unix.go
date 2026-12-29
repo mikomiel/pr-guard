@@ -114,6 +114,9 @@ func Run(cmd *exec.Cmd, grace time.Duration) (stopped bool, err error) {
 		p.w.Close()
 		go func(p *pipe) {
 			_, err := io.Copy(p.orig, p.r)
+			if err != nil {
+				p.r.Close()
+			}
 			p.done <- err
 		}(p)
 	}
@@ -137,6 +140,9 @@ func Run(cmd *exec.Cmd, grace time.Duration) (stopped bool, err error) {
 			copyErr = cmp.Or(copyErr, cerr)
 		}
 		p.r.Close()
+	}
+	if copyErr != nil && !errors.Is(copyErr, exec.ErrWaitDelay) {
+		return !deadline.IsZero(), copyErr
 	}
 	return !deadline.IsZero(), cmp.Or(err, copyErr)
 }
