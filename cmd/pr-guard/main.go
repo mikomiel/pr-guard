@@ -15,6 +15,7 @@ import (
 
 	"github.com/mikomiel/pr-guard/internal/adapter"
 	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/plugin"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -87,6 +88,18 @@ func runCLI(ctx context.Context, args []string, in io.Reader, out, stderr io.Wri
 	case len(args) == 1 && (args[0] == "version" || args[0] == "--version"):
 		result = map[string]any{"name": "pr-guard", "version": adapter.BuildVersion(), "contract_version": contract.Version}
 		res.Outcome = contract.OK
+	case len(args) > 0 && args[0] == "skill":
+		if len(args) != 1 {
+			problem = "unexpected argument" + helpHint
+			break
+		}
+		if _, err := io.WriteString(out, plugin.Skill); err != nil {
+			fmt.Fprintln(stderr, "pr-guard: output failed")
+			return 4
+		}
+		return 0
+	case len(args) > 0 && args[0] == "install-skill":
+		result, res.Outcome, problem = installSkill(args[1:])
 	case len(args) == 1 && args[0] == "doctor":
 		if program != nil {
 			program.Stderr = stderr
