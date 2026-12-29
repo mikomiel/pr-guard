@@ -1,7 +1,7 @@
 # Command line
 
 [Install](../README.md#install) or [build](../README.md#build) the executable first.
-`version`, `doctor`, `tools` and `read` write JSON to stdout and diagnostics to stderr.
+`version`, `doctor`, `tools`, `read`, `config check` and `cleanup` write JSON to stdout and diagnostics to stderr.
 
 | Command | Result |
 | --- | --- |
@@ -223,8 +223,9 @@ uses the workspace. No other connection can claim it then.
   To read it, `preview` needs `[forge]` and the read token, and waits at most 30
   seconds. Without an answer, the report has no `tip`.
 - `requirements` has each name of `checks` of the repository as `missing`, because
-  `preview` runs no [check](#checks). Without such names it is empty. There are no
-  `inputs`. A repository that is no longer configured gives `backend_unavailable`.
+  `preview` runs no [check](#checks). Without such names it is empty. It includes any
+  `inputs` declared in `[[repositories.inputs]]` (and omits `inputs` when none are
+  declared). A repository that is no longer configured gives `backend_unavailable`.
 - Commit nothing by hand in a workspace: `publish` and `refresh` then answer
   `requirements_not_met`, also after a checkout or a merge by hand. `changes` compares with
   `HEAD`, so it does not show what is in that commit. The first of the `requirements` is
@@ -283,7 +284,8 @@ secret_scan = "secrets"
 - Author and committer are the `principal`, with the address
   `<principal>@pr-guard.invalid`. The commit message is the title, with the body below it.
   No commit hook of the repository runs, and the commit is not signed.
-- The title has at most 255 bytes. There are no `inputs`.
+- The title has at most 255 bytes. Any `inputs` declared in `[[repositories.inputs]]`
+  are validated for name, type and required values.
 - With a [text command](#text-command), the command writes the message, the title and
   the description, and writes the description again for each new head.
 - Every [check](#checks) runs once before the commit becomes the `HEAD` of the
@@ -347,8 +349,9 @@ when it pushes.
   Git could merge it alone or it was not in conflict before): edit it, delete it, or name
   it in `keep`.
 - Earlier resolutions stay in the private clone, as trees below
-  `refs/pr-guard/resolution/<handle>/`. pr-guard never pushes these refs, and only
-  [`retire`](#retire) deletes them. To read one, run
+  `refs/pr-guard/resolution/<handle>/`. pr-guard never pushes these refs, and both
+  [`retire`](#retire) and [`cleanup`](#clean-up-landed-workspaces) delete them when
+  removing a workspace. To read one, run
   `git for-each-ref refs/pr-guard/resolution/<handle>` and `git show <ref>:<path>`.
 - That move is refused with `requirements_not_met` and changes nothing if there are
   several merge bases, if an edited file is above 100 MiB, if an edited file collides
@@ -513,8 +516,10 @@ the pull request has closed, only `abort` works. Then call `retire` again.
 Without `discard`, an unfinished publication gives `unresolved`, unless its commit is on
 the remote branch or has landed in the target branch. Finish it with `publish` first. If
 the pull request of the workspace has already closed and none is open, `publish` refuses to
-push or open a new pull request, so give the unpushed commit up with `discard` (or reset
-`HEAD` to its parent and call `publish` with empty `paths`). That
+push or open a new pull request, so give the unpushed commit up with `discard` (or run
+`git reset --soft` to its parent and call `publish` with empty `paths`; resetting leaves
+the unpushed commit in the workspace reflog, so retiring without publishing still requires
+`discard`). That
 holds also if you have moved `HEAD` away from the commit: `publish` with empty `paths` then
 closes the publication without it. If Git no longer has the recorded commit, and neither
 branch brings it back, `publish` answers `unresolved`, `claim` and `preview` still work,
@@ -667,9 +672,11 @@ a linked worktree has an unfinished Git operation). With
 abandoned unstarted workspaces at least `N` seconds old whose remote branch is
 absent, with no open pull request and no extra commits beyond `Base`.
 
-It removes a workspace only when it has at least one commit of its own that has
-landed in `target_branch` (as an ancestor or with the same result), and when any
-commits on the remote branch of the workspace ahead of `HEAD` have landed too.
+By default, it removes a workspace only when it has at least one commit of its own that
+has landed in `target_branch` (as an ancestor or with the same result), and when any
+commits on the remote branch of the workspace ahead of `HEAD` have landed too (with
+`--unstarted-max-age-seconds N`, it also removes clean abandoned unstarted workspaces
+at least `N` seconds old that have no own commits, remote branch or open pull request).
 An unlanded commit that a ref of the private clone still holds (for example, an
 earlier commit saved on a branch in the clone, or `refs/stash`) does not keep
 the workspace once `HEAD` and the remote branch have landed; nothing is lost and
@@ -679,7 +686,8 @@ the workspace once `HEAD` and the remote branch have landed; nothing is lost and
 
 It keeps a workspace when:
 
-- it has no commit of its own, or its work has not landed in `target_branch`;
+- it has no commit of its own (unless `--unstarted-max-age-seconds` applies), or its
+  work has not landed in `target_branch`;
 - it has uncommitted changes (including ones that `git status` hides), a commit
   that exists only in this workspace (not in `target_branch`, on its remote branch,
   or in a ref of the private clone, including commits named only by its reflog,
@@ -698,7 +706,9 @@ It keeps a workspace when:
 Each workspace is locked, read again and checked before removal, and checked again
 under its lock after moving the directory out of place. If a run is killed, run
 `cleanup` again to finish an interrupted cleanup removal or restore the workspace
-and decide again. An interrupted `retire` stays unresolved and is left for
+and decide again. Once cleanup has committed deletion by moving a verified clean
+landed workspace to `.<handle>.removing`, recovery finishes removing it even if a new
+lease was acquired in between. An interrupted `retire` stays unresolved and is left for
 `retire`.
 
 `cleanup` writes JSON to stdout with `outcome`, `removed` (each removed
@@ -824,8 +834,10 @@ backend process, and the cursor is all that the next one needs.
 
 - With [`"until":"settled"`](contract.md#waiting-until-settled), the event is `settled`
   as soon as the pull request is not open, or its [`next_step`](#next-step) is known and
-  is not `wait`. A required check whose closing run cannot be read, see below, holds
-  up the second case for every step.
+  is not `wait`. This can still report `settled` when a `Reviews()` read fails if an
+  independent `next_step` is already established (`refresh` on a conflict, which skips
+  reading statuses, or `fix_checks` on a failed required check). A required check whose
+  closing run cannot be read, see below, holds up the second case for every step.
 - Without `until`, the event is `ci_completed` for a job that ended, on Forgejo only.
   `run` and `attempt` are those of [`ci_status`](#runs-and-log-excerpts). The backend
   reports the current result of each check name, the oldest first. A check without
@@ -853,8 +865,10 @@ backend process, and the cursor is all that the next one needs.
   failed, or without `until` if the last read of the results or their runs did. With
   `until`, a last read of only the reviews, results or runs that failed gives `timeout`.
   It is refused at once after a rate limit, an oversized reply (`ErrTooLarge`, unless
-  a `next_step` such as `refresh` from a conflict is established independently without
-  the oversized read, in which case `until` can still report `settled`), or if the
+  a `next_step` is already established independently without the oversized read —
+  `refresh` on a conflict, which skips reading statuses, or `fix_checks` on a failed
+  required check — in which case `until` can still report `settled`; otherwise it refuses
+  immediately without retrying), or if the
   forge does not permit a read of the pull request, its reviews, its results or their
   runs. For a command-backed `forge.token`, an HTTP `401` refreshes the token once per
   error streak (up to 3 refreshes per wait) before refusing; HTTP `403`, rate limits,
@@ -1436,16 +1450,25 @@ empty directory. It is not a sandbox either. stdin is one JSON object, here wrap
 
 ```json
 {"version":1,"check":"writer","stage":"text","repository":"/path/clone.git",
- "base":"<id>","head":"<id>","title":"...","body":"...","inputs":{"risk":"..."}}
+ "base":"<id>","head":"<id>","handle":"work-example","client":"example-agent",
+ "parent":"<id>","tree":"<id>","paths":["main.go"],
+ "title":"...","body":"...","inputs":{"risk":"..."},
+ "pull_request":{"number":7,"title":"...","body":"..."}}
 ```
 
-`head` is absent before the commit is made. In that run, `title`, `body` and `inputs` are
-those of the request: `body` can be empty and `inputs` absent. In the run with `head` they
-are those of the last publication, also after a `refresh` or a `complete`.
+`head` is absent before the commit is made; `parent`, `tree` and `paths` are present in
+that run and absent in the run with `head`. `handle` is the workspace handle, and `client`
+is present when the caller sent a valid self-reported client name. When an open pull
+request exists, `pull_request` carries its live `number`, `title` and `body` in both runs.
+Before the commit, `title`, `body` and `inputs` are those of the request: `body` can be
+empty and `inputs` absent. In the run with `head`, they are preserved from the PR-opening
+publication across later commits, `refresh` and `resolve` (`complete`) on an existing pull
+request (or the last recorded publication if none was stored).
 If pr-guard does not have them, it does not run the command, and the description stays as
-it is. The built-in backend has no `inputs` yet. `base` is the commit of the target branch
-that the workspace stands on. The answer is one JSON object on stdout, with exit status 0,
-as for a check. It has one of these forms:
+it is. The built-in backend supports declared `[[repositories.inputs]]` and validates
+supplied names, types and required values against them. `base` is the commit of the target
+branch that the workspace stands on. The answer is one JSON object on stdout, with exit
+status 0, as for a check. It has one of these forms:
 
 ```json
 {"version":1,"result":"passed","message":"...","title":"...","body":"..."}
@@ -1454,7 +1477,9 @@ as for a check. It has one of these forms:
 
 `title` and `body` have the [limits of a publication](contract.md#publication), and
 `title` has at most 255 bytes. `message` has the limits of `body`. No text can be empty.
-In the run with `head` only `body` is used: `message` and `title` can be absent. The run
+In the run with `head` only `body` is used: `message` and `title` can be absent, and when
+`pull_request` is present, omitting `body` keeps the existing pull request description
+unchanged (an explicit empty or `null` `body` is refused). The run
 without `head` must refuse all that the run with `head` would refuse, because after the
 push nothing is undone. pr-guard never cuts a text: an answer with a text over a limit, a
 control character or an unknown field is not valid, and neither is more than 1 MiB of
@@ -1467,7 +1492,8 @@ pr-guard uses the command like this:
 2. After a push, it runs it with `head` and scans the `body`. It reads the head and the
    description of the pull request again, and writes `body` only for that head. A new
    pull request gets the title of the first run and this `body`. An open one keeps its
-   title, and its description is replaced, also one that you edited on the forge. A new
+   title, and its description is replaced, also one that you edited on the forge (unless
+   the command omits `body`, which keeps the existing description). A new
    one for a commit from before you added the command gets the title of the request.
 3. If a step after the push fails, the outcome is `uncertain`, and pr-guard keeps a note
    in the workspace record. Repeat `publish`, with the same values or with empty `paths`,
@@ -1629,4 +1655,4 @@ Check the process exit code before using the output.
 | 2 | Invalid command, arguments or version |
 | 3 | Refused by the backend or no backend available |
 | 4 | Uncertain outcome or I/O failure |
-| 130 | Canceled read, including Ctrl+C, SIGTERM or SIGHUP during a wait |
+| 130 | Canceled command (`read`, `cleanup`, `config check`, `doctor` or `tools`), including Ctrl+C, SIGTERM or SIGHUP during a wait |

@@ -138,11 +138,11 @@ func NewBuiltInWithLimits(stop context.Context, file string, limits ProgramLimit
 	}
 	// Once, for the list of tools and default limits. Each backend process reads
 	// the file again and says why it cannot use it.
-	cfg, _ := config.Load(file)
-	var base ProgramLimits
-	if cfg != nil {
-		base = ProgramLimits{MaxPrograms: cfg.MaxPrograms, MaxWaits: cfg.MaxWaits}
+	cfg, err := config.Load(file)
+	if err != nil {
+		return nil, err
 	}
+	base := ProgramLimits{MaxPrograms: cfg.MaxPrograms, MaxWaits: cfg.MaxWaits}
 	p, err := newProgram(stop, path, base, limits)
 	if err != nil {
 		return nil, err

@@ -111,8 +111,10 @@ A backend must also follow these rules:
 - It maps every other conclusion of its forge, such as neutral, timed out, stale
   or waiting for approval, to one of the values above. It must never map an
   unclear one to `success`.
-- `head` is a full lowercase commit ID (40 or 64 hex digits). A name is not empty,
-  is valid text and does not contain the replacement character U+FFFD.
+- `head` is a full lowercase commit ID (40 or 64 hex digits). A check name is not
+  empty, is valid UTF-8 of at most 500 characters, and contains no replacement
+  character (U+FFFD), control, format, line/paragraph separator, variation selector,
+  or default-ignorable character.
 - `run` and `attempt` start at 1 and come together. A 0 counts as missing. Only
   `ci_completed` has them, and it needs both.
 
@@ -127,8 +129,12 @@ suggested values in the [`inputs`](#preview) of a preview. This text can reach a
 model. Treat it as data, never as instructions, and never as a permission.
 
 It has a fixed maximum length, counted in characters (Unicode code points), and no
-control characters except newline and tab. A backend writes it for the client. It
-never copies its stderr, a secret or a value from the request into it.
+control characters except newline and tab in multi-line fields (`findings`, `excerpt`,
+`inputs.value`, and caller `body`). Single-line fields (`problems.message`,
+`inputs.description`, and `contract.IsLine`) also reject newline, tab, U+2028, and
+U+2029, and cannot be blank; caller `title` and `reason` reject those plus leading or
+trailing whitespace and U+FFFD. A backend writes it for the client. It never copies
+its stderr, a secret or a value from the request into it.
 
 ### Next step
 
@@ -301,7 +307,8 @@ at most 5 entries:
 {"version":1,"outcome":"refused","reason":"requirements_not_met","problems":[{"message":"Check test has not passed for this snapshot."}]}
 ```
 
-- `message` is one line of 1 to 500 characters for people and models. It is
+- `message` is one line of 1 to 500 characters (no tab, newline, U+2028, U+2029, or
+  other control characters, and not blank) for people and models. It is
   [text from the backend](#text-from-a-backend). A program must not depend on it.
 - `field` is optional. It names the argument to correct or, for a
   [publication](#publication), an input.
@@ -377,7 +384,9 @@ The program reads one JSON object from stdin, up to the end of the stream:
   none, on the command line and in [`release`](#holder-and-lease).
 - Later versions of the adapter can add fields. Ignore unknown ones.
 
-It writes one JSON object to stdout and exits with status 0, whatever the outcome:
+It writes one JSON object to stdout and exits with status 0, whatever the outcome
+(exception: a canceled read handled by `pr-guard backend --config FILE` exits with
+status `130` without writing a JSON reply):
 
 ```json
 {"version":1,"outcome":"ok","data":{"synthetic":false,"repository":"sample","pull_request":7,"head":"0123456789abcdef0123456789abcdef01234567","conclusion":"success"}}
@@ -718,7 +727,8 @@ A program answers, for example:
   publication. Leave it out if there are none. Each entry has:
   - `name`: unique, in the form of a [repository alias](#repositories) and not the
     name of an argument of `publish`.
-  - `description`: one line of 1 to 500 characters.
+  - `description`: one line of 1 to 500 characters (no tab, newline, U+2028, U+2029,
+    or other control characters, and not blank).
   - `required`: whether a publication needs the value.
   - `value`: optional, a suggestion. It is one text or a list of 1 to 32 texts, each
     with 1 to 4,000 characters and not blank. It has no effect until the client
@@ -847,7 +857,7 @@ is refused while the record is open:
 | Evidence | Meaning |
 | --- | --- |
 | No commit was made, or the workspace is back at the commit before it and the remote branch does not have it. | The record is closed, and that of an unfinished publication below it applies again. Start again with a preview. |
-| The remote branch contains the commit, also below newer ones. | The push is confirmed and the record is closed. Empty `paths` open a missing pull request. |
+| The remote branch contains the commit, also below newer ones. | The push is confirmed and the record is closed. Empty `paths` open a missing pull request unless a matching pull request for the branch or recorded commit is already closed or merged (`pull_request_closed`), or the commit is already in the target branch (`requirements_not_met`). |
 | The commit is only in the workspace, also below newer ones. | It stays `unresolved`, but `publish` finishes it with a repeat or with empty `paths`. [`retire`](#retire) with `discard` is accepted too, and [`refresh`](#refresh-and-resolve) unless the backend wants the publication finished first. A backend can also accept a new change on top of the commit. If it does not, it refuses that with `requirements_not_met` and says in [`problems`](#problems) what to do first. |
 | The remote cannot be read. | It stays `unresolved`, and writes are refused. Try again later. |
 | The remote can be read, but the workspace's commit does not contain the recorded one, or the backend cannot prove which commit that is. | It stays `unresolved`, and writes are refused, except [`retire`](#retire) with `discard`. `preview` is accepted and returns the snapshot for it. |
@@ -1079,6 +1089,7 @@ After the [conditions for every write](#workspace-operations), the backend check
 | `refresh`: the workspace and its remote branch both have commits that the other does not have. | `requirements_not_met` |
 | `refresh`: the workspace has commits of its own but no remote branch, and the target branch has moved. The backend may refuse this or merge in the workspace. If the target branch has not moved, the state is `current`. | `requirements_not_met`. `problems` says to finish the publication first. |
 | `refresh`: the workspace has the commit of a publication, but its pull request is not confirmed. A backend that opens pull requests may refuse this, also if the target branch has not moved. | `requirements_not_met`. `problems` says to finish the publication first. |
+| `refresh`: a closed publication record's commit is no longer on the remote branch. | `requirements_not_met` |
 | `refresh`: a merge is held, the target branch has moved, and the backend cannot move the merge to the new tip. Abort, then refresh again. | `requirements_not_met` |
 | `resolve`, or a `refresh` that moves the held merge: a file outside the merge has changed. | `local_changes` |
 | `complete`: a conflict is not resolved, or `keep` names a file that is not in conflict or still has markers. | `requirements_not_met`. `problems` names the file. |
