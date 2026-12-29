@@ -29,6 +29,7 @@ func TestPushCallers(t *testing.T) {
 		`internal/publish/delete.go "push"`:       1, // DeleteBranch itself.
 		`internal/publish/delete.go DeleteBranch`: 1, // Its declaration.
 		`internal/backend/retire.go DeleteBranch`: 1,
+		`cmd/pr-guard/cleanup.go DeleteBranch`:    1, // Cleanup of landed branches.
 		// The test backend, which the program does not import.
 		`internal/sandbox/forge/forge.go Push`: 1, // Its own method.
 	}
