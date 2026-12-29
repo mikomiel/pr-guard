@@ -1,11 +1,13 @@
 # What the built-in backend protects
 
 Status: experimental. The backend reads pull requests and checks with a read token,
-and creates, lists, claims, previews and retires workspaces of a Forgejo repository. A preview
-reads one branch with that token. It publishes from a workspace, and pushes a refreshed
-one, with the write token and places and releases [holds](../cli.md#holds) with it. The
-rest is planned in [#106](https://github.com/mikomiel/pr-guard/issues/106). This page
-states its limits
+and creates, lists, claims, previews, retires and cleans up
+([`cleanup`](../cli.md#clean-up-landed-workspaces)) workspaces of a Forgejo repository. A
+preview reads one branch with that token. It publishes from a workspace, refreshes and
+resolves it, and places and releases [holds](../cli.md#holds) with the write token;
+[`run`](../cli.md#run-a-program-in-a-workspace) runs an operator program under a workspace
+lock without reading or passing a token. The rest is planned in
+[#106](https://github.com/mikomiel/pr-guard/issues/106). This page states its limits
 ([#107](https://github.com/mikomiel/pr-guard/issues/107)), so that you can decide
 before you give it a token. The issues of the epic have the details.
 
@@ -80,7 +82,7 @@ checks may refuse shared directories. There is no tested setup for separation.
 The configuration file never holds a token. It refers to one, with exactly one of a
 `file` or a `command`. A command is a list of arguments, run without a shell, with a
 limited environment. The tokens do not appear in process arguments, URLs, the files
-of the clone, results or errors. pr-guard also removes its own tokens and other known
+of the clone, results or errors. pr-guard also removes its read token and other known
 secrets from [log excerpts](../cli.md#runs-and-log-excerpts).
 
 The read and write tokens are separate, each with its own reference.
@@ -143,7 +145,7 @@ merge.
 
 No new package of this backend merges automatically in this repository:
 `internal/config`, `secret`, `forge`, `gitcmd`, `store`, `workspace`, `publish`,
-`hook`, `procgroup`, `backend`, `checks` and `redact`. `checks` decides whether a result is
+`hold`, `hook`, `nextstep`, `procgroup`, `backend`, `checks` and `redact`. `checks` decides whether a result is
 green, and `redact` removes secrets from text that reaches a model. A person also
 merges `cmd/pr-guard`.
 
