@@ -1,5 +1,45 @@
 # Changelog
 
+## [0.12.0](https://github.com/mikomiel/pr-guard/compare/v0.11.0...v0.12.0) (2026-12-29)
+
+
+### Features
+
+* **adapter:** make max_programs and max_waits configurable ([#311](https://github.com/mikomiel/pr-guard/issues/311)) ([b3d526f](https://github.com/mikomiel/pr-guard/commit/b3d526f81a8505bfb8852b011b6d2efa740d7f7c))
+* allow verified public CA PEM bundles in recreatable directories ([#308](https://github.com/mikomiel/pr-guard/issues/308)) ([6b20317](https://github.com/mikomiel/pr-guard/commit/6b203178b968e8a3de7101e1760d24a7958d1db5))
+* **config,backend:** declare repository inputs and preserve client name ([#327](https://github.com/mikomiel/pr-guard/issues/327)) ([5512295](https://github.com/mikomiel/pr-guard/commit/5512295f3b856d021c1a172e380528a325588038))
+* **hook,publish,backend:** pass hook context and preserve multi-commit PR descriptions ([#330](https://github.com/mikomiel/pr-guard/issues/330)) ([a7fcbdd](https://github.com/mikomiel/pr-guard/commit/a7fcbddbeb1722147c36c57d7ad411e3ec661ad7))
+* support per-repository workspace_dir across config, backend and CLI ([#321](https://github.com/mikomiel/pr-guard/issues/321)) ([3c2c46b](https://github.com/mikomiel/pr-guard/commit/3c2c46b05d7a1b0797e5f8bb0a2a8138b41a19e2))
+* **workspace,cli:** prune unreachable bare-clone objects during cleanup ([#328](https://github.com/mikomiel/pr-guard/issues/328)) ([85e0502](https://github.com/mikomiel/pr-guard/commit/85e0502a4ba2d5c94b21608dbe424c95fce11a17))
+* **workspace:** allow bare-clone repack/prune and collect prune reachability roots ([#326](https://github.com/mikomiel/pr-guard/issues/326)) ([0cd3af5](https://github.com/mikomiel/pr-guard/commit/0cd3af5c3360c0174a966406d8be50865685c82c))
+* **workspace:** support per-repository workspace roots ([#318](https://github.com/mikomiel/pr-guard/issues/318)) ([a9942ef](https://github.com/mikomiel/pr-guard/commit/a9942efb2c950bbfc4930c5ad82f513e7f87adc5))
+
+
+### Bug Fixes
+
+* **backend,workspace,forge:** harden error propagation, prune lock cleanup and hidden path checks ([#333](https://github.com/mikomiel/pr-guard/issues/333)) ([ab6c92d](https://github.com/mikomiel/pr-guard/commit/ab6c92d7f01c36bd23803f150b30aa4030ba6395))
+* **backend:** probe cross-host Forgejo conflicts without a local workspace ([#313](https://github.com/mikomiel/pr-guard/issues/313)) ([293b0c7](https://github.com/mikomiel/pr-guard/commit/293b0c78ba5b2f2551e2d612ba60497cd4c9e7ff))
+* **backend:** refresh command token on 401 and decouple canceled job check ([#312](https://github.com/mikomiel/pr-guard/issues/312)) ([42a833e](https://github.com/mikomiel/pr-guard/commit/42a833e29ba3858a900d2eba487479305fef5b45))
+* **config,adapter,cli:** validate hold_label, hide GitHub workspace tools and fix CLI flags ([#331](https://github.com/mikomiel/pr-guard/issues/331)) ([903be6a](https://github.com/mikomiel/pr-guard/commit/903be6a86aa61f47d40fe8bc5b23039146370350))
+* harden Linux in-use checks, retire ordering, error text, and read-only cleanup ([#302](https://github.com/mikomiel/pr-guard/issues/302)) ([43de0a3](https://github.com/mikomiel/pr-guard/commit/43de0a34887342c2c0c7e2b6cb67f21409bd5fe3))
+* harden OpenRoot checks, archive scan order, and hold checks ([#304](https://github.com/mikomiel/pr-guard/issues/304)) ([399fe8d](https://github.com/mikomiel/pr-guard/commit/399fe8d569ce79cd1d8fe1ea1597c574e724c551))
+* harden resolve abort, git in-progress detection, and merge recovery ([#307](https://github.com/mikomiel/pr-guard/issues/307)) ([0ee9b4b](https://github.com/mikomiel/pr-guard/commit/0ee9b4baeb6973252fba480833b80c072a5f73df))
+* keep interrupted retire unresolved and avoid self-locking views ([#296](https://github.com/mikomiel/pr-guard/issues/296)) ([9326d1f](https://github.com/mikomiel/pr-guard/commit/9326d1f7bd3ab23df53230ea5782250ac77d0d46))
+* **nextstep:** wait on active CI before stale change requests ([#316](https://github.com/mikomiel/pr-guard/issues/316)) ([fbe50c0](https://github.com/mikomiel/pr-guard/commit/fbe50c0580f24ce7c838c6faeea9884f168d59d0))
+* paginate Forgejo reviews and history and fail fast on oversized waits ([#309](https://github.com/mikomiel/pr-guard/issues/309)) ([4570837](https://github.com/mikomiel/pr-guard/commit/4570837953ed3c8bd945d7b7f0e303886680a6a2))
+* refuse duplicate pull requests after a branch pull request closes ([#297](https://github.com/mikomiel/pr-guard/issues/297)) ([33558c7](https://github.com/mikomiel/pr-guard/commit/33558c79878a687e2de46b4cb1fcb8acf0419dc6))
+* return canceled exit 130 for reads, fail final aborted waits, and clean up procgroup pipes ([#301](https://github.com/mikomiel/pr-guard/issues/301)) ([7b29a5e](https://github.com/mikomiel/pr-guard/commit/7b29a5e61ddd8f78aa99b011713725a3cc8e68e7))
+* sanitize check names and reject unsafe workspace paths ([#305](https://github.com/mikomiel/pr-guard/issues/305)) ([566a16e](https://github.com/mikomiel/pr-guard/commit/566a16e5cb014c4ec24eec44480853526325b2d5))
+* stop on Forgejo rate limits, degrade reviews errors, and paginate run jobs ([#300](https://github.com/mikomiel/pr-guard/issues/300)) ([80e43f7](https://github.com/mikomiel/pr-guard/commit/80e43f7d199594c1c586e382eb07f8aa5b1abc0c))
+
+
+### Performance Improvements
+
+* **publish:** reuse Judge verdict in Push to avoid duplicate check passes ([#322](https://github.com/mikomiel/pr-guard/issues/322)) ([c6ddffd](https://github.com/mikomiel/pr-guard/commit/c6ddffda9c86e3c352958f013015d4b66e92708b))
+* **store:** add zero-fsync OpenExisting and support 0711 parents ([#317](https://github.com/mikomiel/pr-guard/issues/317)) ([e014e30](https://github.com/mikomiel/pr-guard/commit/e014e30eff68692efa01326a4a06f5d2e2246f59))
+* **workspace,cli:** pre-check workspaces, share target fetch, delete landed branches and prune old unstarted workspaces ([#329](https://github.com/mikomiel/pr-guard/issues/329)) ([bf4d46c](https://github.com/mikomiel/pr-guard/commit/bf4d46cfb78b7eb9e14d947ce5895c9bf0adbe34))
+* **workspace,hold:** use store.OpenExisting for read-only state opens ([#320](https://github.com/mikomiel/pr-guard/issues/320)) ([5c6a229](https://github.com/mikomiel/pr-guard/commit/5c6a229289bc401d54594ca4c7e4bf2a4bac5a1e))
+
 ## [0.11.0](https://github.com/mikomiel/pr-guard/compare/v0.10.0...v0.11.0) (2026-12-27)
 
 
