@@ -131,4 +131,59 @@ func TestRefusedHints(t *testing.T) {
 			t.Errorf("%s: text=%q, want plain refused reason", reason, text)
 		}
 	}
+	for _, tc := range []struct {
+		tool   string
+		reason contract.Reason
+		field  string
+		hint   string
+	}{
+		{string(contract.OpResolve), contract.StaleRevision, "handle", "call refresh to check the merge state and retry"},
+		{string(contract.OpRetire), contract.LocalChanges, "", "publish first, move named files outside the workspace, or call preview and pass its snapshot in discard to discard unfinished work"},
+		{string(contract.OpPublish), contract.StaleRevision, "handle", refusedHints[contract.StaleRevision]},
+		{string(contract.OpRefresh), contract.LocalChanges, "", refusedHints[contract.LocalChanges]},
+	} {
+		r := toolResult(tc.tool, contract.Response{Outcome: contract.Refused, Reason: tc.reason, Field: tc.field})
+		exp := "refused: " + string(tc.reason)
+		if tc.field != "" {
+			exp += " (" + tc.field + ")"
+		}
+		exp += ". " + tc.hint
+		if text := r.Content[0].(*mcp.TextContent).Text; text != exp || r.Meta[outcomeKey] != "refused" || r.Meta[reasonKey] != string(tc.reason) {
+			t.Errorf("%s/%s: text=%q meta=%v, want %q", tc.tool, tc.reason, text, r.Meta, exp)
+		}
+	}
+}
+
+func TestCompactReadArgs(t *testing.T) {
+	ctx, cs := connect(t, NewServer())
+	call := func(name string, args map[string]any) map[string]any {
+		t.Helper()
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil || res.IsError {
+			t.Fatalf("%s %v: res=%+v err=%v", name, args, res, err)
+		}
+		out, ok := res.StructuredContent.(map[string]any)
+		if !ok {
+			raw, err := json.Marshal(res.StructuredContent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(raw, &out); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return out
+	}
+	if got := call("lanes", map[string]any{"holder": "self", "compact": true}); len(got["lanes"].([]any)) != 0 {
+		t.Errorf("lanes holder=self: %v", got["lanes"])
+	}
+	if got := call("lanes", map[string]any{"holder": "none", "compact": true}); len(got["lanes"].([]any)) != 1 {
+		t.Errorf("lanes holder=none: %v", got["lanes"])
+	}
+	if got := call("ci_status", map[string]any{"pull_request": 1, "compact": true}); len(got["checks"].([]any)) != 0 {
+		t.Errorf("ci_status compact=true: %v", got["checks"])
+	}
+	if got := call("ci_status", map[string]any{"pull_request": 1, "include_excerpts": false}); len(got["checks"].([]any)) != 1 {
+		t.Errorf("ci_status include_excerpts=false: %v", got["checks"])
+	}
 }
