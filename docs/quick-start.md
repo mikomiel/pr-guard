@@ -26,7 +26,7 @@ The commands below need `pr-guard` on your `PATH`. The
 - **GitHub, public repository:** a fine-grained personal access token with read access
   to public repositories.
 - **GitHub, private repository:** a classic token with the scope `repo`. It can also
-  write, so protect it. [Why not a fine-grained one](cli.md#github).
+  write, so protect it. [Why not a fine-grained one](configuration.md#github).
 
 Make a private file for it:
 
@@ -103,7 +103,7 @@ printf '%s\n' '{"pull_request":7}' | pr-guard read --config "$HOME/.config/pr-gu
 `status` answers `pending` until you name the checks that must pass. Add this line at
 the end of the file, in the repository entry, with the names exactly as `ci_status`
 printed them. On GitHub a name is plain, such as `test`
-([required checks](cli.md#required-checks)):
+([required checks](workspaces.md#required-checks)):
 
 ```toml
 required_checks = ["CI / test (pull_request)"]
@@ -128,14 +128,14 @@ checks of your pull request with the pr-guard `ci_status` tool.
 ## What does not work yet
 
 On GitHub, `wait_event` works only with `"until":"settled"`, see
-[waiting](cli.md#waiting).
+[waiting](workspaces.md#waiting).
 
 With this configuration the backend only reads. For a Forgejo repository it can also make
-separate working directories for agents, see [workspaces](cli.md#workspaces),
-[publish](cli.md#publish) from them, [hold](cli.md#holds) their pull requests and
-[retire](cli.md#retire) them. That needs more settings, and to publish and to hold also a
+separate working directories for agents, see [workspaces](workspaces.md#workspaces),
+[publish](workspaces.md#publish) from them, [hold](workspaces.md#holds) their pull requests and
+[retire](workspaces.md#retire) them. That needs more settings, and to publish and to hold also a
 second token with write access: see the
-[complete example](cli.md#publish).
+[complete example](workspaces.md#publish).
 
 More: [all operations of the built-in backend](cli.md#built-in-backend) and
-[every key of the configuration file](cli.md#configuration-file).
+[every key of the configuration file](configuration.md#configuration-file).

@@ -6,7 +6,7 @@ Status: accepted by the maintainer on 2026-12-22 for
 leases. With a
 [backend program](../contract.md#backend-programs), `claim`, `publish`, `refresh`,
 `resolve` and `retire` are tools and the adapter sends `release`. The
-[built-in backend](../cli.md#workspaces) implements `claim`, `release`, the leases and the
+[built-in backend](../workspaces.md#workspaces) implements `claim`, `release`, the leases and the
 parts for #15 (the pull request of `publish`), #16 (`hold` and `release_hold`), #17
 (`wait_event`), #18 (`publish`, as [decided on 2026-12-24](#decided-on-2026-12-24)), #19
 (`refresh` and `resolve`) and #20 (`retire`).
