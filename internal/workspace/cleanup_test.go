@@ -774,3 +774,19 @@ func TestCleanAfterKill(t *testing.T) {
 		t.Errorf("lost rename record changed: got %+v, want %+v", f.record(lostRename), lostBefore)
 	}
 }
+
+func TestCleanUsesCreateLimitHook(t *testing.T) {
+	t.Parallel()
+	f := newRetire(t)
+	h, dir := f.lane()
+	f.landMerge(dir, "merged.txt", "merged\n")
+	f.releaseLease(h)
+	ctx := withHooks(t.Context(), hooks{createLimit: time.Nanosecond})
+	res, err := f.cleanCtx(ctx, f.cleanHooks(nil, nil))
+	if err != nil {
+		t.Fatalf("Clean: %v", err)
+	}
+	if len(res.Removed) != 0 || len(res.Kept) != 1 || !res.Kept[0].Failed {
+		t.Fatalf("expected cleanup to fail under 1ns createLimit hook, got removed=%+v kept=%+v", res.Removed, res.Kept)
+	}
+}
