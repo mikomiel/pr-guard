@@ -148,3 +148,5 @@ for this repository but is not a runtime dependency.
 ## License
 
 Copyright 2026 Mikołaj Mielczarek. [Apache-2.0](LICENSE).
+
+<!-- mcp-name: io.github.mikomiel/pr-guard -->

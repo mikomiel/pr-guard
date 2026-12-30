@@ -40,6 +40,11 @@ The inputs of a release build are the tagged commit, the Go version, the modules
 [`release-go` action](https://github.com/mikomiel/merge-guard/blob/main/docs/release-actions.md#go-programs)
 of merge-guard at the commit in [release.yml](../.github/workflows/release.yml).
 
+After the GitHub Release is published, the `registry` job validates and publishes
+`server.json` to the [MCP registry](https://registry.modelcontextprotocol.io) through
+GitHub OIDC. The entry points at the PyPI package `pr-guard`, and the registry reads
+the `mcp-name` marker in the published PyPI README.
+
 `gh` must be logged in (`gh auth login`), and the `gh attestation verify` command
 below needs GitHub CLI 2.68.0 or later. Without them, download the archive and
 `SHA256SUMS` from the [release page](https://github.com/mikomiel/pr-guard/releases/latest)
