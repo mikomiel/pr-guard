@@ -18,7 +18,7 @@ Exit codes: `0` ok, `2` invalid flags, `3` refused (network, HTTP, TLS, redirect
 | --- | --- |
 | Standalone release archive (Linux/macOS, `amd64`/`arm64`) | `pr-guard update` (dry-run: `pr-guard update --check`) |
 | `uv tool` | `uv tool upgrade pr-guard` |
-| `uvx` | `uvx --refresh pr-guard` |
+| `uvx` | `uvx --refresh pr-guard version` (or pass your subcommand) |
 | `pipx` | `pipx upgrade pr-guard` |
 | Claude Code plugin | Runs `pr-guard` from `PATH`; upgrade that executable via its own install method and update the plugin via Claude Code's plugin manager |
 | Homebrew | `brew upgrade pr-guard` |

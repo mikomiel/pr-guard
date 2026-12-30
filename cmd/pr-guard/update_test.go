@@ -66,8 +66,8 @@ func TestUpdateGatesAndArgs(t *testing.T) {
 		container            bool
 	}{
 		{"/x/uv/tools/pr-guard/bin/pr-guard", "uv_tool", "", false},
-		{"/x/.cache/uv/archive-v0/abc/pr-guard", "uvx", "uvx --refresh pr-guard", false},
-		{"/x/Library/Caches/uv/archive-v0/abc/bin/pr-guard", "uvx", "uvx --refresh pr-guard", false},
+		{"/x/.cache/uv/archive-v0/abc/pr-guard", "uvx", "uvx --refresh pr-guard version", false},
+		{"/x/Library/Caches/uv/archive-v0/abc/bin/pr-guard", "uvx", "uvx --refresh pr-guard version", false},
 		{"/x/pipx/venvs/pr-guard/bin/pr-guard", "pipx", "", false},
 		{"/x/.claude/plugins/cache/pr-guard", "claude_plugin", "", false},
 		{hb, "homebrew", "", false},

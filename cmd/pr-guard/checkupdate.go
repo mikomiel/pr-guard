@@ -323,7 +323,7 @@ func detectInstallMethod(exe string, env installEnv, latest string) (string, str
 	case (strings.Contains(p, "/archive-v0/") || strings.Contains(p, "/environments-v")) &&
 		(strings.Contains(p, "/.cache/uv/") || strings.Contains(p, "/caches/uv/") ||
 			strings.Contains(p, "/uv/cache/") || strings.Contains(p, "/uv-cache/")):
-		return "uvx", "uvx --refresh pr-guard"
+		return "uvx", "uvx --refresh pr-guard version"
 	case strings.Contains(p, "/pipx/venvs/"):
 		return "pipx", "pipx upgrade pr-guard"
 	case strings.Contains(p, "/.claude/plugins/"):
