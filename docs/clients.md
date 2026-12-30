@@ -82,16 +82,15 @@ To connect a real forge, switch to the absolute binary path and `["mcp", "--conf
 
 ## VS Code Copilot
 
-Workspace `.mcp.json`, or `~/.copilot/mcp-config.json` globally:
+Workspace `.vscode/mcp.json`, or VS Code's user `mcp.json` (open with the `MCP: Open User Configuration` command):
 
 ```json
 {
-  "mcpServers": {
+  "servers": {
     "pr-guard": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["pr-guard", "mcp"],
-      "tools": ["*"]
+      "args": ["pr-guard", "mcp"]
     }
   }
 }
@@ -169,4 +168,4 @@ pr-guard install-skill --target claude    # also: codex, opencode, cursor, pi
 
 Pass `--dir DIR` to override the destination directory, or `--force` to overwrite an existing file. To inspect the Markdown text without writing to disk, run `pr-guard skill`.
 
-See also: [Agent setup](agent-setup.md), [Configuration](configuration.md), [Workspaces](workspaces.md), and [Upgrading](upgrading.md).
+See also: [Agent setup](agent-setup.md), [Command line](cli.md), and [Upgrading](upgrading.md).

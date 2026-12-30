@@ -208,11 +208,9 @@ For a backend program that reads real pull requests, see the
 - [From task to deployment](https://github.com/mikomiel/pr-guard/blob/main/docs/change-path.md): the steps that pr-guard covers, in one picture.
 - [Client configuration](https://github.com/mikomiel/pr-guard/blob/main/docs/clients.md): Claude Code, Claude Desktop, Cursor, VS Code Copilot, Codex CLI, OpenCode, and the Claude Code plugin.
 - [Agent setup](https://github.com/mikomiel/pr-guard/blob/main/docs/agent-setup.md): `config init`, `doctor --probe`, MCP prompts, compact reads, and safety rules.
-- [Configuration](https://github.com/mikomiel/pr-guard/blob/main/docs/configuration.md): configuration file reference, checks, secret scans, and text hooks.
-- [Workspaces](https://github.com/mikomiel/pr-guard/blob/main/docs/workspaces.md): isolated workspaces, publishing, refresh, resolve, holds, and recovery.
 - [Upgrading](https://github.com/mikomiel/pr-guard/blob/main/docs/upgrading.md): `check-update`, attested standalone `update`, and package-manager upgrades.
 - [Contract](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md): operations, outcomes and how to write a backend.
-- [Command line](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md): commands, input and exit codes.
+- [Command line](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md): commands, configuration, workspaces, input and exit codes.
 - [Releases](https://github.com/mikomiel/pr-guard/blob/main/docs/releases.md): what is supported and how to verify a release.
 - [Contributing](https://github.com/mikomiel/pr-guard/blob/main/CONTRIBUTING.md): local checks and review.
 - [Security](https://github.com/mikomiel/pr-guard/blob/main/SECURITY.md): private reporting.

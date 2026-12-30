@@ -15,10 +15,17 @@ This guide is for coding agents and operators onboarding a repository to `pr-gua
 MCP clients can read `skill://pr-guard/SKILL.md` directly via MCP resources (do not read a local checkout path). For clients that need a file on disk:
 
 ```sh
-pr-guard install-skill --target opencode   # or: claude, codex, cursor
+pr-guard install-skill --target opencode   # or: claude, codex, cursor, pi
 ```
 
 ## 2. Generate a starter configuration
+
+Create the parent directory first (`WriteStarter` requires an existing parent directory) and place a `0600` read-only forge token file at `$HOME/.config/pr-guard/token` before running `config check`, which reads the configured token file:
+
+```sh
+mkdir -p -m 0700 "$HOME/.config/pr-guard"
+# Write your read-only forge token to "$HOME/.config/pr-guard/token" with mode 0600.
+```
 
 Use `pr-guard config init` to write a new `0600` configuration file without overwriting an existing one:
 
@@ -32,7 +39,7 @@ pr-guard config init \
   --token-file "$HOME/.config/pr-guard/token"
 ```
 
-For GitHub, pass `--forge github` (`--url` defaults to `https://github.com`). To enable Forgejo workspaces, also pass `--state-dir DIR`, `--workspace-dir DIR`, and `--principal NAME`. Every flag takes two arguments (`--flag value`, never `--flag=value`); invalid requests exit `2` with value-free diagnostics, and an existing target file exits `3`.
+For GitHub, pass `--forge github` (`--url` defaults to `https://github.com`). To enable Forgejo workspaces, also pass `--state-dir DIR`, `--workspace-dir DIR`, and `--principal NAME`. Every flag takes two arguments (`--flag value`, never `--flag=value`). Flag-syntax errors, missing required flags, and a relative `--out` exit `2` (`invalid_request`) with value-free diagnostics; `WriteStarter` refusals (invalid `--forge`, URL, alias, or repository, missing parent directory, or an existing target file) exit `3` (`refused`).
 
 ## 3. Validate offline, then probe read-only
 
@@ -77,4 +84,4 @@ The MCP server exposes 6 read tools always, plus up to 9 workspace tools when a 
 - Forgejo workspace tools that push (`publish`, `refresh`, `resolve`) appear only when at least one repository sets `secret_scan`.
 - `hold` and `release_hold` appear only when `forge.hold_label` is configured.
 
-See also: [Client configuration](clients.md), [Configuration](configuration.md), [Workspaces](workspaces.md), and [Upgrading](upgrading.md).
+See also: [Client configuration](clients.md), [Command line](cli.md), and [Upgrading](upgrading.md).

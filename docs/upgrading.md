@@ -1,6 +1,6 @@
 # Upgrading `pr-guard`
 
-Update checks and self-updates are strictly on-demand CLI commands. `pr-guard` never checks for updates or contacts GitHub during MCP startup or tool execution.
+Update checks and self-updates are strictly on-demand CLI commands. `pr-guard` never checks for updates or downloads release assets during MCP startup or tool execution.
 
 ## Check for a newer version
 
@@ -25,7 +25,7 @@ Exit codes: `0` ok, `2` invalid flags, `3` refused (network, HTTP, TLS, redirect
 | Container image | Pull the new container image digest |
 | `go install` | `go install github.com/mikomiel/pr-guard/cmd/pr-guard@latest` |
 
-`pr-guard update` detects externally managed installs and refuses them with exit `3` and the matching upgrade command above (making zero network calls and zero disk writes).
+`pr-guard update` detects `uv_tool`, `pipx`, `claude_plugin`, `homebrew`, `nix`, and `container` installs and refuses them with exit `3` and the matching upgrade command above (making zero network calls and zero disk writes). A `go install` binary under `GOPATH/bin` has no distinct marker and is reported as `standalone`; upgrade it with `go install` instead of `pr-guard update`.
 
 ### Container detection caveat
 
