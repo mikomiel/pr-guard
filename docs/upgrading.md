@@ -10,6 +10,8 @@ pr-guard check-update
 
 By default, stdout is JSON (`outcome`, `current_version`, `latest_version`, `status`, `update_available`, `release_url`, `install_method`, `update_command`). Pass `--text` for a human-readable summary on success; on failure, `--text` still writes `{"outcome":...}` JSON to stdout and a value-free diagnostic to stderr.
 
+`status` is `update_available`, `up_to_date`, or `dev_build` for a program without a semver version. A prerelease or a changed build is compared by its version.
+
 Exit codes: `0` ok, `2` invalid flags, `3` refused (network, HTTP, TLS, redirect, oversize, or invalid release metadata), `4` output failure, `130` canceled.
 
 ## Upgrade by install method
@@ -44,7 +46,7 @@ pr-guard update --version X.Y.Z      # install one specific release (no leading 
 
 1. **Install-method gate:** refuses non-`standalone` installs (`uv_tool`, `uvx`, `pipx`, `claude_plugin`, `homebrew`, `nix`, `container`).
 2. **Platform gate:** supports `linux`/`darwin` on `amd64`/`arm64` only (refuses Windows and other targets).
-3. **No-downgrade gate:** refuses targets older than a semver `current_version`; returns `up_to_date` with zero downloads when equal.
+3. **No-downgrade gate:** refuses targets older than a semver `current_version`; returns `up_to_date` with zero downloads when equal. The order is that of SemVer 2.0.0: a prerelease or pseudo-version is older than its release, and build metadata such as `+dirty` does not count. A build without a semver version, such as `dev`, can update to any release.
 4. **Hardened HTTPS downloads:** fetches `SHA256SUMS` (max 64 KiB) and the platform `.tar.gz` (max 64 MiB) over TLS 1.2+ with at most 2 allowlisted HTTPS redirects (`Authorization` stripped on redirect).
 5. **SHA-256 verification:** verifies the archive digest in constant time against `SHA256SUMS` inside a private `0700` temp directory (rejects missing or duplicate entries).
 6. **Mandatory build provenance attestation:** requires GitHub CLI `gh` `>= 2.68.0` and runs `gh attestation verify` against `--repo mikomiel/pr-guard`, `--signer-workflow mikomiel/pr-guard/.github/workflows/release.yml`, and `--source-ref refs/tags/vX.Y.Z`. If `gh` is missing or verification fails, the update aborts before extraction.

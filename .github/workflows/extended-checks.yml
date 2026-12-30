@@ -1,6 +1,10 @@
 # These checks are not required, but any failure here stops an automatic merge.
 # The path filters keep that away from changes that cannot affect the result.
 # Known-vulnerability and fuzz checks have their own workflows.
+# A push to main starts no run: a pull request must be up to date before the merge,
+# so its own run tests the same files. Only a few macOS jobs run at the same time,
+# and a second run would take them from open pull requests. The daily run finds
+# problems that come from outside this repository, and saves the caches.
 name: Extended checks
 
 on:
@@ -11,14 +15,9 @@ on:
       - go.sum
       - internal/contract/testdata/**
       - .github/workflows/extended-checks.yml
-  push:
-    branches: [main]
-    paths:
-      - "**.go"
-      - go.mod
-      - go.sum
-      - internal/contract/testdata/**
-      - .github/workflows/extended-checks.yml
+  schedule:
+    - cron: "13 2 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -27,8 +26,8 @@ env:
   GOTOOLCHAIN: local
   GOFLAGS: -mod=readonly
 
-# A new commit in a pull request stops the runs of the old one. A push to main
-# has its own group, so its run always ends.
+# A new commit in a pull request stops the runs of the old one. A daily or manual
+# run has its own group, so it always ends.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
@@ -87,7 +86,7 @@ jobs:
           # shellcheck disable=SC2086 # One argument for each package.
           go test -race -shuffle=on -timeout 25m $packages
       - name: Save Go caches
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.part == 'rest' && steps.go-cache.outputs.cache-hit != 'true'
+        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && matrix.part == 'rest' && steps.go-cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:

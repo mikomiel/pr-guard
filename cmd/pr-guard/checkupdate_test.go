@@ -30,6 +30,10 @@ func TestCheckUpdateStatusesAndFormats(t *testing.T) {
 		{"up_to_date_json", "1.2.3", "up_to_date", false, false, ""},
 		{"newer_json", "2.0.0", "up_to_date", false, false, ""},
 		{"dev_json", "dev", "dev_build", false, false, ""},
+		{"prerelease_json", "1.2.3-rc.1", "update_available", true, false, ""},
+		{"newer_prerelease_json", "1.3.0-rc.1", "up_to_date", false, false, ""},
+		{"pseudo_version_json", "1.2.4-0.20261230132400-80b8fae6ab60", "up_to_date", false, false, ""},
+		{"dirty_json", "1.2.3+dirty", "up_to_date", false, false, ""},
 		{"update_text", "1.0.0", "update_available", true, true, "update available: 1.0.0 -> 1.2.3"},
 		{"up_to_date_text", "1.2.3", "up_to_date", false, true, "up to date: 1.2.3 (latest 1.2.3)"},
 		{"dev_text", "dev", "dev_build", false, true, "dev build: dev (latest release 1.2.3)"},
@@ -64,6 +68,40 @@ func TestCheckUpdateStatusesAndFormats(t *testing.T) {
 				t.Fatalf("got %+v", got)
 			}
 		})
+	}
+}
+
+func TestCompareRelease(t *testing.T) {
+	for _, tc := range []struct {
+		release, current string
+		want             int
+		ok               bool
+	}{
+		{"0.13.9", "0.14.0", -1, true},
+		{"0.14.0", "v0.14.0", 0, true},
+		{"0.14.1", "0.14.0", 1, true},
+		{"0.10.0", "0.9.0", 1, true},
+		{"0.13.9", "0.14.0-rc.1", -1, true},
+		{"0.14.0", "0.14.0-rc.1", 1, true},
+		{"0.13.0", "0.13.1-0.20261230132400-80b8fae6ab60", -1, true},
+		{"0.13.1", "0.13.1-0.20261230132400-80b8fae6ab60", 1, true},
+		{"0.13.9", "0.14.0+dirty", -1, true},
+		{"0.14.0", "0.14.0+dirty", 0, true},
+		{"0.14.0", "0.14.0-rc.1+dirty", 1, true},
+		// Not a version of SemVer 2.0.0.
+		{"0.14.0", "dev", 0, false},
+		{"0.14.0", "", 0, false},
+		{"0.14.0", "0.14", 0, false},
+		{"0.14.0", "0.014.0", 0, false},
+		{"0.14.0", "0.14.0-", 0, false},
+		{"0.14.0", "0.14.0-rc.01", 0, false},
+		{"0.14.0", "0.14.0+", 0, false},
+		{"0.14.0", "0.99999999999999999999.0", 0, false},
+		{"0.14.0-rc.1", "0.13.0", 0, false},
+	} {
+		if got, ok := compareRelease(tc.release, tc.current); got != tc.want || ok != tc.ok {
+			t.Errorf("compareRelease(%q, %q) = %d, %t, want %d, %t", tc.release, tc.current, got, ok, tc.want, tc.ok)
+		}
 	}
 }
 
@@ -158,7 +196,7 @@ func TestDetectInstallMethod(t *testing.T) {
 			}
 			return ""
 		}}},
-		{"/usr/local/bin/pr-guard", "standalone", "Install via uv tool install mm-pr-guard, go install github.com/mikomiel/pr-guard/cmd/pr-guard@v1.2.3, or download from GitHub Releases", installEnv{goos: "linux", fileExists: noFile, getenv: func(string) string { return "   " }, readFile: noRead}},
+		{"/usr/local/bin/pr-guard", "standalone", "Run pr-guard update for a release archive on Linux or macOS, go install github.com/mikomiel/pr-guard/cmd/pr-guard@v1.2.3 for a Go build, or download from GitHub Releases", installEnv{goos: "linux", fileExists: noFile, getenv: func(string) string { return "   " }, readFile: noRead}},
 		{"/usr/local/bin/pr-guard", "standalone", "", installEnv{goos: "darwin", fileExists: noFile, getenv: noEnv, readFile: func(string) ([]byte, error) { return []byte("0::/docker/abc\n"), nil }}},
 		{"/usr/local/bin/pr-guard", "standalone", "", installEnv{goos: "linux", readFile: func(string) ([]byte, error) { return []byte("0::/\n"), nil }}},
 		{"/usr/local/bin/pr-guard", "standalone", "", installEnv{goos: "linux", readFile: func(string) ([]byte, error) { return []byte("0::/user.slice/user-1000.slice/session-1.scope\n"), nil }}},
