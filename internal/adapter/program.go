@@ -358,7 +358,9 @@ func (p *Program) read(ctx context.Context, session string, r contract.Request) 
 	req := newRequest(ctx, r.Version, session, r.Operation, pull)
 	switch r.Operation {
 	case contract.Lanes:
-		req.Arguments = lanesInput{Repository: r.Repository}
+		req.Arguments = lanesInput{Repository: r.Repository, Holder: r.Holder, Compact: r.Compact}
+	case contract.CIStatus:
+		req.Arguments = ciInput{pullInput: pull, Compact: r.Compact, IncludeExcerpts: r.IncludeExcerpts}
 	case contract.WaitEvent:
 		req.Arguments = waitInput{pullInput: pull, After: r.After, TimeoutMS: r.TimeoutMS, Until: r.Until}
 	}

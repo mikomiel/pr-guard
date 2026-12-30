@@ -33,6 +33,14 @@ var errUnknownCursor = errors.New("the example has no such cursor")
 
 type lanesInput struct {
 	Repository string `json:"repository,omitempty" jsonschema:"Repository alias. Omit it to include every visible repository."`
+	Holder     string `json:"holder,omitempty" jsonschema:"Filter by lease holder: self, other, or none."`
+	Compact    bool   `json:"compact,omitempty" jsonschema:"Omit workspace paths."`
+}
+
+type ciInput struct {
+	pullInput
+	Compact         bool  `json:"compact,omitempty" jsonschema:"Omit passed/skipped checks and excerpts."`
+	IncludeExcerpts *bool `json:"include_excerpts,omitempty" jsonschema:"Set false to omit failure log excerpts."`
 }
 
 type pullInput struct {
@@ -70,10 +78,17 @@ func lanes(ctx context.Context, in lanesInput) (contract.LaneList, error) {
 	if in.Repository != "" && in.Repository != exampleRepo {
 		return contract.LaneList{}, notFound("repository")
 	}
-	return contract.LaneList{Synthetic: true, Repositories: []string{exampleRepo}, Lanes: []contract.Lane{{
+	list := []contract.Lane{{
 		Handle: "example", Repository: exampleRepo, Base: exampleBase, CreatedAt: "2026-01-01T00:00:00Z", Holder: contract.HolderNone,
 		PullRequest: examplePR, Head: exampleHead,
-	}}}, ctx.Err()
+	}}
+	if in.Holder != "" && list[0].Holder != in.Holder {
+		list = []contract.Lane{}
+	}
+	if in.Compact && len(list) > 0 {
+		list[0].Path = ""
+	}
+	return contract.LaneList{Synthetic: true, Repositories: []string{exampleRepo}, Lanes: list}, ctx.Err()
 }
 
 func requirements(ctx context.Context, in pullInput) (contract.RequiredChecks, error) {
@@ -86,9 +101,15 @@ func workflow(ctx context.Context, in pullInput) (contract.PullState, error) {
 	return contract.PullState{Revision: rev, State: contract.StateOpen}, err
 }
 
-func ci(ctx context.Context, in pullInput) (contract.CheckList, error) {
+func ci(ctx context.Context, in ciInput) (contract.CheckList, error) {
 	rev, err := in.resolve(ctx)
-	return contract.CheckList{Revision: rev, Checks: []contract.Check{{Name: checkName, RunID: exampleRun, Attempt: 1, Conclusion: contract.ConclusionSuccess}}}, err
+	checks := []contract.Check{{Name: checkName, RunID: exampleRun, Attempt: 1, Conclusion: contract.ConclusionSuccess}}
+	if in.Compact {
+		checks = []contract.Check{}
+	} else if in.IncludeExcerpts != nil && !*in.IncludeExcerpts {
+		checks[0].Excerpt = ""
+	}
+	return contract.CheckList{Revision: rev, Checks: checks}, err
 }
 
 type waitInput struct {
