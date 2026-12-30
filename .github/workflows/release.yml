@@ -133,7 +133,7 @@ jobs:
 
   # PyPI trusts this file name, so this job cannot move to a shared workflow or
   # action. It runs no code of the repository. An upload cannot be taken back, so
-  # the pull request of the release starts the program from every Unix wheel in
+  # the pull request of the release starts the program from every supported wheel in
   # release-wheels.yml.
   pypi:
     needs: wheels
@@ -164,3 +164,26 @@ jobs:
       - uses: mikomiel/merge-guard/actions/release-finalize@9d474725e7ae5af4f90868de7e9c33be24eaaae9  # v0.22.0
         with:
           pypi-project: pr-guard
+
+  # Nothing may depend on this job: the registry is a third party. It also needs the
+  # line `mcp-name` of README.md on PyPI; without it, only the next version helps.
+  registry:
+    needs: [verify, finalize]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Publish server.json to the MCP registry
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          scripts/registry_entry.sh "$VERSION" "$RUNNER_TEMP/entry"
+          cd "$RUNNER_TEMP/entry"
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish --skip-existing server.json

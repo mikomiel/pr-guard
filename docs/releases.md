@@ -41,11 +41,16 @@ The inputs of a release build are the tagged commit, the Go version, the modules
 of merge-guard at the commit in [release.yml](../.github/workflows/release.yml),
 and `scripts/build_wheels.py` for the PyPI wheels.
 
-The release workflow publishes the Unix wheels to PyPI with trusted publishing and
+The release workflow publishes the wheels to PyPI with trusted publishing and
 attaches the same files to the GitHub Release and `SHA256SUMS`. The `finalize` job
 refuses to publish the release unless PyPI already serves exactly those wheels. To
 check a published wheel, run `pip download --no-deps pr-guard==X.Y.Z` in a clean
 environment and compare its SHA-256 with `SHA256SUMS`.
+
+After the GitHub Release is published, the `registry` job validates and publishes
+`server.json` to the [MCP registry](https://registry.modelcontextprotocol.io) through
+GitHub OIDC. The entry points at the PyPI package `pr-guard`, and the registry reads
+the `mcp-name` marker in the published PyPI README.
 
 `gh` must be logged in (`gh auth login`), and the `gh attestation verify` command
 below needs GitHub CLI 2.68.0 or later. Without them, download the archive and
