@@ -123,6 +123,26 @@ func TestUpdateGatesAndArgs(t *testing.T) {
 	if code := runUpdate(t.Context(), []string{"--check", "--version", "2.1.0"}, opts); code != 0 || !strings.Contains(out.String(), `"status":"would_update"`) {
 		t.Fatalf("check: code=%d out=%q diag=%q", code, out.String(), diag.String())
 	}
+	// A prerelease, a pseudo-version and a changed build are versions too.
+	for _, tc := range []struct {
+		current, target, want string
+		code                  int
+	}{
+		{"2.0.0-rc.1", "1.9.9", `{"outcome":"refused"}`, 3},
+		{"2.0.0-rc.1", "2.0.0", `"status":"would_update"`, 0},
+		{"2.0.1-0.20261230132400-80b8fae6ab60", "2.0.0", `{"outcome":"refused"}`, 3},
+		{"2.0.0+dirty", "1.9.9", `{"outcome":"refused"}`, 3},
+		{"2.0.0+dirty", "2.0.0", `"status":"up_to_date"`, 0},
+		{"dev", "1.9.9", `"status":"would_update"`, 0},
+	} {
+		out.Reset()
+		diag.Reset()
+		opts = base
+		opts.CurrentVersion, opts.Stdout, opts.Stderr = tc.current, &out, &diag
+		if code := runUpdate(t.Context(), []string{"--check", "--version", tc.target}, opts); code != tc.code || !strings.Contains(out.String(), tc.want) {
+			t.Fatalf("%s to %s: code=%d out=%q diag=%q", tc.current, tc.target, code, out.String(), diag.String())
+		}
+	}
 	// Invalid/joined/duplicate/extra args.
 	for _, args := range [][]string{{"--check=true"}, {"--check", "--check"}, {"--version"}, {"--version=1.2.3"}, {"--version", "v1.2.3"}, {"--version", "1.0.0", "--version", "1.2.3"}, {"synthetic-marker"}} {
 		out.Reset()

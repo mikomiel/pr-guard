@@ -34,7 +34,9 @@ const (
 )
 
 var (
-	semverPattern         = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$`)
+	semverPattern = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$`)
+	// SemVer 2.0.0: a prerelease and build metadata can follow X.Y.Z.
+	currentPattern        = regexp.MustCompile(`^(\d+\.\d+\.\d+)(-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
 	errRedirectRefused    = errors.New("redirects are refused")
 	containerCgroupTokens = []string{"/docker/", "/docker-", "/kubepods", "/containerd/", "/cri-containerd-", "/crio-", "/libpod-", "/lxc/", "/buildkit/"}
 )
@@ -279,23 +281,37 @@ func fetchLatestRelease(ctx context.Context, client *http.Client, endpoint, curr
 	return latest, releaseURL, contract.OK, ""
 }
 
-func compareSemver(a, b [3]uint64) int {
-	return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1]), cmp.Compare(a[2], b[2]))
+// compareRelease compares the release X.Y.Z with the running version by the
+// precedence of SemVer 2.0.0. It is false if one of them is not a version, such
+// as "dev". A prerelease or pseudo-version comes before the release with the same
+// numbers. Build metadata, such as "+dirty", does not count.
+func compareRelease(release, current string) (int, bool) {
+	rel, ok := parseSemverString(release)
+	parts := currentPattern.FindStringSubmatch(strings.TrimPrefix(strings.TrimSpace(current), "v"))
+	if !ok || parts == nil {
+		return 0, false
+	}
+	cur, ok := parseSemverString(parts[1])
+	if !ok {
+		return 0, false
+	}
+	prerelease := 0
+	if parts[2] != "" {
+		prerelease = 1
+	}
+	return cmp.Or(cmp.Compare(rel[0], cur[0]), cmp.Compare(rel[1], cur[1]), cmp.Compare(rel[2], cur[2]), prerelease), true
 }
 
 func resolveCheckStatus(currentVersion, latestVersion string) (string, bool) {
-	cur, ok := parseSemverString(strings.TrimPrefix(strings.TrimSpace(currentVersion), "v"))
-	if !ok {
+	order, ok := compareRelease(latestVersion, currentVersion)
+	switch {
+	case !ok:
 		return "dev_build", false
-	}
-	latest, ok := parseSemverString(latestVersion)
-	if !ok {
+	case order > 0:
+		return "update_available", true
+	default:
 		return "up_to_date", false
 	}
-	if compareSemver(latest, cur) > 0 {
-		return "update_available", true
-	}
-	return "up_to_date", false
 }
 
 func sanitizeVersion(s string) string {
@@ -337,7 +353,7 @@ func detectInstallMethod(exe string, env installEnv, latest string) (string, str
 	case isContainerInstall(env):
 		return "container", "Pull the new container image digest"
 	default:
-		return "standalone", "Install via uv tool install mm-pr-guard, go install github.com/mikomiel/pr-guard/cmd/pr-guard@v" + latest + ", or download from GitHub Releases"
+		return "standalone", "Run pr-guard update for a release archive on Linux or macOS, go install github.com/mikomiel/pr-guard/cmd/pr-guard@v" + latest + " for a Go build, or download from GitHub Releases"
 	}
 }
 
