@@ -231,7 +231,7 @@ def workflow_job_needs(text: str) -> dict[str, set[str]]:
 
 def check_release_needs(text: str) -> None:
     release_needs = workflow_job_needs(text)
-    assert {"pypi", "finalize"} <= release_needs.keys()
+    assert {"pypi", "finalize"}.issubset(release_needs)
     assert "pypi" in release_needs["finalize"]
     assert release_needs["finalize"] - {"pypi"} <= release_needs["pypi"]
     assert {"binaries", "windows", "wheels"} <= release_needs["pypi"]
