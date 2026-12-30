@@ -350,6 +350,8 @@ func TestStatusesErrors(t *testing.T) {
 	} {
 		if entries, err := serve(t, answers).Statuses(t.Context(), repo, head); !errors.Is(err, forge.ErrInvalid) || entries != nil {
 			t.Errorf("%s: %v, %v", name, entries, err)
+		} else if errors.Is(err, forge.ErrTooLarge) != (name == "too many rows") {
+			t.Errorf("%s: too large: %v", name, err)
 		}
 	}
 }

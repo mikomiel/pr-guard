@@ -47,11 +47,11 @@ func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forg
 	if err != nil {
 		return nil, err
 	}
-	reviews, err := readPages(ctx, c, "reviews", c.path(repo, "pulls", pull, "reviews"), func(r review) int64 { return r.ID })
+	reviews, err := readPages(ctx, c, "reviews", c.path(repo, "pulls", pull, "reviews"), url.Values{}, func(r review) int64 { return r.ID })
 	if err != nil {
 		return nil, err
 	}
-	comments, err := readPages(ctx, c, "review comments", c.path(repo, "pulls", pull, "comments"), func(l comment) int64 { return l.ID })
+	comments, err := readPages(ctx, c, "review comments", c.path(repo, "pulls", pull, "comments"), url.Values{}, func(l comment) int64 { return l.ID })
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +124,7 @@ func (c *Client) requests(ctx context.Context, target *url.URL) ([]forge.Review,
 // that goes away moves the rows after it, so one of them can be lost between two
 // pages. A list of several pages therefore counts only if two reads in turn give
 // the same rows.
-func readPages[T any](ctx context.Context, c *Client, what string, target *url.URL, id func(T) int64) ([]T, error) {
+func readPages[T any](ctx context.Context, c *Client, what string, target *url.URL, query url.Values, id func(T) int64) ([]T, error) {
 	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
 	var before []int64
 next:
@@ -133,7 +133,8 @@ next:
 		var ids []int64
 		seen := map[int64]bool{}
 		for n := 1; ; n++ {
-			query := url.Values{"per_page": {strconv.Itoa(pageSize)}, "page": {strconv.Itoa(n)}}
+			query.Set("per_page", strconv.Itoa(pageSize))
+			query.Set("page", strconv.Itoa(n))
 			var rows *[]T
 			header, err := c.get(ctx, what, target, query.Encode(), &rows)
 			if err != nil {
@@ -141,8 +142,11 @@ next:
 			}
 			// The link is not followed: the token goes only to our address.
 			more := strings.Contains(header.Get("Link"), `rel="next"`)
-			if rows == nil || more && len(*rows) == 0 || len(all)+len(*rows) > maxRows {
+			if rows == nil || more && len(*rows) == 0 {
 				return nil, invalid
+			}
+			if len(all)+len(*rows) > maxRows {
+				return nil, fmt.Errorf("read %s: %w", what, forge.ErrTooLarge)
 			}
 			for _, row := range *rows {
 				i := id(row)
