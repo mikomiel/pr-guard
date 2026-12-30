@@ -36,16 +36,24 @@ that `TestConformance`, `TestBuiltWorkflow` and `TestBuiltInWorkflow` build.
 ## Verify a release
 
 The inputs of a release build are the tagged commit, the Go version, the modules in
-`go.mod` with their checksums in `go.sum`, and the
+`go.mod` with their checksums in `go.sum`, the
 [`release-go` action](https://github.com/mikomiel/merge-guard/blob/main/docs/release-actions.md#go-programs)
-of merge-guard at the commit in [release.yml](../.github/workflows/release.yml).
+of merge-guard at the commit in [release.yml](../.github/workflows/release.yml),
+and `scripts/build_wheels.py` for the PyPI wheels.
+
+The release workflow publishes the Unix wheels to PyPI with trusted publishing and
+attaches the same files to the GitHub Release and `SHA256SUMS`. The `finalize` job
+refuses to publish the release unless PyPI already serves exactly those wheels. To
+check a published wheel, run `pip download --no-deps pr-guard==X.Y.Z` in a clean
+environment and compare its SHA-256 with `SHA256SUMS`.
 
 `gh` must be logged in (`gh auth login`), and the `gh attestation verify` command
 below needs GitHub CLI 2.68.0 or later. Without them, download the archive and
 `SHA256SUMS` from the [release page](https://github.com/mikomiel/pr-guard/releases/latest)
 and check only the checksums. They do not prove who built the archive. The macOS programs
 are not notarized by Apple, so macOS can block a copy that you download with a browser.
-Use `gh` there.
+Use `gh` there. The wheel files attached to the release are the ones published to
+PyPI for the same version.
 
 Replace `X.Y.Z` with the release and `linux_amd64` with your platform. Check the
 checksums and the provenance, and stop if a check fails. The last two commands need Go
