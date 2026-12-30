@@ -11,7 +11,7 @@
 | Linux, arm64 | Release archive, backend program | Build only |
 | macOS, amd64 | Release archive, backend program | Tests with the race detector, except Linux-only ones; the program from the archive starts (release pull requests and build changes) |
 | macOS, arm64 | Release archive, backend program | The program from the archive starts (release pull requests and build changes) |
-| Windows, amd64 | `go install` or your own build; no backend program | `go vet` and build only |
+| Windows, amd64 | Release archive, wheel; no backend program | `go vet` and build; the program from the archive and the wheel starts (release pull requests and build changes) |
 | MCP client applications | Examples for Claude Code and Codex | None. Tests use the Go SDK client or send protocol messages |
 | [Built-in backend](cli.md#built-in-backend), experimental | Forgejo 17 or later: reads, workspaces, `publish`, `refresh`, `resolve`, `hold`, `release_hold`, `retire` and `cleanup`; github.com: reads. See [known limits](cli.md#built-in-backend) and [trust boundaries](design/built-in-backend-trust.md) | Fake servers (including end-to-end built-binary workflow and conformance tests), partly with recorded replies of Forgejo 17.0.5 and github.com; no automated run against a real forge. `publish` was also tried by hand on Forgejo 17.0.5 |
 
@@ -62,7 +62,8 @@ PyPI for the same version.
 
 Replace `X.Y.Z` with the release and `linux_amd64` with your platform. Check the
 checksums and the provenance, and stop if a check fails. The last two commands need Go
-and Git:
+and Git. On Windows the archive is `pr-guard_X.Y.Z_windows_amd64.tar.gz` and the program
+inside is `pr-guard_X.Y.Z_windows_amd64/pr-guard.exe`; pass that path to `go version -m`.
 
 ```sh
 gh release download vX.Y.Z --repo mikomiel/pr-guard
@@ -75,7 +76,8 @@ go version -m pr-guard_X.Y.Z_linux_amd64/pr-guard
 git ls-remote https://github.com/mikomiel/pr-guard refs/tags/vX.Y.Z
 ```
 
-The program is `pr-guard_X.Y.Z_linux_amd64/pr-guard`.
+The program is `pr-guard_X.Y.Z_linux_amd64/pr-guard` on Linux and
+`pr-guard_X.Y.Z_windows_amd64/pr-guard.exe` on Windows.
 
 `go version -m` shows the Go version in its first line, the release in the `mod`
 line and each module with its checksum in a `dep` line. In the `build` lines,

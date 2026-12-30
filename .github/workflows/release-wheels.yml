@@ -1,6 +1,6 @@
 name: release wheels
 
-# Verifies before a release that the Unix wheels build and that every supported
+# Verifies before a release that the wheels build and that every supported
 # platform installs and runs the packaged pr-guard binary. This is not a required
 # check because its path filter skips unrelated changes.
 on:
@@ -77,6 +77,9 @@ jobs:
           - runner: macos-15
             os: macosx
             arch: arm64
+          - runner: windows-2025
+            os: win
+            arch: amd64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     permissions: {}
@@ -92,8 +95,12 @@ jobs:
           WHEEL_OS: ${{ matrix.os }}
           ARCH: ${{ matrix.arch }}
         run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --no-index \
+          python=python3 programs="$RUNNER_TEMP/venv/bin" suffix=""
+          if [ "$RUNNER_OS" = Windows ]; then
+            python=python programs="$RUNNER_TEMP/venv/Scripts" suffix=".exe"
+          fi
+          "$python" -m venv "$RUNNER_TEMP/venv"
+          "$programs/pip" install --disable-pip-version-check --no-index \
             dist/*-"$WHEEL_OS"_*"$ARCH".whl
-          "$RUNNER_TEMP/venv/bin/pr-guard" version | tee /dev/stderr |
-            jq --exit-status --arg version "$VERSION" '.version == $version'
+          output="$("$programs/pr-guard$suffix" version)"
+          "$python" -I -c 'import json, sys; assert json.loads(sys.argv[1])["version"] == sys.argv[2]' "$output" "$VERSION"

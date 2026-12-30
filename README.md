@@ -71,7 +71,8 @@ The program is then in `$(go env GOPATH)/bin`, or in `GOBIN` if you set it.
 
 Without Go or `uv`, download the archive for your system from the
 [latest release](https://github.com/mikomiel/pr-guard/releases/latest). The names end
-in `linux_amd64`, `linux_arm64`, `darwin_amd64` or `darwin_arm64` (macOS).
+in `linux_amd64`, `linux_arm64`, `darwin_amd64`, `darwin_arm64` (macOS) or
+`windows_amd64`. The Windows archive holds `pr-guard.exe`.
 [Verify a release](https://github.com/mikomiel/pr-guard/blob/main/docs/releases.md#verify-a-release)
 shows how to download, check and unpack it, and what to know on macOS.
 
