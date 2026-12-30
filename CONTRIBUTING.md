@@ -38,11 +38,14 @@ The test builds both programs itself. It loses one `publish` reply on purpose, s
 `backend failed` line before `PASS` is expected. To measure startup, memory and calls,
 use the [synthetic benchmark](docs/benchmarks.md).
 
-When Go files change, CI also builds and tests on macOS, checks for known
-vulnerabilities and fuzzes the request decoders for a short fixed time. For a
-release pull request and for a change to the build, CI also starts the program from
-both macOS release archives and the Windows release archive. These checks are not
-required, but a failure stops an automatic merge. To repeat a fuzz run:
+When Go files change, CI also builds and tests on macOS and runs
+[govulncheck](.github/workflows/govulncheck.yml) against the published Go
+vulnerability database. The request decoders are fuzzed on a weekly schedule or
+on demand in [fuzz.yml](.github/workflows/fuzz.yml), which uploads a failing input
+as an artifact. For a release pull request and for a change to the build, CI also
+starts the program from both macOS release archives and the Windows release
+archive. These checks are not required, but a failure stops an automatic merge.
+To repeat a fuzz run:
 
 ```sh
 go test -run '^$' -fuzz '^FuzzRead$' -fuzztime 30s ./internal/contract
