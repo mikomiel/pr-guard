@@ -3,6 +3,7 @@ package backend
 import (
 	"cmp"
 	"context"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -32,7 +33,7 @@ var (
 
 // view makes the result of one operation. rev has the head of pull. token is the
 // one of the reader, so that no text of the server can show it.
-type view func(ctx context.Context, cfg *config.Config, reader forge.Reader, repository config.Repository, pull forge.Pull, rev contract.Revision, token secret.Token) (contract.Payload, error)
+type view func(ctx context.Context, cfg *config.Config, reader forge.Reader, repository config.Repository, pull forge.Pull, rev contract.Revision, token secret.Token, raw jsontext.Value) (contract.Payload, error)
 
 // pullRead reads the pull request of a request, also if the result needs only
 // its head.
@@ -66,7 +67,10 @@ func pullRead(result view) handler {
 			return unavailable, nil
 		}
 		rev := contract.Revision{Repository: repository.Alias, PullRequest: pull.Number, Head: pull.Head}
-		data, err := result(ctx, cfg, reader, repository, pull, rev, token)
+		data, err := result(ctx, cfg, reader, repository, pull, rev, token, req.Arguments)
+		if errors.Is(err, errRequest) {
+			return contract.Response{}, errRequest
+		}
 		if err != nil { // Also not found: the pull request exists.
 			return unavailable, nil
 		}
@@ -99,7 +103,7 @@ func find(cfg *config.Config, alias string) (config.Repository, *contract.Respon
 	return cfg.Repositories[i], nil
 }
 
-func workflowStatus(ctx context.Context, cfg *config.Config, reader forge.Reader, repository config.Repository, pull forge.Pull, rev contract.Revision, token secret.Token) (contract.Payload, error) {
+func workflowStatus(ctx context.Context, cfg *config.Config, reader forge.Reader, repository config.Repository, pull forge.Pull, rev contract.Revision, token secret.Token, _ jsontext.Value) (contract.Payload, error) {
 	// A read that fails leaves its part out, so the reply is still true.
 	state, _ := pullState(ctx, cfg, reader, repository, pull, rev, token)
 	return state, nil
@@ -118,6 +122,9 @@ func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, rep
 	// required check can still decide the next step.
 	reviews, reviewsErr := reader.Reviews(ctx, repository.Repository, pull.Number)
 	if stopPolling(reviewsErr) {
+		if pull.State == contract.StateOpen {
+			state.NextStepReason = contract.ReasonReviewsUnavailable
+		}
 		return state, reviewsErr
 	}
 	if reviewsErr == nil {
@@ -144,10 +151,12 @@ func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, rep
 	}
 	// Otherwise the step is absent for any statuses.
 	if pull.Conflict == forge.ConflictUnknown {
+		state.NextStepReason = contract.ReasonConflictUnknown
 		return state, reviewsErr
 	}
 	statuses, err := reader.Statuses(ctx, repository.Repository, rev.Head)
 	if err != nil {
+		state.NextStepReason = contract.ReasonChecksUnavailable
 		if stopPolling(err) || reviewsErr == nil {
 			return state, err
 		}
@@ -155,6 +164,7 @@ func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, rep
 	}
 	for _, entry := range statuses {
 		if stopPolling(entry.Unread) {
+			state.NextStepReason = contract.ReasonChecksUnavailable
 			return state, entry.Unread
 		}
 	}
@@ -164,6 +174,7 @@ func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, rep
 			state.NextStep = contract.NextFixChecks
 			return state, unreadRequired(statuses, repository)
 		}
+		state.NextStepReason = contract.ReasonReviewsUnavailable
 		return state, reviewsErr
 	}
 	var unresolved map[int64]bool
@@ -171,17 +182,20 @@ func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, rep
 	if nextstep.Late(pull, repository, now) {
 		unresolved, unread = markQueued(ctx, reader, repository, rev, statuses)
 		if stopPolling(unread) {
+			state.NextStepReason = contract.ReasonRequiredCheckUnread
 			return state, unread
 		}
 	}
-	held, err := holdsOf(cfg, repository, reader).Held(ctx, cfg.Principal, pull.Number)
-	if stopPolling(err) {
-		return state, err
+	held, holdErr := holdsOf(cfg, repository, reader).Held(ctx, cfg.Principal, pull.Number)
+	if stopPolling(holdErr) {
+		state.NextStepReason = contract.ReasonHoldUnavailable
+		return state, holdErr
 	}
 	state.NextStep = nextstep.Decide(pull, statuses, reviews, held, repository, now)
 	// What was not read can change any step that depends on whether an
 	// unresolved late pending required check has started (such as wait, or
 	// release_hold with an unanswered prior-head change request).
+	err = holdErr
 	if err == nil && unread != nil && queuedChangesStep(pull, statuses, unresolved, reviews, held, repository, now, state.NextStep) {
 		err = unread
 	}
@@ -193,10 +207,18 @@ func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, rep
 		err = nil
 	case err != nil:
 		state.NextStep = ""
+		if holdErr != nil {
+			state.NextStepReason = contract.ReasonHoldUnavailable
+		} else {
+			state.NextStepReason = contract.ReasonRequiredCheckUnread
+		}
 	}
 	// The unread result can hide a failure, which comes before every other step.
 	if run != nil && state.NextStep != contract.NextRefresh && state.NextStep != contract.NextFixChecks {
 		state.NextStep = ""
+		if state.NextStepReason == "" {
+			state.NextStepReason = contract.ReasonRequiredCheckUnread
+		}
 	}
 	// Also a step that stays is not final then.
 	return state, errors.Join(err, run)
@@ -279,7 +301,7 @@ func findings(reviews []forge.Review, head, token string) []contract.Finding {
 	return append(list[:maxFindings-1], last)
 }
 
-func requirements(_ context.Context, _ *config.Config, _ forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision, _ secret.Token) (contract.Payload, error) {
+func requirements(_ context.Context, _ *config.Config, _ forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision, _ secret.Token, _ jsontext.Value) (contract.Payload, error) {
 	required := []contract.RequiredCheck{}
 	for _, name := range repository.RequiredChecks {
 		required = append(required, contract.RequiredCheck{Name: name})
@@ -287,7 +309,7 @@ func requirements(_ context.Context, _ *config.Config, _ forge.Reader, repositor
 	return contract.RequiredChecks{Revision: rev, Checks: required}, nil
 }
 
-func status(ctx context.Context, _ *config.Config, reader forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision, _ secret.Token) (contract.Payload, error) {
+func status(ctx context.Context, _ *config.Config, reader forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision, _ secret.Token, _ jsontext.Value) (contract.Payload, error) {
 	entries, err := reader.Statuses(ctx, repository.Repository, rev.Head)
 	if err != nil {
 		return nil, err
@@ -296,12 +318,28 @@ func status(ctx context.Context, _ *config.Config, reader forge.Reader, reposito
 	return contract.CheckSummary{Revision: rev, Conclusion: conclusion}, nil
 }
 
-func ciStatus(ctx context.Context, _ *config.Config, reader forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision, token secret.Token) (contract.Payload, error) {
+func ciStatus(ctx context.Context, _ *config.Config, reader forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision, token secret.Token, raw jsontext.Value) (contract.Payload, error) {
+	var args struct {
+		Compact         bool  `json:"compact"`
+		IncludeExcerpts *bool `json:"include_excerpts"`
+	}
+	if jsonv2.Unmarshal(raw, &args) != nil {
+		return nil, errRequest
+	}
 	entries, err := reader.Statuses(ctx, repository.Repository, rev.Head)
 	if err != nil {
 		return nil, err
 	}
 	list, _ := checks.Decide(entries, repository.RequiredChecks)
-	addRuns(ctx, reader, repository, rev, entries, list, token.Reveal())
+	includeExcerpts := !args.Compact && (args.IncludeExcerpts == nil || *args.IncludeExcerpts)
+	addRunsExcerpts(ctx, reader, repository, rev, entries, list, token.Reveal(), includeExcerpts)
+	if args.Compact {
+		if list == nil {
+			list = []contract.Check{}
+		}
+		list = slices.DeleteFunc(list, func(c contract.Check) bool {
+			return c.Conclusion == contract.ConclusionSuccess || c.Conclusion == contract.ConclusionSkipped
+		})
+	}
 	return contract.CheckList{Revision: rev, Checks: list}, nil
 }
