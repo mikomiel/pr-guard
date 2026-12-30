@@ -33,7 +33,7 @@ the client, or the agent can go around pr-guard.
   contacts no forge. It never decides whether to merge.
 - **Your own backend:** pr-guard can get its answers from
   [a program that you write](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md#backend-programs).
-  An MCP client then also gets nine
+  An MCP client then also gets up to nine
   [workspace tools](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md#workspace-operations),
   for example to publish a change. Most of them change something. pr-guard never
   repeats a write. If a result is uncertain, the client decides what to do.
@@ -50,9 +50,18 @@ the client, or the agent can go around pr-guard.
 The project is written with AI coding agents. Before the merge, every pull request
 gets an independent AI review and the required checks.
 
+## Tools
+
+| Group | Tools | Availability |
+| --- | --- | --- |
+| Read (6) | `lanes`, `status`, `publish_requirements`, `workflow_status`, `ci_status`, `wait_event` | Always (synthetic example without `--backend` or `--config`). `lanes` supports `holder`/`compact`; `ci_status` supports `compact`/`include_excerpts`. |
+| Workspace (4) | `prepare`, `claim`, `preview`, `retire` | External `--backend`, or Forgejo `--config`. |
+| Push (3) | `publish`, `refresh`, `resolve` | External `--backend`, or Forgejo `--config` when at least one repository sets `secret_scan`. |
+| Hold (2) | `hold`, `release_hold` | External `--backend`, or Forgejo `--config` when `forge.hold_label` is configured. |
+
 ## Install
 
-With `uv`, without a separate Go toolchain, on Linux or macOS:
+With `uv`, without a separate Go toolchain (static Go binary inside a platform wheel, no Python runtime needed):
 
 ```sh
 uv tool install pr-guard
@@ -61,7 +70,6 @@ uv tool install pr-guard
 Run it without installing with `uvx pr-guard mcp`. The wheels on
 [PyPI](https://pypi.org/project/pr-guard/) cover Linux and macOS on amd64 and arm64,
 and Windows on amd64.
-
 With Go 1.27.5 or later, on every platform:
 
 ```sh
@@ -76,6 +84,18 @@ in `linux_amd64`, `linux_arm64`, `darwin_amd64`, `darwin_arm64` (macOS) or
 `windows_amd64`. The Windows archive holds `pr-guard.exe`.
 [Verify a release](https://github.com/mikomiel/pr-guard/blob/main/docs/releases.md#verify-a-release)
 shows how to download, check and unpack it, and what to know on macOS.
+See [Upgrading](https://github.com/mikomiel/pr-guard/blob/main/docs/upgrading.md) for
+`pr-guard check-update` and attested standalone `pr-guard update`.
+
+## Footprint
+
+Measured once via `go run ./cmd/pr-guard-bench -mode=direct -n=1` on Go 1.27.5,
+`linux/amd64`, synthetic 6-tool fixture:
+
+- `startup_list_ms`: `6.30 ms`
+- `warm_status_ms`: `0.30–0.69 ms` (median `0.39 ms`)
+- Adapter memory: `pss_kib=10944`, `rss_kib=15232`
+- Default built-in backend child limit: `GOMEMLIMIT=256MiB`
 
 ## Build
 
@@ -100,10 +120,49 @@ printf '%s\n' '{"pull_request":1}' | ./pr-guard read status
 {"version":1,"outcome":"ok","data":{"synthetic":true,"repository":"example","pull_request":1,"head":"0123456789abcdef0123456789abcdef01234567","conclusion":"success"}}
 ```
 
+<details>
+<summary>Example MCP call and reply</summary>
+
+Request:
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"status","arguments":{"pull_request":1}}}
+```
+
+Reply:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "_meta": {
+      "io.github.mikomiel/pr-guard-outcome": "ok"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"conclusion\":\"success\",\"head\":\"0123456789abcdef0123456789abcdef01234567\",\"pull_request\":1,\"repository\":\"example\",\"synthetic\":true}"
+      }
+    ],
+    "structuredContent": {
+      "conclusion": "success",
+      "head": "0123456789abcdef0123456789abcdef01234567",
+      "pull_request": 1,
+      "repository": "example",
+      "synthetic": true
+    }
+  }
+}
+```
+
+</details>
+
 ## Connect an MCP client
 
-Copy the example for your client. Replace `/usr/local/bin/pr-guard` with the
-absolute path of your executable.
+See [Client configuration](https://github.com/mikomiel/pr-guard/blob/main/docs/clients.md)
+for Claude Code, Claude Desktop, Cursor, VS Code Copilot, Codex CLI, OpenCode, and
+generic stdio clients. Quick examples:
 
 | Client | Example | Destination |
 | --- | --- | --- |
@@ -147,8 +206,11 @@ For a backend program that reads real pull requests, see the
 ## Learn more
 
 - [From task to deployment](https://github.com/mikomiel/pr-guard/blob/main/docs/change-path.md): the steps that pr-guard covers, in one picture.
+- [Client configuration](https://github.com/mikomiel/pr-guard/blob/main/docs/clients.md): Claude Code, Claude Desktop, Cursor, VS Code Copilot, Codex CLI, OpenCode, and the Claude Code plugin.
+- [Agent setup](https://github.com/mikomiel/pr-guard/blob/main/docs/agent-setup.md): `config init`, `doctor --probe`, MCP prompts, compact reads, and safety rules.
+- [Upgrading](https://github.com/mikomiel/pr-guard/blob/main/docs/upgrading.md): `check-update`, attested standalone `update`, and package-manager upgrades.
 - [Contract](https://github.com/mikomiel/pr-guard/blob/main/docs/contract.md): operations, outcomes and how to write a backend.
-- [Command line](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md): commands, input and exit codes.
+- [Command line](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md): commands, configuration, workspaces, input and exit codes.
 - [Releases](https://github.com/mikomiel/pr-guard/blob/main/docs/releases.md): what is supported and how to verify a release.
 - [Contributing](https://github.com/mikomiel/pr-guard/blob/main/CONTRIBUTING.md): local checks and review.
 - [Security](https://github.com/mikomiel/pr-guard/blob/main/SECURITY.md): private reporting.

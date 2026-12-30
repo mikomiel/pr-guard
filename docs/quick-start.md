@@ -10,7 +10,7 @@ file and go around pr-guard. Read
 
 ## 1. Install
 
-You need pr-guard 0.8.0 or later. With Go 1.27.5 or later:
+You need pr-guard 0.13.0 or later. With Go 1.27.5 or later:
 
 ```sh
 go install github.com/mikomiel/pr-guard/cmd/pr-guard@latest
@@ -79,6 +79,10 @@ pr-guard config check --config "$HOME/.config/pr-guard/config.toml"
 ```
 
 `null` is fine for reads. This check does not contact the forge.
+
+As optional helpers, `pr-guard config init` writes a new `0600` starter file without
+overwriting an existing file, and `pr-guard doctor --probe --config FILE` sends an
+opt-in read-only probe to verify forge access and repository visibility.
 
 ## 4. Read a pull request
 
