@@ -96,10 +96,12 @@ line and each module with its checksum in a `dep` line. In the `build` lines,
 `GOOS` and `GOARCH` are the platform, `vcs.revision` must be the commit that
 `git ls-remote` prints, and `vcs.modified` must be `false`.
 
-To rebuild, use Linux with Python 3.12, the Go version that the program shows and
-default Go settings. `ACTION_COMMIT` is the 40-digit commit after `release-go@` in
-`.github/workflows/release.yml` of the tag. If the tag has `scripts/build_release.sh`,
-run `bash scripts/build_release.sh X.Y.Z ../rebuilt` in place of the commands between
+To rebuild, use Linux, the Go version that the program shows and default Go settings.
+`ACTION_COMMIT` is the 40-digit commit after `release-go@` in
+`.github/workflows/release.yml` of the tag. For `python3`, use the `python-version` in
+`actions/release-go/action.yml` of merge-guard at that commit, or Python 3.12 if that
+file names none. If the tag has `scripts/build_release.sh`, run
+`bash scripts/build_release.sh X.Y.Z ../rebuilt` in place of the commands between
 `go mod verify` and `sha256sum`:
 
 ```sh
