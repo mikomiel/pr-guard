@@ -17,16 +17,16 @@ Exit codes: `0` ok, `2` invalid flags, `3` refused (network, HTTP, TLS, redirect
 | Install method | Command |
 | --- | --- |
 | Standalone release archive (Linux/macOS, `amd64`/`arm64`) | `pr-guard update` (dry-run: `pr-guard update --check`) |
-| `uv tool` | `uv tool upgrade pr-guard` |
-| `uvx` | `uvx --refresh pr-guard version` (or pass your subcommand) |
-| `pipx` | `pipx upgrade pr-guard` |
+| `uv tool` | `uv tool upgrade mm-pr-guard` |
+| `uvx` | `uvx --refresh mm-pr-guard version` (or pass your subcommand) |
+| `pipx` | `pipx upgrade mm-pr-guard` |
 | Claude Code plugin | Runs `pr-guard` from `PATH`; upgrade that executable via its own install method and update the plugin via Claude Code's plugin manager |
 | Homebrew | `brew upgrade pr-guard` |
 | Nix | Update the flake input or package channel |
 | Container image | Pull the new container image digest |
 | `go install` | `go install github.com/mikomiel/pr-guard/cmd/pr-guard@latest` |
 
-`pr-guard update` detects `uv_tool`, `uvx`, `pipx`, `claude_plugin`, `homebrew`, `nix`, and `container` installs and refuses them with exit `3` and the matching upgrade command above (making zero network calls and zero disk writes). A `go install` binary under `GOPATH/bin` has no distinct marker and is reported as `standalone`; upgrade it with `go install` instead of `pr-guard update`.
+`pr-guard update` detects `uv_tool`, `uvx`, `pipx`, `claude_plugin`, `homebrew`, `nix`, and `container` installs and refuses them with exit `3` and the matching upgrade command above (making zero network calls and zero disk writes). The PyPI distribution is `mm-pr-guard`, and `uv tool install mm-pr-guard` installs the `pr-guard` command. A `go install` binary under `GOPATH/bin` has no distinct marker and is reported as `standalone`; upgrade it with `go install` instead of `pr-guard update`.
 
 ### Container detection caveat
 
@@ -55,7 +55,7 @@ pr-guard update --version X.Y.Z      # install one specific release (no leading 
 
 Because `pr-guard update` refuses downgrades, roll back by reinstalling the previous release manually:
 
-- **`uv tool` / `pipx`:** reinstall the pinned version explicitly (`uv tool install --force pr-guard==PREV.Y.Z` or `pipx install --force pr-guard==PREV.Y.Z`).
+- **`uv tool` / `pipx`:** reinstall the pinned version explicitly (`uv tool install --force mm-pr-guard==PREV.Y.Z` or `pipx install --force mm-pr-guard==PREV.Y.Z`).
 - **Standalone archive:** download `vPREV.Y.Z`, verify `SHA256SUMS` and `gh attestation verify` as shown in [Verify a release](releases.md#verify-a-release), and replace the binary.
 - **Containers:** revert to the previous image digest.
 

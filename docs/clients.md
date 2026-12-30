@@ -1,6 +1,6 @@
 # Client configuration
 
-Each client below starts `pr-guard` over stdio. Install it first via `uv tool install pr-guard`, `uvx pr-guard`, `go install`, or a [release archive](../README.md#install).
+Each client below starts `pr-guard` over stdio. Install it first via `uv tool install mm-pr-guard` (which installs the `pr-guard` command), `uvx mm-pr-guard mcp`, `go install`, or a [release archive](../README.md#install).
 
 For real repositories, append `["--config", "/absolute/path/to/config.toml"]` to `args` (or pass `--backend /absolute/path/to/program`). Without either option, every answer is synthetic example data. If a client cannot find `pr-guard`, pass its absolute path as `command` (`command -v pr-guard`, or `(Get-Command pr-guard).Source` in PowerShell).
 
@@ -16,7 +16,7 @@ Project `.mcp.json`:
     "pr-guard": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["pr-guard", "mcp"],
+      "args": ["mm-pr-guard", "mcp"],
       "env": {}
     }
   }
@@ -72,7 +72,7 @@ Project `.cursor/mcp.json`, or `~/.cursor/mcp.json` globally:
     "pr-guard": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["pr-guard", "mcp"]
+      "args": ["mm-pr-guard", "mcp"]
     }
   }
 }
@@ -90,7 +90,7 @@ Workspace `.vscode/mcp.json`, or VS Code's user `mcp.json` (open with the `MCP: 
     "pr-guard": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["pr-guard", "mcp"]
+      "args": ["mm-pr-guard", "mcp"]
     }
   }
 }
@@ -105,7 +105,7 @@ Use `["mcp", "--config", "/absolute/path/to/config.toml"]` with an absolute `com
 ```toml
 [mcp_servers.pr-guard]
 command = "uvx"
-args = ["pr-guard", "mcp"]
+args = ["mm-pr-guard", "mcp"]
 ```
 
 With a local binary and configuration file:
@@ -125,7 +125,7 @@ args = ["mcp", "--config", "/absolute/path/to/config.toml"]
   "mcp": {
     "pr-guard": {
       "type": "local",
-      "command": ["uvx", "pr-guard", "mcp"],
+      "command": ["uvx", "mm-pr-guard", "mcp"],
       "enabled": true
     }
   }

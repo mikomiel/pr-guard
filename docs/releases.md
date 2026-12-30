@@ -37,7 +37,7 @@ runs with `-race` (`cmd/pr-guard/testhelpers_test.go`).
 ## Install and upgrade
 
 Static Go binaries are distributed via GitHub Releases, `go install`, and PyPI
-platform wheels (`uv tool install pr-guard` or `uvx pr-guard mcp`). For standalone
+platform wheels (`uv tool install mm-pr-guard` or `uvx mm-pr-guard mcp`). For standalone
 release-archive installs, `pr-guard update` verifies `SHA256SUMS` and runs
 `gh attestation verify` automatically before swapping binaries; see
 [upgrading.md](upgrading.md) for all install methods.
@@ -53,12 +53,12 @@ and `scripts/build_wheels.py` for the PyPI wheels.
 The release workflow publishes the wheels to PyPI with trusted publishing and
 attaches the same files to the GitHub Release and `SHA256SUMS`. The `finalize` job
 refuses to publish the release unless PyPI already serves exactly those wheels. To
-check a published wheel, run `pip download --no-deps pr-guard==X.Y.Z` in a clean
+check a published wheel, run `pip download --no-deps mm-pr-guard==X.Y.Z` in a clean
 environment and compare its SHA-256 with `SHA256SUMS`.
 
 After the GitHub Release is published, the `registry` job validates and publishes
 `server.json` to the [MCP registry](https://registry.modelcontextprotocol.io) through
-GitHub OIDC. The entry points at the PyPI package `pr-guard`, and the registry reads
+GitHub OIDC. The entry points at the PyPI package `mm-pr-guard`, and the registry reads
 the `mcp-name` marker in the published PyPI README.
 
 `gh` must be logged in (`gh auth login`), and the `gh attestation verify` command

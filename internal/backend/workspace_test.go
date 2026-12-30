@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -113,10 +114,24 @@ func (f *fixture) call(cfg *config.Config, session, operation, arguments string)
 	return callWith(f.t, f.watch, cfg, session, operation, arguments)
 }
 
+func withoutProxyEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		switch strings.ToUpper(key) {
+		case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY":
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 func (f *fixture) git(args ...string) {
 	f.t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=Example", "-c", "user.email=example@example.com"}, args...)...)
+	cmd := exec.Command("git", append([]string{"-c", "user.name=Example", "-c", "user.email=example@example.com", "-c", "http.proxy="}, args...)...)
 	cmd.Dir = f.root
+	cmd.Env = withoutProxyEnv(os.Environ())
 	if out, err := cmd.CombinedOutput(); err != nil {
 		f.t.Fatal(err, string(out))
 	}
@@ -886,4 +901,37 @@ func TestLanesFilterAndCompact(t *testing.T) {
 	want(t, f.call(cfg, "one", "lanes", `{"holder":"none"}`), `"handle":"`+handle+`"`)
 	want(t, f.call(cfg, "one", "lanes", `{"holder":"self"}`), `"lanes":[]`)
 	want(t, f.call(cfg, "one", "lanes", `{"holder":"other"}`), `"lanes":[]`)
+}
+
+func TestFixtureGitIgnoresProxyEnv(t *testing.T) {
+	got := withoutProxyEnv([]string{
+		"PATH=/usr/bin",
+		"HTTP_PROXY=http://127.0.0.1:1",
+		"Http_Proxy=http://127.0.0.1:1",
+		"https_proxy=http://127.0.0.1:1",
+		"All_Proxy=http://127.0.0.1:1",
+		"NO_PROXY=localhost",
+		"no_proxy=127.0.0.1",
+		"KEEP_ME=1",
+	})
+	if !slices.Equal(got, []string{"PATH=/usr/bin", "KEEP_ME=1"}) {
+		t.Fatalf("withoutProxyEnv() = %q, want [PATH=/usr/bin KEEP_ME=1]", got)
+	}
+	// Do not call t.Parallel(): t.Setenv mutates process state.
+	for _, key := range []string{
+		"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+		"http_proxy", "https_proxy", "all_proxy",
+	} {
+		t.Setenv(key, "http://127.0.0.1:1")
+	}
+	for _, key := range []string{"NO_PROXY", "no_proxy"} {
+		t.Setenv(key, "")
+	}
+	cfgPath := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(cfgPath, []byte("[http]\n\tproxy = http://127.0.0.1:1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", cfgPath)
+	f := newFixture(t)
+	f.git("-C", "seed", "fetch", "--quiet", f.url+"/owner/name.git", "main")
 }

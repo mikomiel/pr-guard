@@ -20,10 +20,42 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "pr-guard"
-FILE_STEM = "pr_guard"
+NAME = "mm-pr-guard"
+FILE_STEM = "mm_pr_guard"
+BINARY = "pr-guard"
 MODULE = "github.com/mikomiel/pr-guard"
 SOURCE = "https://github.com/mikomiel/pr-guard"
+ENTRY_POINTS = f"[console_scripts]\n{NAME} = {FILE_STEM}:main\n"
+LAUNCHER = '''"""Launcher that delegates to the bundled pr-guard executable."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import sysconfig
+from pathlib import Path
+
+
+def main() -> None:
+    exe = "pr-guard.exe" if os.name == "nt" else "pr-guard"
+    candidates: list[Path] = []
+    if sys.argv and sys.argv[0]:
+        raw = sys.argv[0]
+        arg0 = Path(raw)
+        if (arg0.is_absolute() or os.sep in raw or (os.altsep and os.altsep in raw)) and arg0.is_file():
+            candidates.append(arg0.resolve().with_name(exe))
+    scripts = sysconfig.get_path("scripts")
+    if scripts:
+        candidates.append(Path(scripts) / exe)
+    binary = next((path for path in candidates if path.is_file()), None)
+    if binary is None:
+        print(f"mm-pr-guard: {exe} executable not found", file=sys.stderr)
+        raise SystemExit(1)
+    if os.name == "nt":
+        raise SystemExit(subprocess.run([str(binary), *sys.argv[1:]], check=False).returncode)
+    os.execv(str(binary), [str(binary), *sys.argv[1:]])
+'''
 SUMMARY = "MCP server and CLI for pull request checks and isolated workspace workflows"
 # Licenses of pr-guard (Apache-2.0), the Go stdlib (BSD-3-Clause), and linked modules.
 LICENSE_EXPRESSION = "Apache-2.0 AND BSD-3-Clause AND MIT"
@@ -60,7 +92,7 @@ def build(goos: str, goarch: str, version: str, out: Path) -> tuple[bytes, dict[
         "GOARCH": goarch,
     }
     program = out / f"{goos}-{goarch}"
-    run("go", "build", "-buildvcs=true", "-o", str(program), f"./cmd/{NAME}", env=env)
+    run("go", "build", "-buildvcs=true", "-o", str(program), f"./cmd/{BINARY}", env=env)
     recorded = re.search(rf"^\s+mod\s+{re.escape(MODULE)}\s+(\S+)", run("go", "version", "-m", str(program)), re.MULTILINE)
     if not recorded or recorded[1] != f"v{version}":
         raise SystemExit(
@@ -75,7 +107,7 @@ def build(goos: str, goarch: str, version: str, out: Path) -> tuple[bytes, dict[
         "-deps",
         "-f",
         "{{with .Module}}{{if not .Main}}{{.Path}}\t{{.Dir}}{{end}}{{end}}",
-        f"./cmd/{NAME}",
+        f"./cmd/{BINARY}",
         env=env,
     )
     directories.update(line.split("\t", 1) for line in listed.splitlines() if line)
@@ -122,7 +154,9 @@ def wheel(
     tags = [f"Tag: py3-none-{one}" for one in platform.split(".")]
     built_by = ["Wheel-Version: 1.0", "Generator: build_wheels.py", "Root-Is-Purelib: false"]
     files = {
-        f"{FILE_STEM}-{version}.data/scripts/{NAME}{suffix}": (program, 0o755),
+        f"{FILE_STEM}-{version}.data/scripts/{BINARY}{suffix}": (program, 0o755),
+        f"{FILE_STEM}/__init__.py": (LAUNCHER.encode(), 0o644),
+        f"{info}/entry_points.txt": (ENTRY_POINTS.encode(), 0o644),
         f"{info}/METADATA": ("\n".join(metadata).encode(), 0o644),
         f"{info}/WHEEL": ("\n".join([*built_by, *tags, ""]).encode(), 0o644),
         **{f"{info}/licenses/{name}": (licenses[name], 0o644) for name in sorted(licenses)},

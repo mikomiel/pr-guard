@@ -130,6 +130,8 @@ jobs:
             "$RUNNER_TEMP"/dist/*-manylinux_*_x86_64.whl
           "$RUNNER_TEMP/venv/bin/pr-guard" version | tee /dev/stderr |
             jq --exit-status --arg version "$VERSION" '.version == $version'
+          "$RUNNER_TEMP/venv/bin/mm-pr-guard" version | tee /dev/stderr |
+            jq --exit-status --arg version "$VERSION" '.version == $version'
 
   # PyPI trusts this file name, so this job cannot move to a shared workflow or
   # action. It runs no code of the repository. An upload cannot be taken back, so
@@ -163,7 +165,7 @@ jobs:
     steps:
       - uses: mikomiel/merge-guard/actions/release-finalize@868a63e9eb6cc07bd1389a68809f04a528216805  # v0.23.0
         with:
-          pypi-project: pr-guard
+          pypi-project: mm-pr-guard
 
   # Nothing may depend on this job: the registry is a third party. It also needs the
   # line `mcp-name` of README.md on PyPI; without it, only the next version helps.

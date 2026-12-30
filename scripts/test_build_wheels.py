@@ -5,6 +5,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import importlib.util
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -62,8 +65,8 @@ class BuildWheelsTest(unittest.TestCase):
             )
             with zipfile.ZipFile(whl) as zf:
                 names = set(zf.namelist())
-            self.assertIn("pr_guard-0.13.0.data/scripts/pr-guard.exe", names)
-            self.assertNotIn("pr_guard-0.13.0.data/scripts/pr-guard", names)
+            self.assertIn("mm_pr_guard-0.13.0.data/scripts/pr-guard.exe", names)
+            self.assertNotIn("mm_pr_guard-0.13.0.data/scripts/pr-guard", names)
 
     def test_wheel_is_deterministic_and_valid(self) -> None:
         licenses = {
@@ -81,16 +84,26 @@ class BuildWheelsTest(unittest.TestCase):
             whl_b = build_wheels.wheel(out_b, "0.13.0", platform, b"binary", licenses, readme, 100)
             self.assertEqual(whl_a.read_bytes(), whl_b.read_bytes())
 
-            info = "pr_guard-0.13.0.dist-info"
-            script = "pr_guard-0.13.0.data/scripts/pr-guard"
+            info = "mm_pr_guard-0.13.0.dist-info"
+            script = "mm_pr_guard-0.13.0.data/scripts/pr-guard"
+            launcher = "mm_pr_guard/__init__.py"
             with zipfile.ZipFile(whl_a) as zf:
                 script_info = zf.getinfo(script)
                 self.assertEqual(script_info.create_system, 3)
                 self.assertEqual(script_info.external_attr >> 16, 0o100755)
                 self.assertEqual(script_info.date_time, (1980, 1, 1, 0, 0, 0))
 
+                launcher_src = zf.read(launcher).decode()
+                compile(launcher_src, launcher, "exec")
+                self.assertIn("def main", launcher_src)
+                self.assertEqual(zf.getinfo(launcher).external_attr >> 16, 0o100644)
+
+                entry_points = zf.read(f"{info}/entry_points.txt").decode()
+                self.assertEqual(entry_points, "[console_scripts]\nmm-pr-guard = mm_pr_guard:main\n")
+                self.assertEqual(zf.getinfo(f"{info}/entry_points.txt").external_attr >> 16, 0o100644)
+
                 meta = zf.read(f"{info}/METADATA").decode()
-                self.assertIn("Name: pr-guard\n", meta)
+                self.assertIn("Name: mm-pr-guard\n", meta)
                 self.assertIn("Version: 0.13.0\n", meta)
                 self.assertIn("License-Expression: Apache-2.0 AND BSD-3-Clause AND MIT\n", meta)
                 self.assertIn("https://github.com/mikomiel/pr-guard/blob/v0.13.0/docs/cli.md", meta)
@@ -113,6 +126,94 @@ class BuildWheelsTest(unittest.TestCase):
                     self.assertEqual(digest_field, f"sha256={want}")
                     self.assertEqual(int(size), len(content))
                 self.assertEqual(recorded_names, set(zf.namelist()) - {f"{info}/RECORD"})
+
+    @unittest.skipIf(os.name == "nt", "uses POSIX sh fake executables")
+    def test_launcher_resolution_and_forwarding(self) -> None:
+        harness = (
+            "import importlib.util, sys, sysconfig\n"
+            "launcher_path, scripts_dir, arg0, *args = sys.argv[1:]\n"
+            'sysconfig.get_path = lambda name, *a, **kw: scripts_dir if name == "scripts" else None\n'
+            'spec = importlib.util.spec_from_file_location("mm_pr_guard", launcher_path)\n'
+            "assert spec and spec.loader\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+            "sys.argv = [arg0, *args]\n"
+            "mod.main()\n"
+        )
+
+        def write_fake(path: Path, body: str) -> Path:
+            path.write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
+            path.chmod(0o755)
+            return path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            whl = build_wheels.wheel(
+                root,
+                "0.13.0",
+                "manylinux_2_17_x86_64.musllinux_1_2_x86_64",
+                b"binary",
+                {"LICENSE": b"Apache-2.0\n"},
+                "",
+                0,
+            )
+            launcher = root / "launcher.py"
+            with zipfile.ZipFile(whl) as zf:
+                launcher.write_bytes(zf.read("mm_pr_guard/__init__.py"))
+
+            def run_launcher(scripts_dir: Path, arg0: str, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [sys.executable, "-I", "-B", "-c", harness, str(launcher), str(scripts_dir), arg0, *args],
+                    cwd=cwd,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+            sibling = root / "sibling"
+            scripts = root / "scripts"
+            empty = root / "empty"
+            cwd = root / "cwd"
+            for directory in (sibling, scripts, empty, cwd):
+                directory.mkdir()
+
+            sibling_entry = sibling / "mm-pr-guard"
+            sibling_entry.write_text("", encoding="utf-8")
+            write_fake(sibling / "pr-guard", 'printf "sibling\\n"\nfor arg in "$@"; do printf "%s\\n" "$arg"; done\nexit 42\n')
+            write_fake(scripts / "pr-guard", 'printf "scripts\\n"\n')
+            (cwd / "mm-pr-guard").write_text("", encoding="utf-8")
+            write_fake(cwd / "pr-guard", 'printf "cwd\\n"\nexit 99\n')
+
+            # (a) sibling of sys.argv[0] wins over scripts dir; (b) args and exit code forward.
+            res = run_launcher(scripts, str(sibling_entry), "--flag", "hello world")
+            self.assertEqual(res.returncode, 42)
+            self.assertEqual(res.stdout, "sibling\n--flag\nhello world\n")
+
+            # Explicit relative path (./mm-pr-guard) also resolves to sibling over scripts dir.
+            res = run_launcher(scripts, "./mm-pr-guard", "--rel", cwd=sibling)
+            self.assertEqual(res.returncode, 42)
+            self.assertEqual(res.stdout, "sibling\n--rel\n")
+
+            # (c) bare sys.argv[0] ignores ./pr-guard in CWD and falls back to scripts dir.
+            res = run_launcher(scripts, "mm-pr-guard", cwd=cwd)
+            self.assertEqual(res.returncode, 0)
+            self.assertEqual(res.stdout, "scripts\n")
+
+            # (c) bare sys.argv[0] ignores ./pr-guard in CWD and exits 1 when scripts dir is empty.
+            res = run_launcher(empty, "mm-pr-guard", cwd=cwd)
+            self.assertEqual(res.returncode, 1)
+            self.assertEqual(res.stdout, "")
+            self.assertIn("mm-pr-guard: pr-guard executable not found", res.stderr)
+
+            # (d) missing binary exits 1 with an error message on stderr.
+            missing = root / "missing"
+            missing.mkdir()
+            missing_entry = missing / "mm-pr-guard"
+            missing_entry.write_text("", encoding="utf-8")
+            res = run_launcher(empty, str(missing_entry))
+            self.assertEqual(res.returncode, 1)
+            self.assertEqual(res.stdout, "")
+            self.assertIn("mm-pr-guard: pr-guard executable not found", res.stderr)
 
 
 if __name__ == "__main__":
