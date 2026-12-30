@@ -2,10 +2,10 @@
 
 Status: experimental. The backend reads pull requests and checks with a read token,
 and creates, lists, claims, previews, retires and cleans up
-([`cleanup`](../cli.md#clean-up-landed-workspaces)) workspaces of a Forgejo repository. A
+([`cleanup`](../workspaces.md#clean-up-landed-workspaces)) workspaces of a Forgejo repository. A
 preview reads one branch with that token. It publishes from a workspace, refreshes and
-resolves it, and places and releases [holds](../cli.md#holds) with the write token;
-[`run`](../cli.md#run-a-program-in-a-workspace) runs an operator program under a workspace
+resolves it, and places and releases [holds](../workspaces.md#holds) with the write token;
+[`run`](../workspaces.md#run-a-program-in-a-workspace) runs an operator program under a workspace
 lock without reading or passing a token. The rest is planned in
 [#106](https://github.com/mikomiel/pr-guard/issues/106). This page states its limits
 ([#107](https://github.com/mikomiel/pr-guard/issues/107)), so that you can decide
@@ -83,7 +83,7 @@ The configuration file never holds a token. It refers to one, with exactly one o
 `file` or a `command`. A command is a list of arguments, run without a shell, with a
 limited environment. The tokens do not appear in process arguments, URLs, the files
 of the clone, results or errors. pr-guard also removes its read token and other known
-secrets from [log excerpts](../cli.md#runs-and-log-excerpts).
+secrets from [log excerpts](../workspaces.md#runs-and-log-excerpts).
 
 The read and write tokens are separate, each with its own reference.
 
@@ -103,7 +103,7 @@ The operator names the check commands. A client cannot choose one or add argumen
 pr-guard runs one without a shell, outside the workspace, with a small
 environment and no forge token, and gives it the exact bytes of the Git objects.
 Before a push, the checks run on every new commit.
-A [text command](../cli.md#text-command) runs in the same way and with the same rights.
+A [text command](../configuration.md#text-command) runs in the same way and with the same rights.
 It gets texts that the agent wrote, and the secret scan judges what it writes before
 pr-guard uses it.
 
