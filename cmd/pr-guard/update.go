@@ -382,12 +382,11 @@ func runUpdate(ctx context.Context, args []string, opts updateOptions) int {
 			return fail(outcome, problem)
 		}
 	}
-	if cur, curOK := parseSemverString(strings.TrimPrefix(current, "v")); curOK {
-		tgt, _ := parseSemverString(target)
-		switch cmp := compareSemver(tgt, cur); {
-		case cmp < 0:
+	if order, ok := compareRelease(target, current); ok {
+		switch {
+		case order < 0:
 			return fail(contract.Refused, "refusing to downgrade; install older releases manually")
-		case cmp == 0:
+		case order == 0:
 			return emit(updateResult{Outcome: contract.OK, Status: "up_to_date", CurrentVersion: current, TargetVersion: target, InstallMethod: "standalone"}, "")
 		}
 	}
