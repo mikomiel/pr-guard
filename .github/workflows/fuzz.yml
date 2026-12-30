@@ -1,0 +1,62 @@
+# Runs the request decoder fuzz targets longer than a pull request would.
+# A failing input is uploaded as an artifact so it can be committed with the fix.
+name: fuzz
+
+on:
+  schedule:
+    - cron: '41 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      fuzztime:
+        description: "Per-target Go fuzz duration (e.g. 15s, 1m)"
+        required: false
+        default: "30s"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
+
+# Keep each scheduled or manual run intact.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Fuzz the request decoders
+        env:
+          FUZZTIME: ${{ inputs.fuzztime || '30s' }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$FUZZTIME" =~ ^[1-9][0-9]*[sm]$ ]]; then
+            echo "invalid fuzztime: $FUZZTIME" >&2
+            exit 1
+          fi
+          status=0
+          go test -run '^$' -fuzz '^FuzzRead$' -fuzztime "$FUZZTIME" ./internal/contract || status=1
+          go test -run '^$' -fuzz '^FuzzWorkspace$' -fuzztime "$FUZZTIME" ./internal/contract || status=1
+          go test -run '^$' -fuzz '^FuzzPublish$' -fuzztime "$FUZZTIME" ./internal/contract || status=1
+          exit "$status"
+      - name: Upload failing fuzz inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fuzz-failures
+          path: internal/contract/testdata/fuzz/
+          if-no-files-found: warn
+          retention-days: 14
