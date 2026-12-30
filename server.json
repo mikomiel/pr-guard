@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.mikomiel/pr-guard",
   "title": "PR Guard",
-  "description": "Fail-closed pull request checks and isolated workspace workflows for coding agents on Forgejo and GitHub",
+  "description": "Pull request checks and isolated workspace workflows for coding agents on Forgejo and GitHub",
   "repository": {
     "url": "https://github.com/mikomiel/pr-guard",
     "source": "github"
