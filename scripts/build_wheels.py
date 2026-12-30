@@ -40,11 +40,13 @@ from pathlib import Path
 def main() -> None:
     exe = "pr-guard.exe" if os.name == "nt" else "pr-guard"
     candidates: list[Path] = []
+    if sys.argv and sys.argv[0]:
+        arg0 = Path(sys.argv[0])
+        if (arg0.is_absolute() or len(arg0.parts) > 1) and arg0.is_file():
+            candidates.append(arg0.resolve().with_name(exe))
     scripts = sysconfig.get_path("scripts")
     if scripts:
         candidates.append(Path(scripts) / exe)
-    if sys.argv and sys.argv[0]:
-        candidates.append(Path(sys.argv[0]).resolve().with_name(exe))
     binary = next((path for path in candidates if path.is_file()), None)
     if binary is None:
         print(f"mm-pr-guard: {exe} executable not found", file=sys.stderr)

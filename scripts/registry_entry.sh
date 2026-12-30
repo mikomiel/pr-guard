@@ -23,3 +23,4 @@ echo "$checksum  $out/publisher.tar.gz" | sha256sum --check --quiet
 tar -xzf "$out/publisher.tar.gz" -C "$out" mcp-publisher
 
 "$out/mcp-publisher" validate "$out/server.json"
+"$out/mcp-publisher" publish --help 2>&1 | grep -F -- --skip-existing >/dev/null
