@@ -1,5 +1,6 @@
 # These checks are not required, but any failure here stops an automatic merge.
 # The path filters keep that away from changes that cannot affect the result.
+# Known-vulnerability and fuzz checks have their own workflows.
 name: Extended checks
 
 on:
@@ -66,44 +67,3 @@ jobs:
           packages=$(go list ./... | grep -vE '/internal/(backend|workspace)$')
           # shellcheck disable=SC2086 # One argument for each package.
           go test -race -shuffle=on -timeout 25m $packages
-
-  fuzz:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version-file: go.mod
-          cache: false
-      - name: Fuzz the request decoders
-        run: |
-          go test -run '^$' -fuzz '^FuzzRead$' -fuzztime 30s ./internal/contract
-          go test -run '^$' -fuzz '^FuzzWorkspace$' -fuzztime 30s ./internal/contract
-          go test -run '^$' -fuzz '^FuzzPublish$' -fuzztime 30s ./internal/contract
-      - name: Print the failing input
-        if: failure()
-        run: tail -n +1 internal/contract/testdata/fuzz/*/*
-
-  vulnerabilities:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version-file: go.mod
-          cache: false
-      # One download of the whole database avoids the request limit of the server.
-      - name: Check called code for known vulnerabilities
-        run: |
-          curl --fail --location --silent --show-error --max-time 60 \
-            https://vuln.go.dev/vulndb.zip --output "$RUNNER_TEMP/vulndb.zip"
-          unzip -q "$RUNNER_TEMP/vulndb.zip" -d "$RUNNER_TEMP/vulndb"
-          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -db "file://$RUNNER_TEMP/vulndb" ./...

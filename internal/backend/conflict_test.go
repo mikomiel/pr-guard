@@ -35,7 +35,7 @@ func (f *holding) noStep() {
 	f.t.Helper()
 	got := f.state()
 	want(f.t, got, `"outcome":"ok"`, `"findings":[]`)
-	if strings.Contains(got, "next_step") {
+	if strings.Contains(got, `"next_step"`) {
 		f.t.Error("a next step:", got)
 	}
 }

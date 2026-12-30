@@ -27,6 +27,7 @@ func TestSkillAndInstallSkill(t *testing.T) {
 	for target, wantRel := range map[string]string{
 		"claude": ".claude/skills/pr-guard", "codex": ".codex/skills/pr-guard",
 		"opencode": ".config/opencode/skills/pr-guard", "cursor": ".cursor/skills/pr-guard",
+		"pi": ".pi/agent/skills/pr-guard",
 	} {
 		if filepath.ToSlash(skillTargetDirs[target]) != wantRel {
 			t.Errorf("target %s dir = %q, want %q", target, skillTargetDirs[target], wantRel)
@@ -73,7 +74,7 @@ func TestSkillAndInstallSkill(t *testing.T) {
 		{[]string{}, "--target is required"},
 		{[]string{"--target"}, "--target needs a name"},
 		{[]string{"--target", "claude", "--target", "codex"}, "use --target only once"},
-		{[]string{"--target", "synthetic-marker"}, "--target must be claude, codex, opencode or cursor"},
+		{[]string{"--target", "synthetic-marker"}, "--target must be claude, codex, opencode, cursor or pi"},
 		{[]string{"--target=synthetic-marker"}, "write --target and the name as two arguments"},
 		{[]string{"--target", "claude", "--dir"}, "--dir needs a path"},
 		{[]string{"--target", "claude", "--dir", base, "--dir", base}, "use --dir only once"},

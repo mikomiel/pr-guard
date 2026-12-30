@@ -5,7 +5,10 @@ import (
 	"errors"
 	"runtime"
 	"slices"
+	"strings"
 
+	"github.com/mikomiel/pr-guard/internal/backend"
+	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -17,15 +20,18 @@ Usage:
   pr-guard version                     Print the program and contract versions (also --version)
   pr-guard skill                       Print the embedded pr-guard skill as Markdown
   pr-guard install-skill --target NAME [--dir DIR] [--force]
-                                       Install the skill for claude, codex, opencode or cursor
+                                       Install the skill for claude, codex, opencode, cursor or pi
   pr-guard check-update [--text]       Check GitHub Releases for a newer version
   pr-guard update [--check] [--version X.Y.Z]
                                        Update a standalone install with attestation
-  pr-guard doctor                      Check the MCP server and the backend
+  pr-guard doctor [--probe]            Check the MCP server and the backend
+                                       (--probe requires --config FILE; read-only forge check)
   pr-guard tools                       List the available tools and their schemas
   pr-guard read [--version N] NAME     Run one read with JSON arguments from stdin
   pr-guard mcp                         Serve MCP over stdio
   pr-guard config check --config FILE  Check the configuration file
+  pr-guard config init --out FILE --forge KIND [--url URL] --alias NAME --repo OWNER/NAME [--token-file FILE] [--state-dir DIR] [--workspace-dir DIR] [--principal NAME]
+                                       Write a starter 0600 configuration file
   pr-guard cleanup --config FILE [--unstarted-max-age-seconds N]
                                        Remove landed (and old unstarted) workspaces
   pr-guard run --config FILE HANDLE PROGRAM [ARG...]
@@ -70,10 +76,29 @@ Exit codes: 0 success, 1 MCP session failed (mcp only), 2 invalid request,
 const helpHint = `. Run "pr-guard help" for usage.`
 
 func wantsHelp(args []string) bool {
+	if len(args) == 3 && args[0] == "config" && (args[1] == "check" || args[1] == "init") {
+		return args[2] == "--help" || args[2] == "-h"
+	}
 	if len(args) == 2 && slices.Contains([]string{"version", "skill", "install-skill", "check-update", "update", "doctor", "tools", "read", "mcp", "backend", "config", "cleanup", "run"}, args[0]) {
 		return args[1] == "--help" || args[1] == "-h"
 	}
 	return len(args) == 1 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h")
+}
+
+func parseDoctorProbe(args []string) (bool, string) {
+	if len(args) == 1 {
+		return false, ""
+	}
+	if len(args) == 2 && args[1] == "--probe" {
+		return true, ""
+	}
+	if len(args) >= 2 && strings.HasPrefix(args[1], "--probe=") {
+		return false, "--probe takes no value" + helpHint
+	}
+	if len(args) > 2 && args[1] == "--probe" && args[2] == "--probe" {
+		return false, "use --probe only once" + helpHint
+	}
+	return false, "unexpected argument" + helpHint
 }
 
 // knownRead lets the command line reject a name before it waits for stdin.
@@ -149,6 +174,28 @@ type diagnosis struct {
 	Backend   string                      `json:"backend"`
 	Note      string                      `json:"note,omitempty"`
 	Checks    map[string]contract.Outcome `json:"checks"`
+	Probe     *backend.ProbeReport        `json:"probe,omitempty"`
+}
+
+func doctorWithProbe(ctx context.Context, server *mcp.Server, b contract.Backend, configPath string) diagnosis {
+	d := doctor(ctx, server, b, true)
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		d.Checks["forge_probe"] = contract.Refused
+		if d.Outcome == contract.OK {
+			d.Outcome = contract.Refused
+			d.Data = nil
+		}
+		return d
+	}
+	p := backend.Probe(ctx, cfg)
+	d.Probe = &p
+	d.Checks["forge_probe"] = p.Outcome
+	if d.Outcome == contract.OK && p.Outcome != contract.OK {
+		d.Outcome = p.Outcome
+		d.Data = nil
+	}
+	return d
 }
 
 func doctor(ctx context.Context, server *mcp.Server, backend contract.Backend, program bool) diagnosis {

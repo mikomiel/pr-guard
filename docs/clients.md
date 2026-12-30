@@ -164,7 +164,7 @@ Add `--probe` to send an opt-in read-only connectivity check to the configured f
 `pr-guard` serves its workflow guide directly over MCP as `skill://pr-guard/SKILL.md`. For clients that load skills from a directory on disk, install the matching version explicitly:
 
 ```sh
-pr-guard install-skill --target claude    # also: codex, opencode, cursor
+pr-guard install-skill --target claude    # also: codex, opencode, cursor, pi
 ```
 
 Pass `--dir DIR` to override the destination directory, or `--force` to overwrite an existing file. To inspect the Markdown text without writing to disk, run `pr-guard skill`.

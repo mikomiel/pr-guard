@@ -19,13 +19,13 @@ func Example(ctx context.Context, r contract.Request) contract.Response {
 	case contract.Status:
 		res.Data, err = status(ctx, in)
 	case contract.Lanes:
-		res.Data, err = lanes(ctx, lanesInput{Repository: r.Repository})
+		res.Data, err = lanes(ctx, lanesInput{Repository: r.Repository, Holder: r.Holder, Compact: r.Compact})
 	case contract.PublishRequirements:
 		res.Data, err = requirements(ctx, in)
 	case contract.WorkflowStatus:
 		res.Data, err = workflow(ctx, in)
 	case contract.CIStatus:
-		res.Data, err = ci(ctx, in)
+		res.Data, err = ci(ctx, ciInput{pullInput: in, Compact: r.Compact, IncludeExcerpts: r.IncludeExcerpts})
 	case contract.WaitEvent:
 		res.Data, err = waitEvent(ctx, waitInput{pullInput: in, After: r.After, TimeoutMS: r.TimeoutMS, Until: r.Until})
 	default:
