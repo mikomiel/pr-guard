@@ -52,6 +52,15 @@ gets an independent AI review and the required checks.
 
 ## Install
 
+With `uv`, without a separate Go toolchain, on Linux or macOS:
+
+```sh
+uv tool install pr-guard
+```
+
+Run it without installing with `uvx pr-guard mcp`. The wheels on
+[PyPI](https://pypi.org/project/pr-guard/) cover Linux and macOS on amd64 and arm64.
+
 With Go 1.27.5 or later, on every platform:
 
 ```sh
@@ -60,7 +69,7 @@ go install github.com/mikomiel/pr-guard/cmd/pr-guard@latest
 
 The program is then in `$(go env GOPATH)/bin`, or in `GOBIN` if you set it.
 
-Without Go, download the archive for your system from the
+Without Go or `uv`, download the archive for your system from the
 [latest release](https://github.com/mikomiel/pr-guard/releases/latest). The names end
 in `linux_amd64`, `linux_arm64`, `darwin_amd64`, `darwin_arm64` (macOS) or
 `windows_amd64`. The Windows archive holds `pr-guard.exe`.
