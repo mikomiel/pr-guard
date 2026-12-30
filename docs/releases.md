@@ -25,12 +25,15 @@ CI runs `go test -race` on `./...` with Go 1.27.5 in two places:
   an automatic merge;
 - the jobs `macos`, which share the packages, of
   [Extended checks](https://github.com/mikomiel/pr-guard/actions/workflows/extended-checks.yml?query=branch%3Amain),
-  on `macos-15-intel`, when Go files, modules, fuzz inputs or that workflow change.
+  on `macos-15-intel`, for a pull request that changes Go files, modules, fuzz inputs
+  or that workflow, and once a day for `main`.
 
 An automatic merge starts no run on `main`. Its results are on its pull request.
 The release workflow runs no tests. A release commit changes no Go code, so for
-macOS use the last commit before it that changed Go code, or that commit's pull
-request if the commit has no run. The race detector does not check external programs built for `TestConformance`.
+macOS use the pull request of the last commit before it that changed Go code. That
+pull request had to be up to date, so its run tested the merged files. To test
+`main` without waiting for the daily run, start Extended checks by hand.
+The race detector does not check external programs built for `TestConformance`.
 `TestBuiltWorkflow` and `TestBuiltInWorkflow` forward `-race` when the test binary
 runs with `-race` (`cmd/pr-guard/testhelpers_test.go`).
 
