@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.13.1](https://github.com/mikomiel/pr-guard/compare/v0.13.0...v0.13.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* classify uvx cache runs separately from claude_plugin ([#390](https://github.com/mikomiel/pr-guard/issues/390)) ([6c73440](https://github.com/mikomiel/pr-guard/commit/6c734408b59bda2181872b89c180fbeeebe3fc00))
+* **release:** wait for binaries and windows checks before PyPI upload ([#393](https://github.com/mikomiel/pr-guard/issues/393)) ([f1a9c75](https://github.com/mikomiel/pr-guard/commit/f1a9c75e58877e851a54468cd109311932f5397b))
+* use pull ref for closed Forgejo PRs and fix closed-PR hint ([#391](https://github.com/mikomiel/pr-guard/issues/391)) ([5ea3baa](https://github.com/mikomiel/pr-guard/commit/5ea3baaae9d4c0451199ba70fe5fc9defdaf002e))
+
 ## [0.13.0](https://github.com/mikomiel/pr-guard/compare/v0.12.0...v0.13.0) (2026-12-30)
 
 
