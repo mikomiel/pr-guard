@@ -49,7 +49,8 @@ Use `gh` there.
 
 Replace `X.Y.Z` with the release and `linux_amd64` with your platform. Check the
 checksums and the provenance, and stop if a check fails. The last two commands need Go
-and Git:
+and Git. On Windows the archive is `pr-guard_X.Y.Z_windows_amd64.tar.gz` and the program
+inside is `pr-guard_X.Y.Z_windows_amd64/pr-guard.exe`; pass that path to `go version -m`.
 
 ```sh
 gh release download vX.Y.Z --repo mikomiel/pr-guard
@@ -62,7 +63,8 @@ go version -m pr-guard_X.Y.Z_linux_amd64/pr-guard
 git ls-remote https://github.com/mikomiel/pr-guard refs/tags/vX.Y.Z
 ```
 
-The program is `pr-guard_X.Y.Z_linux_amd64/pr-guard`.
+The program is `pr-guard_X.Y.Z_linux_amd64/pr-guard` on Linux and
+`pr-guard_X.Y.Z_windows_amd64/pr-guard.exe` on Windows.
 
 `go version -m` shows the Go version in its first line, the release in the `mod`
 line and each module with its checksum in a `dep` line. In the `build` lines,

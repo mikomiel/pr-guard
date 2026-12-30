@@ -41,8 +41,8 @@ use the [synthetic benchmark](docs/benchmarks.md).
 When Go files change, CI also builds and tests on macOS, checks for known
 vulnerabilities and fuzzes the request decoders for a short fixed time. For a
 release pull request and for a change to the build, CI also starts the program from
-both macOS release archives. These checks are not required, but a failure stops an
-automatic merge. To repeat a fuzz run:
+both macOS release archives and the Windows release archive. These checks are not
+required, but a failure stops an automatic merge. To repeat a fuzz run:
 
 ```sh
 go test -run '^$' -fuzz '^FuzzRead$' -fuzztime 30s ./internal/contract
