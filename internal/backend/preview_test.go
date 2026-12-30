@@ -43,17 +43,6 @@ func checked(t *testing.T, got, argument string) contract.Response {
 	}, 1, json.RawMessage(argument))
 }
 
-// reported returns the report of a preview that the contract accepts.
-func reported(t *testing.T, cfg *config.Config, session, argument string) contract.Report {
-	t.Helper()
-	got := call(t, cfg, session, "preview", argument)
-	report, ok := checked(t, got, argument).Data.(contract.Report)
-	if !ok {
-		t.Fatal("no report:", got)
-	}
-	return report
-}
-
 func (f *fixture) reported(cfg *config.Config, session, argument string) contract.Report {
 	f.t.Helper()
 	got := f.call(cfg, session, "preview", argument)
