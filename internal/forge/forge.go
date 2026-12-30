@@ -111,6 +111,8 @@ type NewPull struct{ Head, Base, Title, Body string }
 // Reader reads one forge. Every method returns the whole answer or an error.
 // repo is a repository name in the form of the kind of the forge.
 type Reader interface {
+	// Pull returns one pull request. The head of one that is not open is the
+	// commit that it had when it ended.
 	Pull(ctx context.Context, repo string, number int64) (Pull, error)
 	// Pulls returns every pull request, in every state, that merges the branch
 	// head of the repository into its branch base, or into any branch if base is
