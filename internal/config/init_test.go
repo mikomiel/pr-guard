@@ -41,6 +41,9 @@ func TestStarterTemplateAndWrite(t *testing.T) {
 		if !strings.Contains(string(raw), "# hold_label = \"hold\"") {
 			t.Errorf("missing Forgejo hold_label comment:\n%s", raw)
 		}
+		if !strings.Contains(string(raw), "# secret_scan = \"off\"") {
+			t.Errorf("missing Forgejo secret_scan comment:\n%s", raw)
+		}
 		cfg, err := Load(path)
 		if err != nil {
 			t.Fatalf("Load: %v", err)
@@ -92,6 +95,9 @@ func TestStarterTemplateAndWrite(t *testing.T) {
 		}
 		if strings.Contains(string(raw), "hold_label") {
 			t.Errorf("github template should not suggest hold_label:\n%s", raw)
+		}
+		if strings.Contains(string(raw), "secret_scan") {
+			t.Errorf("github template should not suggest secret_scan:\n%s", raw)
 		}
 		cfg, err := Load(path)
 		if err != nil {

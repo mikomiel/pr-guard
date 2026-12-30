@@ -1,6 +1,6 @@
 # Agent setup and workflow playbook
 
-This guide is for coding agents and operators onboarding a repository to `pr-guard`. Read [built-in backend trust boundaries](design/built-in-backend-trust.md) before giving `pr-guard` a forge token.
+This guide is for coding agents and operators onboarding a repository to `pr-guard`. See [Install](../README.md#install) to install `pr-guard`, and read [built-in backend trust boundaries](design/built-in-backend-trust.md) before giving `pr-guard` a forge token.
 
 ## Hard safety rules
 
@@ -39,7 +39,7 @@ pr-guard config init \
   --token-file "$HOME/.config/pr-guard/token"
 ```
 
-For GitHub, pass `--forge github` (`--url` defaults to `https://github.com`). To enable Forgejo workspaces, also pass `--state-dir DIR`, `--workspace-dir DIR`, and `--principal NAME`. Every flag takes two arguments (`--flag value`, never `--flag=value`). Flag-syntax errors, missing required flags, and a relative `--out` exit `2` (`invalid_request`) with value-free diagnostics; `WriteStarter` refusals (invalid `--forge`, URL, alias, or repository, missing parent directory, or an existing target file) exit `3` (`refused`).
+For GitHub, pass `--forge github` (`--url` defaults to `https://github.com`). To enable Forgejo workspaces, also pass `--state-dir DIR`, `--workspace-dir DIR`, and `--principal NAME`. Omitting `--token-file` writes the placeholder `/path/to/forge-token`, which fails `config check` until replaced with a real `0600` token file. Every flag takes two arguments (`--flag value`, never `--flag=value`). Flag-syntax errors, missing required flags, and a relative `--out` exit `2` (`invalid_request`) with value-free diagnostics; `WriteStarter` refusals (invalid `--forge`, URL, alias, or repository, missing parent directory, or an existing target file) exit `3` (`refused`).
 
 ## 3. Validate offline, then probe read-only
 

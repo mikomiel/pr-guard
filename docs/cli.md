@@ -17,7 +17,7 @@ go to stderr.
 | `pr-guard tools` | Lists the available tools with their schemas, as the MCP server publishes them. |
 | `pr-guard read [--version N] NAME` | Runs one [read operation](contract.md#read-operations) with JSON arguments from stdin. |
 | `pr-guard mcp` | Serves one [MCP client](clients.md) over stdio. |
-| `pr-guard config init --out FILE (--forge forgejo --url URL \| --forge github [--url URL]) --alias NAME --repo OWNER/NAME [--token-file FILE] [--state-dir DIR] [--workspace-dir DIR] [--principal NAME]` | Writes a starter [configuration file](configuration.md#configuration-file) with mode `0600` without overwriting an existing file (JSON). `--url` is required for `forgejo` and defaults to `https://github.com` for `github`. |
+| `pr-guard config init --out FILE (--forge forgejo --url URL \| --forge github [--url URL]) --alias NAME --repo OWNER/NAME [--token-file FILE] [--state-dir DIR] [--workspace-dir DIR] [--principal NAME]` | Writes a starter [configuration file](configuration.md#configuration-file) with mode `0600` without overwriting an existing file (JSON). `--url` is required for `forgejo` and defaults to `https://github.com` for `github`. Omitting `--token-file` writes the placeholder `/path/to/forge-token`, which fails `config check` until replaced with a real `0600` token file. |
 | `pr-guard config check --config FILE` | [Checks the configuration file](configuration.md#check-the-file) and reads configured tokens (JSON). |
 | `pr-guard cleanup --config FILE [--unstarted-max-age-seconds SECONDS]` | [Removes workspaces whose work has landed](workspaces.md#clean-up-landed-workspaces) (JSON). |
 | `pr-guard run --config FILE HANDLE PROGRAM [ARG...]` | [Runs a program while it holds the lock of a workspace](workspaces.md#run-a-program-in-a-workspace). Exits with the program's exit code. |
@@ -167,6 +167,17 @@ starts (restart `mcp` after changing `secret_scan`, `hold_label`, `max_programs`
 `doctor` reports `backend` as `program`. Its `ok` shows that the backend process
 answers, not that a forge works (use `doctor --probe --config FILE` to probe the
 configured forge).
+
+### Known limits
+
+- Linux and macOS only for `--config`; Windows has no backend program (`pr-guard update`
+  also refuses Windows and non-`amd64`/`arm64` targets, see [Upgrading](upgrading.md)).
+- GitHub Enterprise Server is not supported (tracked in
+  [#106](https://github.com/mikomiel/pr-guard/issues/106)).
+- On `github.com`, the built-in backend is read-only (all 9 workspace tools are hidden)
+  and `wait_event` supports only `"until":"settled"` ([waiting](workspaces.md#waiting)).
+- `pr-guard` reports observations only: it never merges, approves, queues, deploys, tags,
+  or reruns CI ([trust boundaries](design/built-in-backend-trust.md)).
 
 Detailed guides:
 
