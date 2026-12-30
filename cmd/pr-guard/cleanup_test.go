@@ -172,6 +172,7 @@ func (f *cleanupFixture) setOpenPull(handle, commit string, number int) {
 }
 
 func TestCleanupCLI(t *testing.T) {
+	t.Parallel()
 	f := newCleanupFixture(t)
 
 	landed, landedDir := f.prepare()
@@ -217,6 +218,7 @@ func TestCleanupCLI(t *testing.T) {
 }
 
 func TestCleanupCLIPartialFailure(t *testing.T) {
+	t.Parallel()
 	f := newCleanupFixture(t)
 
 	good, goodDir := f.prepare()
@@ -399,6 +401,7 @@ func TestCleanupCanceled(t *testing.T) {
 }
 
 func TestCleanupCLIPrune(t *testing.T) {
+	t.Parallel()
 	f := newCleanupFixture(t)
 	handle, wt := f.prepare()
 	cloneDir, stateFile := filepath.Join(f.state, "clones", "sample.git"), filepath.Join(f.state, "clones", "sample.json")
@@ -481,6 +484,7 @@ func TestCleanupCLIPrune(t *testing.T) {
 }
 
 func TestCleanupCLIDeleteAndUnstarted(t *testing.T) {
+	t.Parallel()
 	f := newCleanupFixture(t)
 	rawCfg, err := os.ReadFile(f.cfg)
 	if err != nil {

@@ -325,6 +325,7 @@ func numInt(t *testing.T, v any) int64 {
 }
 
 func TestBuiltInWorkflow(t *testing.T) {
+	t.Parallel()
 	f := newBuiltinWorkflowForge(t)
 	program := builtPRGuard(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
