@@ -18,7 +18,7 @@ import (
 	"github.com/mikomiel/pr-guard/internal/forge/forgetest"
 )
 
-func TestSuite(t *testing.T) { forgetest.TestReader(t, suiteReader, forgetest.Pulls) }
+func TestSuite(t *testing.T) { forgetest.TestReader(t, suiteReader) }
 
 // checkWords is how GitHub says each conclusion: status and conclusion.
 var checkWords = map[string][2]string{
@@ -93,10 +93,28 @@ func requestRows(reviews []forge.Review) string {
 	return fmt.Sprintf(`{"users":[%s],"teams":[%s]}`, strings.Join(users, ","), strings.Join(teams, ","))
 }
 
+func pullRows(pulls []forge.Pull) (rows []string) {
+	for _, pull := range pulls {
+		state, merged := pull.State, "null"
+		if state == contract.StateMerged {
+			state, merged = contract.StateClosed, `"2030-01-02T03:04:05Z"`
+		}
+		body, _ := json.Marshal(pull.Body)
+		if pull.Body == "" {
+			body = []byte("null")
+		}
+		rows = append(rows, fmt.Sprintf(`{"number":%d,"state":"%s","merged_at":%s,"draft":%t,"title":"%s","body":%s,`+
+			`"head":{"ref":"%s","sha":"%s","repo":{"full_name":"%s"}},"base":{"ref":"%s","repo":{"full_name":"%s"}}}`,
+			pull.Number, state, merged, pull.Draft, pull.Title, body, forgetest.Head, forgetest.Commit, forgetest.Repo, forgetest.Base, forgetest.Repo))
+	}
+	return rows
+}
+
 func suiteReader(t *testing.T, c forgetest.Case) (forge.Reader, forgetest.Server) {
 	const path = "/repos/" + forgetest.Repo
 	checkRuns, workflows := checkRows(c.Entries)
 	reviews, comments := reviewRows(c.Reviews)
+	pulls := pullRows(c.Pulls)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if c.Stall != nil {
 			c.Stall()
@@ -141,6 +159,8 @@ func suiteReader(t *testing.T, c forgetest.Case) (forge.Reader, forgetest.Server
 			http.Redirect(w, r, c.Redirect, http.StatusTemporaryRedirect)
 		case fault == forgetest.NoData:
 			io.WriteString(w, "null")
+		case r.URL.Path == path+"/pulls":
+			linked(pulls)
 		case r.URL.Path == path+"/pulls/7":
 			state := cmp.Or(c.State, contract.StateOpen)
 			if state == contract.StateMerged {
@@ -174,6 +194,6 @@ func suiteReader(t *testing.T, c forgetest.Case) (forge.Reader, forgetest.Server
 	if client.base, err = url.Parse(server.URL); err != nil {
 		t.Fatal(err)
 	}
-	// The lists of reviews and of line comments have no total.
+	// The lists of pull requests, reviews and line comments have no total.
 	return client, forgetest.Server{Address: server.URL, Whole: c.Fault == forgetest.MovingTotal}
 }

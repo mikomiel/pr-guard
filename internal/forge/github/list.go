@@ -32,10 +32,13 @@ next:
 			var count *int64
 			var rows *[]T
 			var sha string
-			if json.Unmarshal(reply["total_count"], &count) != nil || count == nil || *count < 0 || *count > maxRows ||
+			if json.Unmarshal(reply["total_count"], &count) != nil || count == nil || *count < 0 ||
 				json.Unmarshal(reply[key], &rows) != nil || rows == nil ||
 				commit != "" && (json.Unmarshal(reply["sha"], &sha) != nil || sha != commit) {
 				return nil, invalid
+			}
+			if *count > maxRows {
+				return nil, fmt.Errorf("read %s: %w", what, forge.ErrTooLarge)
 			}
 			if n > 1 && *count != total {
 				continue next

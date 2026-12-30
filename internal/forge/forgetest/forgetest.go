@@ -1,7 +1,6 @@
 // Package forgetest has the tests that every driver of a forge passes. A driver
 // gives a fake server of its forge. A driver that only reads calls only
-// TestReader, and names there each Method that it does not support yet. Only test
-// files import this package.
+// TestReader. Only test files import this package.
 //
 // The fakes do not check all of a request. A driver also tests the exact request
 // of each write.
@@ -169,13 +168,6 @@ var pulls = []forge.Pull{
 	{Number: 12, State: contract.StateOpen, Title: "sixth", Body: "f"},
 }
 
-// Method is a method of a Reader that a driver can lack for now.
-type Method string
-
-// Pulls is Reader.Pulls. Without it, the method is an ErrUnavailable and sends
-// no request.
-const Pulls Method = "pulls"
-
 // requestsLast moves the requests behind the reviews, in the order of their
 // authors. A request has no ID that orders it.
 func requestsLast(all []forge.Review) []forge.Review {
@@ -246,9 +238,8 @@ func newest(entries []forge.Status) map[string]forge.Status {
 	return all
 }
 
-// TestReader tests the reader that open makes for a fake. lacks names the
-// methods that the driver does not support yet.
-func TestReader(t *testing.T, open func(*testing.T, Case) (forge.Reader, Server), lacks ...Method) {
+// TestReader tests the reader that open makes for a fake.
+func TestReader(t *testing.T, open func(*testing.T, Case) (forge.Reader, Server)) {
 	pull := func(ctx context.Context, r forge.Reader) (bool, error) {
 		got, err := r.Pull(ctx, Repo, Number)
 		return got == forge.Pull{}, err
@@ -265,20 +256,7 @@ func TestReader(t *testing.T, open func(*testing.T, Case) (forge.Reader, Server)
 		got, err := r.Pulls(ctx, Repo, Head, Base)
 		return got == nil, err
 	}
-	reads := map[string]func(context.Context, forge.Reader) (bool, error){"pull": pull, "statuses": statuses, "reviews": reviewList}
-	if slices.Contains(lacks, Pulls) {
-		t.Run("pulls/not supported", func(t *testing.T) {
-			var requests atomic.Int32
-			r, s := open(t, Case{Pulls: pulls, Stall: func() { requests.Add(1) }})
-			empty, err := pullList(t.Context(), r)
-			if !empty || requests.Load() != 0 {
-				t.Errorf("an answer, or %d requests", requests.Load())
-			}
-			check(t, s, err, forge.ErrUnavailable)
-		})
-	} else {
-		reads["pulls"] = pullList
-	}
+	reads := map[string]func(context.Context, forge.Reader) (bool, error){"pull": pull, "statuses": statuses, "reviews": reviewList, "pulls": pullList}
 	// A driver that never stops reading fails the test of its fault.
 	deadline := func(t *testing.T) context.Context {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -335,48 +313,46 @@ func TestReader(t *testing.T, open func(*testing.T, Case) (forge.Reader, Server)
 			fails(t, fault, statuses, forge.ErrUnavailable, forge.ErrInvalid)
 		})
 	}
-	if _, found := reads["pulls"]; found {
-		for name, sent := range map[string][]forge.Pull{"none": nil, "all pages": pulls} {
-			t.Run("pulls/"+name, func(t *testing.T) {
-				r, _ := open(t, Case{Pulls: sent})
-				got, err := r.Pulls(t.Context(), Repo, Head, Base)
-				got = slices.Clone(got)
-				slices.SortFunc(got, func(a, b forge.Pull) int { return cmp.Compare(a.Number, b.Number) })
-				// A list need not say these.
-				for i := range got {
-					got[i].Conflict, got[i].Changed = forge.ConflictUnknown, time.Time{}
-				}
-				want := slices.Clone(sent)
-				for i := range want {
-					want[i].Head, want[i].Base = Commit, Base
-				}
-				if err != nil || !slices.Equal(got, want) {
-					t.Errorf("pull requests %+v, error %v, want %+v", got, err, want)
-				}
-			})
-		}
-		// The fake can ignore the branches that a request names.
-		t.Run("pulls/other branches", func(t *testing.T) {
-			r, _ := open(t, Case{Pulls: pulls})
-			for _, b := range [][2]string{{"other", Base}, {Head, "other"}} {
-				if got, err := r.Pulls(t.Context(), Repo, b[0], b[1]); err != nil || len(got) != 0 {
-					t.Errorf("from %s into %s: %+v, error %v", b[0], b[1], got, err)
-				}
+	for name, sent := range map[string][]forge.Pull{"none": nil, "all pages": pulls} {
+		t.Run("pulls/"+name, func(t *testing.T) {
+			r, _ := open(t, Case{Pulls: sent})
+			got, err := r.Pulls(t.Context(), Repo, Head, Base)
+			got = slices.Clone(got)
+			slices.SortFunc(got, func(a, b forge.Pull) int { return cmp.Compare(a.Number, b.Number) })
+			// A list need not say these.
+			for i := range got {
+				got[i].Conflict, got[i].Changed = forge.ConflictUnknown, time.Time{}
+			}
+			want := slices.Clone(sent)
+			for i := range want {
+				want[i].Head, want[i].Base = Commit, Base
+			}
+			if err != nil || !slices.Equal(got, want) {
+				t.Errorf("pull requests %+v, error %v, want %+v", got, err, want)
 			}
 		})
-		for _, fault := range []Fault{MissingPage, FailedPage, RepeatedPage, MovingTotal} {
-			t.Run("pulls/"+fault.String(), func(t *testing.T) {
-				r, s := open(t, Case{Fault: fault, Pulls: pulls})
-				if s.Whole {
-					t.Skip("the fake cannot cut the pull requests with this fault")
-				}
-				empty, err := pullList(deadline(t), r)
-				if !empty {
-					t.Error("a shorter list, or a part of one with an error")
-				}
-				check(t, s, err, forge.ErrUnavailable, forge.ErrInvalid)
-			})
+	}
+	// The fake can ignore the branches that a request names.
+	t.Run("pulls/other branches", func(t *testing.T) {
+		r, _ := open(t, Case{Pulls: pulls})
+		for _, b := range [][2]string{{"other", Base}, {Head, "other"}} {
+			if got, err := r.Pulls(t.Context(), Repo, b[0], b[1]); err != nil || len(got) != 0 {
+				t.Errorf("from %s into %s: %+v, error %v", b[0], b[1], got, err)
+			}
 		}
+	})
+	for _, fault := range []Fault{MissingPage, FailedPage, RepeatedPage, MovingTotal} {
+		t.Run("pulls/"+fault.String(), func(t *testing.T) {
+			r, s := open(t, Case{Fault: fault, Pulls: pulls})
+			if s.Whole {
+				t.Skip("the fake cannot cut the pull requests with this fault")
+			}
+			empty, err := pullList(deadline(t), r)
+			if !empty {
+				t.Error("a shorter list, or a part of one with an error")
+			}
+			check(t, s, err, forge.ErrUnavailable, forge.ErrInvalid)
+		})
 	}
 	for _, state := range []string{contract.StateOpen, contract.StateClosed, contract.StateMerged} {
 		for name, ready := range map[string]bool{"draft": false, "ready": true} {
