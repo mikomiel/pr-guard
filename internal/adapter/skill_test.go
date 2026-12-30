@@ -4,6 +4,8 @@ package adapter
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -186,4 +188,59 @@ func TestCompactReadArgs(t *testing.T) {
 	if got := call("ci_status", map[string]any{"pull_request": 1, "include_excerpts": false}); len(got["checks"].([]any)) != 1 {
 		t.Errorf("ci_status include_excerpts=false: %v", got["checks"])
 	}
+
+	t.Run("backend program forwarding and projection", func(t *testing.T) {
+		head := strings.Repeat("a", 40)
+		base := strings.Repeat("b", 40)
+		p, dir := testProgram(t, `cat > "$d/request"
+case "$(cat "$d/request")" in
+  *'"lanes"'*) echo '{"version":1,"outcome":"ok","data":{"synthetic":false,"repositories":["sample"],"lanes":[{"handle":"w1","repository":"sample","base":"`+base+`","created_at":"2026-01-01T00:00:00Z","holder":"none","unresolved":false,"path":"/tmp/example-lane"}]}}' ;;
+  *'"ci_status"'*) echo '{"version":1,"outcome":"ok","data":{"synthetic":false,"repository":"sample","pull_request":1,"head":"`+head+`","checks":[{"name":"pass","conclusion":"success"},{"name":"skip","conclusion":"skipped"},{"name":"fail","conclusion":"failure","excerpt":"boom"}]}}' ;;
+  *) exit 1 ;;
+esac`)
+		pctx, pcs := connect(t, NewProgramServer(p))
+		pcall := func(name string, args map[string]any) (map[string]any, string) {
+			t.Helper()
+			res, err := pcs.CallTool(pctx, &mcp.CallToolParams{Name: name, Arguments: args})
+			if err != nil || res.IsError {
+				t.Fatalf("%s %v: res=%+v err=%v", name, args, res, err)
+			}
+			raw, err := json.Marshal(res.StructuredContent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out map[string]any
+			if err := json.Unmarshal(raw, &out); err != nil {
+				t.Fatal(err)
+			}
+			reqBytes, err := os.ReadFile(filepath.Join(dir, "request"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out, string(reqBytes)
+		}
+
+		got, req := pcall("lanes", map[string]any{"repository": "sample", "holder": "none", "compact": true})
+		lanes := got["lanes"].([]any)
+		if !strings.Contains(req, `"holder":"none"`) || !strings.Contains(req, `"compact":true`) ||
+			len(lanes) != 1 || lanes[0].(map[string]any)["path"] != nil {
+			t.Errorf("lanes none+compact: req=%s got=%v", req, got)
+		}
+		got, req = pcall("lanes", map[string]any{"repository": "sample", "holder": "self", "compact": true})
+		if !strings.Contains(req, `"holder":"self"`) || len(got["lanes"].([]any)) != 0 {
+			t.Errorf("lanes self+compact: req=%s got=%v", req, got)
+		}
+		got, req = pcall("ci_status", map[string]any{"repository": "sample", "pull_request": 1, "compact": true})
+		checks := got["checks"].([]any)
+		if !strings.Contains(req, `"compact":true`) || len(checks) != 1 ||
+			checks[0].(map[string]any)["name"] != "fail" || checks[0].(map[string]any)["excerpt"] != nil {
+			t.Errorf("ci_status compact: req=%s got=%v", req, got)
+		}
+		got, req = pcall("ci_status", map[string]any{"repository": "sample", "pull_request": 1, "include_excerpts": false})
+		checks = got["checks"].([]any)
+		if !strings.Contains(req, `"include_excerpts":false`) || len(checks) != 3 ||
+			checks[2].(map[string]any)["excerpt"] != nil {
+			t.Errorf("ci_status include_excerpts=false: req=%s got=%v", req, got)
+		}
+	})
 }
