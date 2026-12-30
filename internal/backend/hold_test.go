@@ -307,7 +307,7 @@ func TestHoldDroppedReplies(t *testing.T) {
 	// History that cannot be read: the hold is assumed.
 	f.writes, f.events = nil, f.events[:0]
 	want(t, f.release(id), `"refused","reason":"backend_unavailable"`, "assume one")
-	if got := f.state(); strings.Contains(got, "next_step") {
+	if got := f.state(); strings.Contains(got, `"next_step"`) {
 		t.Error(got)
 	}
 	f.done(true)

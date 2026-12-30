@@ -866,3 +866,24 @@ func TestPerRepositoryWorkspaceDir(t *testing.T) {
 	}
 	want(t, f.call(mixedCfg, "one", "lanes", `{}`), `"lanes":[]`)
 }
+
+func TestLanesFilterAndCompact(t *testing.T) {
+	t.Parallel()
+	f := newParallelFixture(t)
+	cfg := f.config("agent", "")
+	handle, arg := f.prepare(cfg, "one")
+	want(t, f.call(cfg, "one", "lanes", `{"holder":"self"}`), `"handle":"`+handle+`"`, `"path":"`)
+	want(t, f.call(cfg, "one", "lanes", `{"holder":"other"}`), `"lanes":[]`)
+	want(t, f.call(cfg, "one", "lanes", `{"holder":"none"}`), `"lanes":[]`)
+	want(t, f.call(cfg, "two", "lanes", `{"holder":"other"}`), `"handle":"`+handle+`"`)
+	want(t, f.call(cfg, "two", "lanes", `{"holder":"self"}`), `"lanes":[]`)
+	compact := f.call(cfg, "one", "lanes", `{"holder":"self","compact":true}`)
+	want(t, compact, `"handle":"`+handle+`"`)
+	if strings.Contains(compact, `"path":`) {
+		t.Errorf("compact lanes leaked path: %s", compact)
+	}
+	want(t, f.call(cfg, "one", "release", arg), `"outcome":"ok"`)
+	want(t, f.call(cfg, "one", "lanes", `{"holder":"none"}`), `"handle":"`+handle+`"`)
+	want(t, f.call(cfg, "one", "lanes", `{"holder":"self"}`), `"lanes":[]`)
+	want(t, f.call(cfg, "one", "lanes", `{"holder":"other"}`), `"lanes":[]`)
+}
