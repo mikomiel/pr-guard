@@ -25,6 +25,7 @@ import (
 // real or that a hold or a retirement stays. internal/backend has tests of the
 // ownership and publication rules.
 func TestBuiltWorkflow(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	program, backend := builtPRGuard(t), builtExampleBackend(t)
 	// For the workflow only: a build with an empty cache can take long.

@@ -38,12 +38,12 @@ jobs:
     # Hosted arm64 runners can stay queued for a long time.
     runs-on: macos-15-intel
     timeout-minutes: 30
-    # Run the two slowest packages on their own runners. "rest" is every other
-    # package, also a new one.
+    # The two slowest packages share their tests between five runners each. "rest"
+    # is every other package, also a new one.
     strategy:
       fail-fast: false
       matrix:
-        part: [backend, workspace, rest]
+        part: [backend 0, backend 1, backend 2, backend 3, backend 4, workspace 0, workspace 1, workspace 2, workspace 3, workspace 4, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -53,13 +53,32 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - id: go-cache
+        name: Restore Go caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/Library/Caches/go-build
+          key: ${{ runner.os }}-${{ runner.arch }}-go-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-go-
       # The benchmark command builds only on Linux, so ./... leaves it out here.
       - name: Build and test
         env:
           PART: ${{ matrix.part }}
         run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            go mod download && break
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep $((attempt * 5))
+          done
           if [ "$PART" != rest ]; then
-            go test -race -shuffle=on -timeout 25m "./internal/$PART"
+            package=./internal/${PART% *}
+            tests=$(go test -race -list . "$package" | grep -E '^(Test|Fuzz|Example)' |
+              awk -v part="${PART#* }" 'NR % 5 == part' | paste -s -d '|' -)
+            [ -n "$tests" ] || { echo "no tests selected for $PART" >&2; exit 1; }
+            go test -race -shuffle=on -timeout 25m -run "^($tests)\$" "$package"
             exit
           fi
           go build ./...
@@ -67,3 +86,12 @@ jobs:
           packages=$(go list ./... | grep -vE '/internal/(backend|workspace)$')
           # shellcheck disable=SC2086 # One argument for each package.
           go test -race -shuffle=on -timeout 25m $packages
+      - name: Save Go caches
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.part == 'rest' && steps.go-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/Library/Caches/go-build
+          key: ${{ runner.os }}-${{ runner.arch }}-go-${{ hashFiles('**/go.mod', '**/go.sum') }}
