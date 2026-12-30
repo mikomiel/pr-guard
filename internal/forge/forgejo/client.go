@@ -123,6 +123,11 @@ func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pul
 	sameHead := ref == pull.Head
 	if pull.State != contract.StateOpen {
 		if refErr != nil {
+			// GET /pulls/<n> proved the pull request exists, so a 404 on its
+			// ref must not be reported as ErrNotFound.
+			if errors.Is(refErr, forge.ErrNotFound) {
+				return forge.Pull{}, fmt.Errorf("read pull request ref: %w", forge.ErrInvalid)
+			}
 			return forge.Pull{}, refErr
 		}
 		pull.Head = ref

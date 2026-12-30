@@ -165,6 +165,26 @@ func TestMerged(t *testing.T) {
 	if got := ask(t, cfg, "workflow_status", `{"pull_request":7}`); got != revision+`"state":"merged","draft":true}}` {
 		t.Error(got)
 	}
+	t.Run("missing pull ref is unavailable not not_found", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method != http.MethodGet || r.Header.Get("Authorization") != "token "+marker:
+				w.WriteHeader(http.StatusUnauthorized)
+			case r.URL.Path == "/api/v1/repos/owner/name/pulls/7":
+				io.WriteString(w, merged)
+			case r.URL.Path == "/api/v1/repos/owner/name/git/refs/pull/7/head":
+				w.WriteHeader(http.StatusNotFound)
+				io.WriteString(w, `{}`)
+			default:
+				w.WriteHeader(http.StatusTeapot)
+			}
+		}))
+		t.Cleanup(server.Close)
+		missingRefCfg, _ := load(t, forgeFile(server.URL, "%TOKEN%"))
+		if got := ask(t, missingRefCfg, "workflow_status", `{"pull_request":7}`); got != refused {
+			t.Errorf("got %s, want %s", got, refused)
+		}
+	})
 }
 
 func TestForgeFailures(t *testing.T) {

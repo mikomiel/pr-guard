@@ -171,7 +171,7 @@ func TestPull(t *testing.T) {
 				state, merged, headRef, headSHA)
 		}
 		var prBody, refBody string
-		refStatus := http.StatusOK
+		prStatus, refStatus := http.StatusOK, http.StatusOK
 		srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/sub/api/v1/repos/o/r.x/git/refs/pull/7/head" {
 				w.WriteHeader(refStatus)
@@ -182,6 +182,7 @@ func TestPull(t *testing.T) {
 				w.WriteHeader(http.StatusTeapot)
 				return
 			}
+			w.WriteHeader(prStatus)
 			io.WriteString(w, prBody)
 		})
 		for _, tc := range []struct {
@@ -190,10 +191,12 @@ func TestPull(t *testing.T) {
 			merged    bool
 			headRef   string
 			headSHA   string
+			prStatus  int
 			refStatus int
 			refBody   string
 			want      forge.Pull
 			wantErr   error
+			notErr    error
 		}{
 			{
 				name: "closed branch moved", state: "closed", merged: false,
@@ -218,7 +221,7 @@ func TestPull(t *testing.T) {
 			{
 				name: "closed missing ref", state: "closed", merged: false,
 				headRef: "topic", headSHA: sha, refStatus: http.StatusNotFound, refBody: `{}`,
-				wantErr: forge.ErrNotFound,
+				wantErr: forge.ErrInvalid, notErr: forge.ErrNotFound,
 			},
 			{
 				name: "merged unavailable ref", state: "closed", merged: true,
@@ -228,6 +231,11 @@ func TestPull(t *testing.T) {
 			{
 				name: "closed deleted branch missing ref", state: "closed", merged: false,
 				headRef: "refs/pull/7/head", headSHA: end, refStatus: http.StatusNotFound, refBody: `{}`,
+				wantErr: forge.ErrInvalid, notErr: forge.ErrNotFound,
+			},
+			{
+				name: "missing pull request and ref", state: "closed", merged: false,
+				headRef: "topic", headSHA: sha, prStatus: http.StatusNotFound, refStatus: http.StatusNotFound, refBody: `{}`,
 				wantErr: forge.ErrNotFound,
 			},
 			{
@@ -263,11 +271,18 @@ func TestPull(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				prBody = pullJSON(tc.state, tc.merged, tc.headRef, tc.headSHA)
+				prStatus = tc.prStatus
+				if prStatus == 0 {
+					prStatus = http.StatusOK
+				}
 				refStatus = tc.refStatus
 				refBody = tc.refBody
 				got, err := srv.Pull(t.Context(), "o/r.x", 7)
 				if tc.wantErr != nil {
 					check(t, err, tc.wantErr)
+					if tc.notErr != nil && errors.Is(err, tc.notErr) {
+						t.Errorf("error %v must not match %v", err, tc.notErr)
+					}
 					if got != (forge.Pull{}) {
 						t.Errorf("got %+v on error, want zero Pull", got)
 					}
