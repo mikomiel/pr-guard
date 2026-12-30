@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.13.0](https://github.com/mikomiel/pr-guard/compare/v0.12.0...v0.13.0) (2026-12-30)
+
+
+### Features
+
+* **adapter:** wire compact read args, op-aware refusal hints, and claim wording ([#365](https://github.com/mikomiel/pr-guard/issues/365)) ([a456463](https://github.com/mikomiel/pr-guard/commit/a4564632ecc780153ae0fdd24d7b57c611c696e1))
+* **backend:** honor compact read filters, populate next_step_reason, and refine skill ([#373](https://github.com/mikomiel/pr-guard/issues/373)) ([3086ae9](https://github.com/mikomiel/pr-guard/commit/3086ae947d409ab2c62caa5aefc3d1df1eae0215))
+* **cli:** add attested standalone pr-guard update ([#358](https://github.com/mikomiel/pr-guard/issues/358)) ([b5558f6](https://github.com/mikomiel/pr-guard/commit/b5558f66bcebbca5718a2422046734e96085b76e))
+* **cli:** add hardened read-only check-update command and update help ([#356](https://github.com/mikomiel/pr-guard/issues/356)) ([d338f79](https://github.com/mikomiel/pr-guard/commit/d338f792eb138f31b0fdbf4e0ca4ed229bcf95df))
+* **cli:** support the pi target in install-skill ([#372](https://github.com/mikomiel/pr-guard/issues/372)) ([4d77dd6](https://github.com/mikomiel/pr-guard/commit/4d77dd62a6a63144882a26689ae829d96899a579))
+* **cli:** wire config init and opt-in doctor --probe ([#378](https://github.com/mikomiel/pr-guard/issues/378)) ([70b7520](https://github.com/mikomiel/pr-guard/commit/70b752076d9e820f4c4ded8bba1cf437bbde4336))
+* **contract:** add compact read filters and pull state next_step_reason ([#359](https://github.com/mikomiel/pr-guard/issues/359)) ([18efe5b](https://github.com/mikomiel/pr-guard/commit/18efe5be0ceee08d82f4d387f70d1746b77257ca))
+* **mcp:** add capability-aware MCP prompts and strengthen compact read test ([#379](https://github.com/mikomiel/pr-guard/issues/379)) ([03135f6](https://github.com/mikomiel/pr-guard/commit/03135f64cf1639c654e3de9b33c2555ad904bb10))
+* **mcp:** add server instructions, embedded SKILL.md resource, and install-skill ([#351](https://github.com/mikomiel/pr-guard/issues/351)) ([fe1fc92](https://github.com/mikomiel/pr-guard/commit/fe1fc928df7042ba309cb1bfec305aaeff334afb))
+* **mcp:** omit hold tools when forge.hold_label is unset ([#357](https://github.com/mikomiel/pr-guard/issues/357)) ([49ad398](https://github.com/mikomiel/pr-guard/commit/49ad398b09e0c2c3529ce87828fd8eae54194095))
+* **mcp:** slim tool definitions and add actionable refusal hints ([#355](https://github.com/mikomiel/pr-guard/issues/355)) ([220cede](https://github.com/mikomiel/pr-guard/commit/220cedeb9b07c48ab30c6d8812cc7c1953e1f97a))
+* **onboarding:** add starter config generator, forge probe, and server.json ([#363](https://github.com/mikomiel/pr-guard/issues/363)) ([60ec6ae](https://github.com/mikomiel/pr-guard/commit/60ec6ae923422422a8fb02e3a2625f4ab2043037))
+* **release:** add deterministic PyPI wheel builder and PR check workflow ([#354](https://github.com/mikomiel/pr-guard/issues/354)) ([705987d](https://github.com/mikomiel/pr-guard/commit/705987df77caf05703624bd85bf8917a41b47d74))
+* ship Windows release archives and wheels ([#377](https://github.com/mikomiel/pr-guard/issues/377)) ([dc8cd2f](https://github.com/mikomiel/pr-guard/commit/dc8cd2f8828621e1d31d05a2d573c571d47b45c5))
+
+
+### Bug Fixes
+
+* **cli:** add --version alias and clarify path and argument diagnostics ([#344](https://github.com/mikomiel/pr-guard/issues/344)) ([7fb04c8](https://github.com/mikomiel/pr-guard/commit/7fb04c86ec8f90e8fa9f2b304e956018faf36eb9))
+* **cli:** clean up staged update binary and detect markerless containers ([#364](https://github.com/mikomiel/pr-guard/issues/364)) ([329800a](https://github.com/mikomiel/pr-guard/commit/329800a5375482c767f9a8d2a2935bf1561b73e6))
+* **workspace:** honor createLimit hook in cleanup and widen slow-remote test bound ([#366](https://github.com/mikomiel/pr-guard/issues/366)) ([589e404](https://github.com/mikomiel/pr-guard/commit/589e40422b2d9f837d327a9a79fefa9672f8525d))
+
+
+### Performance Improvements
+
+* **backend:** add context-scoped test hooks across core operations ([#345](https://github.com/mikomiel/pr-guard/issues/345)) ([37498a7](https://github.com/mikomiel/pr-guard/commit/37498a74592750c4ed50ade83d9c6a700492030e))
+* **backend:** parallelize remaining backend tests and route helpers via fixture ([#353](https://github.com/mikomiel/pr-guard/issues/353)) ([d38b69b](https://github.com/mikomiel/pr-guard/commit/d38b69b0dab727974025949286b0168a707356e1))
+* **backend:** wire remaining context hooks and parallelize top tests ([#350](https://github.com/mikomiel/pr-guard/issues/350)) ([3c5d0ca](https://github.com/mikomiel/pr-guard/commit/3c5d0ca181b235e11d26e175c9db96ee8fddba96))
+* **cmd:** reuse compiled test binaries across cmd/pr-guard tests ([#348](https://github.com/mikomiel/pr-guard/issues/348)) ([540146a](https://github.com/mikomiel/pr-guard/commit/540146a79fc17e6e5369813247c57162a69d224d))
+* **gitcmd:** stream submodule scan and cache verified config and index ([#341](https://github.com/mikomiel/pr-guard/issues/341)) ([de68a07](https://github.com/mikomiel/pr-guard/commit/de68a07c9e4f1c4a7b7a94730c3dd7df9a96742a))
+* **runtime:** bound backend GOMEMLIMIT, avoid preview fsyncs, add RSS guard ([#349](https://github.com/mikomiel/pr-guard/issues/349)) ([4966d5d](https://github.com/mikomiel/pr-guard/commit/4966d5d2acc2560e7b71c0f920eb6d19316f3750))
+* **workspace:** add context-scoped test hooks and parallelize top tests ([#342](https://github.com/mikomiel/pr-guard/issues/342)) ([1bb9863](https://github.com/mikomiel/pr-guard/commit/1bb98635b00ab642b6c82d9c73a0d099db90acf3))
+* **workspace:** parallelize remaining workspace test files ([#347](https://github.com/mikomiel/pr-guard/issues/347)) ([ff2a992](https://github.com/mikomiel/pr-guard/commit/ff2a992317dfbab3c192fd52ec70c5108fe5856d))
+
 ## [0.12.0](https://github.com/mikomiel/pr-guard/compare/v0.11.0...v0.12.0) (2026-12-29)
 
 
