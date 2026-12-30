@@ -301,6 +301,7 @@ func TestSecondSignal(t *testing.T) {
 // The adapter waits for a program that ignores the signal, but not for a client
 // that reads nothing.
 func TestStopWithoutReader(t *testing.T) {
+	t.Parallel()
 	cmd, in, _, program := startAdapter(t, "", "mcp", ignoreTERM+"while :; do sleep 0.05; done")
 	for id := range 100 { // Their replies fill the pipe.
 		fmt.Fprintf(in, `{"jsonrpc":"2.0","id":%d,"method":"tools/list"}`+"\n", id+10)
@@ -378,6 +379,7 @@ func TestStopDuringWrite(t *testing.T) {
 
 // A program that hangs in the release delays the exit only for a limited time.
 func TestHangingRelease(t *testing.T) {
+	t.Parallel()
 	path, pid := script(t, ignoreTERM+`cat > "${0%/*}/request"; while :; do sleep 0.05; done`)
 	cmd := exec.Command(os.Args[0], "mcp", "--backend", path) // Its stdin is empty.
 	if err := cmd.Start(); err != nil {
