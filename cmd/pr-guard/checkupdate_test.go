@@ -132,38 +132,41 @@ func TestDetectInstallMethod(t *testing.T) {
 	noEnv := func(string) string { return "" }
 	noRead := func(string) ([]byte, error) { return nil, errors.New("unreadable") }
 	for _, tc := range []struct {
-		exe, want string
-		env       installEnv
+		exe, want, wantCmd string
+		env                installEnv
 	}{
-		{"/x/uv/tools/pr-guard/bin/pr-guard", "uv_tool", installEnv{}},
-		{"/x/pipx/venvs/pr-guard/bin/pr-guard", "pipx", installEnv{}},
-		{"/x/.claude/plugins/cache/pr-guard", "claude_plugin", installEnv{}},
-		{"/x/.cache/uv/archive-v0/abc/pr-guard", "claude_plugin", installEnv{}},
-		{hb, "homebrew", installEnv{}},
-		{"/nix/store/abc-pr-guard/bin/pr-guard", "nix", installEnv{}},
-		{"/usr/local/bin/pr-guard", "container", installEnv{fileExists: func(p string) bool { return p == "/.dockerenv" }}},
-		{"/usr/local/bin/pr-guard", "container", installEnv{fileExists: func(p string) bool { return p == "/run/.containerenv" }}},
-		{"/usr/local/bin/pr-guard", "container", installEnv{getenv: func(k string) string {
+		{"/x/uv/tools/pr-guard/bin/pr-guard", "uv_tool", "", installEnv{}},
+		{"/x/pipx/venvs/pr-guard/bin/pr-guard", "pipx", "", installEnv{}},
+		{"/x/.claude/plugins/cache/pr-guard", "claude_plugin", "", installEnv{}},
+		{"/x/.cache/uv/archive-v0/abc/pr-guard", "uvx", "uvx --refresh pr-guard version", installEnv{}},
+		{"/x/Library/Caches/uv/archive-v0/abc/bin/pr-guard", "uvx", "uvx --refresh pr-guard version", installEnv{}},
+		{"/x/uv/cache/environments-v2/abc/bin/pr-guard", "uvx", "uvx --refresh pr-guard version", installEnv{}},
+		{"/x/uv-cache/environments-v2/abc/bin/pr-guard", "uvx", "uvx --refresh pr-guard version", installEnv{}},
+		{hb, "homebrew", "", installEnv{}},
+		{"/nix/store/abc-pr-guard/bin/pr-guard", "nix", "", installEnv{}},
+		{"/usr/local/bin/pr-guard", "container", "", installEnv{fileExists: func(p string) bool { return p == "/.dockerenv" }}},
+		{"/usr/local/bin/pr-guard", "container", "", installEnv{fileExists: func(p string) bool { return p == "/run/.containerenv" }}},
+		{"/usr/local/bin/pr-guard", "container", "", installEnv{getenv: func(k string) string {
 			if k == "KUBERNETES_SERVICE_HOST" {
 				return "k8s.example.invalid"
 			}
 			return ""
 		}}},
-		{"/usr/local/bin/pr-guard", "container", installEnv{getenv: func(k string) string {
+		{"/usr/local/bin/pr-guard", "container", "", installEnv{getenv: func(k string) string {
 			if k == "container" {
 				return "podman"
 			}
 			return ""
 		}}},
-		{"/usr/local/bin/pr-guard", "standalone", installEnv{goos: "linux", fileExists: noFile, getenv: func(string) string { return "   " }, readFile: noRead}},
-		{"/usr/local/bin/pr-guard", "standalone", installEnv{goos: "darwin", fileExists: noFile, getenv: noEnv, readFile: func(string) ([]byte, error) { return []byte("0::/docker/abc\n"), nil }}},
-		{"/usr/local/bin/pr-guard", "standalone", installEnv{goos: "linux", readFile: func(string) ([]byte, error) { return []byte("0::/\n"), nil }}},
-		{"/usr/local/bin/pr-guard", "standalone", installEnv{goos: "linux", readFile: func(string) ([]byte, error) { return []byte("0::/user.slice/user-1000.slice/session-1.scope\n"), nil }}},
-		{"/usr/local/bin/pr-guard", "standalone", installEnv{goos: "linux", readFile: func(string) ([]byte, error) { return []byte("0::/init.scope\n"), nil }}},
+		{"/usr/local/bin/pr-guard", "standalone", "", installEnv{goos: "linux", fileExists: noFile, getenv: func(string) string { return "   " }, readFile: noRead}},
+		{"/usr/local/bin/pr-guard", "standalone", "", installEnv{goos: "darwin", fileExists: noFile, getenv: noEnv, readFile: func(string) ([]byte, error) { return []byte("0::/docker/abc\n"), nil }}},
+		{"/usr/local/bin/pr-guard", "standalone", "", installEnv{goos: "linux", readFile: func(string) ([]byte, error) { return []byte("0::/\n"), nil }}},
+		{"/usr/local/bin/pr-guard", "standalone", "", installEnv{goos: "linux", readFile: func(string) ([]byte, error) { return []byte("0::/user.slice/user-1000.slice/session-1.scope\n"), nil }}},
+		{"/usr/local/bin/pr-guard", "standalone", "", installEnv{goos: "linux", readFile: func(string) ([]byte, error) { return []byte("0::/init.scope\n"), nil }}},
 	} {
 		got, cmd := detectInstallMethod(tc.exe, tc.env, "1.2.3")
-		if got != tc.want || cmd == "" {
-			t.Errorf("%q: got %q (%q), want %q", tc.exe, got, cmd, tc.want)
+		if got != tc.want || cmd == "" || (tc.wantCmd != "" && cmd != tc.wantCmd) {
+			t.Errorf("%q: got %q (%q), want %q (%q)", tc.exe, got, cmd, tc.want, tc.wantCmd)
 		}
 	}
 	for _, cg := range []string{

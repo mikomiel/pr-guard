@@ -18,14 +18,15 @@ Exit codes: `0` ok, `2` invalid flags, `3` refused (network, HTTP, TLS, redirect
 | --- | --- |
 | Standalone release archive (Linux/macOS, `amd64`/`arm64`) | `pr-guard update` (dry-run: `pr-guard update --check`) |
 | `uv tool` | `uv tool upgrade pr-guard` |
+| `uvx` | `uvx --refresh pr-guard version` (or pass your subcommand) |
 | `pipx` | `pipx upgrade pr-guard` |
-| Claude Code plugin | Update the plugin via Claude Code's plugin manager |
+| Claude Code plugin | Runs `pr-guard` from `PATH`; upgrade that executable via its own install method and update the plugin via Claude Code's plugin manager |
 | Homebrew | `brew upgrade pr-guard` |
 | Nix | Update the flake input or package channel |
 | Container image | Pull the new container image digest |
 | `go install` | `go install github.com/mikomiel/pr-guard/cmd/pr-guard@latest` |
 
-`pr-guard update` detects `uv_tool`, `pipx`, `claude_plugin`, `homebrew`, `nix`, and `container` installs and refuses them with exit `3` and the matching upgrade command above (making zero network calls and zero disk writes). A `go install` binary under `GOPATH/bin` has no distinct marker and is reported as `standalone`; upgrade it with `go install` instead of `pr-guard update`.
+`pr-guard update` detects `uv_tool`, `uvx`, `pipx`, `claude_plugin`, `homebrew`, `nix`, and `container` installs and refuses them with exit `3` and the matching upgrade command above (making zero network calls and zero disk writes). A `go install` binary under `GOPATH/bin` has no distinct marker and is reported as `standalone`; upgrade it with `go install` instead of `pr-guard update`.
 
 ### Container detection caveat
 
@@ -41,7 +42,7 @@ pr-guard update --version X.Y.Z      # install one specific release (no leading 
 
 `pr-guard update` fails closed at every gate and has **no checksum-only fallback**:
 
-1. **Install-method gate:** refuses non-`standalone` installs (`uv_tool`, `pipx`, `claude_plugin`, `homebrew`, `nix`, `container`).
+1. **Install-method gate:** refuses non-`standalone` installs (`uv_tool`, `uvx`, `pipx`, `claude_plugin`, `homebrew`, `nix`, `container`).
 2. **Platform gate:** supports `linux`/`darwin` on `amd64`/`arm64` only (refuses Windows and other targets).
 3. **No-downgrade gate:** refuses targets older than a semver `current_version`; returns `up_to_date` with zero downloads when equal.
 4. **Hardened HTTPS downloads:** fetches `SHA256SUMS` (max 64 KiB) and the platform `.tar.gz` (max 64 MiB) over TLS 1.2+ with at most 2 allowlisted HTTPS redirects (`Authorization` stripped on redirect).
