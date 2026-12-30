@@ -131,6 +131,7 @@ func serve(resolve Resolver, p *Program) *mcp.Server {
 			}
 		}
 	}
+	registerPrompts(s, tools)
 	report := func(tool string) { writeStack(os.Stderr, tool) }
 	if p != nil {
 		report = p.panicked
