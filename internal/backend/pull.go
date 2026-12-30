@@ -122,6 +122,9 @@ func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, rep
 	// required check can still decide the next step.
 	reviews, reviewsErr := reader.Reviews(ctx, repository.Repository, pull.Number)
 	if stopPolling(reviewsErr) {
+		if pull.State == contract.StateOpen {
+			state.NextStepReason = contract.ReasonReviewsUnavailable
+		}
 		return state, reviewsErr
 	}
 	if reviewsErr == nil {
@@ -161,6 +164,7 @@ func pullState(ctx context.Context, cfg *config.Config, reader forge.Reader, rep
 	}
 	for _, entry := range statuses {
 		if stopPolling(entry.Unread) {
+			state.NextStepReason = contract.ReasonChecksUnavailable
 			return state, entry.Unread
 		}
 	}

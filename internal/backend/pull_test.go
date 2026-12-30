@@ -782,14 +782,17 @@ func TestPullStateStopsOnRateLimit(t *testing.T) {
 		for name, tc := range map[string]struct {
 			reader *stubPullReader
 			calls  []string
+			reason string
 		}{
 			"reviews": {
 				reader: &stubPullReader{reviewsErr: stop.err},
 				calls:  []string{"reviews"},
+				reason: contract.ReasonReviewsUnavailable,
 			},
 			"statuses": {
 				reader: &stubPullReader{statusesErr: stop.err},
 				calls:  []string{"reviews", "statuses"},
+				reason: contract.ReasonChecksUnavailable,
 			},
 			"non-required unread": {
 				reader: &stubPullReader{
@@ -798,27 +801,30 @@ func TestPullStateStopsOnRateLimit(t *testing.T) {
 						{ID: 2, Name: "other", Conclusion: contract.ConclusionSkipped, Unread: stop.err},
 					},
 				},
-				calls: []string{"reviews", "statuses"},
+				calls:  []string{"reviews", "statuses"},
+				reason: contract.ReasonChecksUnavailable,
 			},
 			"markQueued": {
 				reader: &stubPullReader{
 					statuses: []forge.Status{{ID: 1, Name: "test", Conclusion: contract.ConclusionPending}},
 					jobErr:   stop.err,
 				},
-				calls: []string{"reviews", "statuses", "jobs"},
+				calls:  []string{"reviews", "statuses", "jobs"},
+				reason: contract.ReasonRequiredCheckUnread,
 			},
 			"held": {
 				reader: &stubPullReader{
 					statuses:   []forge.Status{{ID: 1, Name: "test", Conclusion: contract.ConclusionFailure}},
 					historyErr: stop.err,
 				},
-				calls: []string{"reviews", "statuses", "history"},
+				calls:  []string{"reviews", "statuses", "history"},
+				reason: contract.ReasonHoldUnavailable,
 			},
 		} {
 			t.Run(stop.name+"/"+name, func(t *testing.T) {
 				state, err := pullState(t.Context(), cfg, tc.reader, repo, open, rev, secret.Token{})
-				if !errors.Is(err, stop.err) || state.NextStep != "" || !slices.Equal(tc.reader.calls, tc.calls) {
-					t.Errorf("state=%+v err=%v calls=%v (want %v)", state, err, tc.reader.calls, tc.calls)
+				if !errors.Is(err, stop.err) || state.NextStep != "" || state.NextStepReason != tc.reason || !slices.Equal(tc.reader.calls, tc.calls) {
+					t.Errorf("state=%+v err=%v calls=%v (want reason=%q calls=%v)", state, err, tc.reader.calls, tc.reason, tc.calls)
 				}
 			})
 		}
