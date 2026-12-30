@@ -320,11 +320,13 @@ func detectInstallMethod(exe string, env installEnv, latest string) (string, str
 	switch {
 	case strings.Contains(p, "/uv/tools/"), strings.Contains(p, "/uv-tools/"), strings.Contains(p, "/uv/data/tools/"):
 		return "uv_tool", "uv tool upgrade pr-guard"
+	case (strings.Contains(p, "/archive-v0/") || strings.Contains(p, "/environments-v")) &&
+		(strings.Contains(p, "/.cache/uv/") || strings.Contains(p, "/caches/uv/") ||
+			strings.Contains(p, "/uv/cache/") || strings.Contains(p, "/uv-cache/")):
+		return "uvx", "uvx --refresh pr-guard"
 	case strings.Contains(p, "/pipx/venvs/"):
 		return "pipx", "pipx upgrade pr-guard"
-	case strings.Contains(p, "/.claude/plugins/"),
-		strings.Contains(p, "/archive-v0/") && (strings.Contains(p, "/uv/cache/") || strings.Contains(p, "/uv-cache/") ||
-			strings.Contains(p, "/.cache/uv/") || strings.Contains(p, "/caches/uv/")):
+	case strings.Contains(p, "/.claude/plugins/"):
 		return "claude_plugin", "claude plugin marketplace update pr-guard && claude plugin update pr-guard@pr-guard"
 	case strings.Contains(p, strings.Join([]string{"", "opt", "homebrew", ""}, "/")),
 		strings.Contains(p, strings.Join([]string{"", "home", "linuxbrew", ""}, "/")),

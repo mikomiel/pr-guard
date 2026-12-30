@@ -56,25 +56,35 @@ func TestUpdateGatesAndArgs(t *testing.T) {
 	noEnv := func(string) string { return "" }
 	noRead := func(string) ([]byte, error) { return nil, os.ErrNotExist }
 	hb := strings.Join([]string{"", "opt", "homebrew", "bin", "pr-guard"}, "/")
+	var httpCalls int
+	noNetClient := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+		httpCalls++
+		return nil, fmt.Errorf("unexpected HTTP request: %s", r.URL.Path)
+	})}
 	for _, tc := range []struct {
-		exe, method string
-		container   bool
+		exe, method, wantCmd string
+		container            bool
 	}{
-		{"/x/uv/tools/pr-guard/bin/pr-guard", "uv_tool", false},
-		{"/x/pipx/venvs/pr-guard/bin/pr-guard", "pipx", false},
-		{"/x/.claude/plugins/cache/pr-guard", "claude_plugin", false},
-		{hb, "homebrew", false},
-		{"/nix/store/abc-pr-guard/bin/pr-guard", "nix", false},
-		{"/usr/local/bin/pr-guard", "container", true},
+		{"/x/uv/tools/pr-guard/bin/pr-guard", "uv_tool", "", false},
+		{"/x/.cache/uv/archive-v0/abc/pr-guard", "uvx", "uvx --refresh pr-guard", false},
+		{"/x/Library/Caches/uv/archive-v0/abc/bin/pr-guard", "uvx", "uvx --refresh pr-guard", false},
+		{"/x/pipx/venvs/pr-guard/bin/pr-guard", "pipx", "", false},
+		{"/x/.claude/plugins/cache/pr-guard", "claude_plugin", "", false},
+		{hb, "homebrew", "", false},
+		{"/nix/store/abc-pr-guard/bin/pr-guard", "nix", "", false},
+		{"/usr/local/bin/pr-guard", "container", "", true},
 	} {
 		var out, diag bytes.Buffer
 		code := runUpdate(t.Context(), []string{"--version", "1.2.3"}, updateOptions{
-			CurrentVersion: "1.0.0", ExecutablePath: tc.exe, FileExists: func(string) bool { return tc.container },
+			CurrentVersion: "1.0.0", HTTPClient: noNetClient, ExecutablePath: tc.exe, FileExists: func(string) bool { return tc.container },
 			Getenv: noEnv, ReadFile: noRead, GOOS: "linux", GOARCH: "amd64", Stdout: &out, Stderr: &diag,
 		})
 		var res updateResult
-		if err := json.Unmarshal(out.Bytes(), &res); err != nil || code != 3 || res.Outcome != "refused" || res.InstallMethod != tc.method || res.UpdateCommand == "" {
+		if err := json.Unmarshal(out.Bytes(), &res); err != nil || code != 3 || res.Outcome != "refused" || res.InstallMethod != tc.method || res.UpdateCommand == "" || (tc.wantCmd != "" && res.UpdateCommand != tc.wantCmd) {
 			t.Fatalf("%s: code=%d out=%q diag=%q err=%v", tc.method, code, out.String(), diag.String(), err)
+		}
+		if httpCalls != 0 {
+			t.Fatalf("%s: unexpected HTTP calls: %d", tc.method, httpCalls)
 		}
 	}
 	exe := filepath.Join(t.TempDir(), "pr-guard")
