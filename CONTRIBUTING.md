@@ -43,8 +43,9 @@ When Go files change, CI also builds and tests on macOS and runs
 vulnerability database. The request decoders are fuzzed on a weekly schedule or
 on demand in [fuzz.yml](.github/workflows/fuzz.yml), which uploads a failing input
 as an artifact. For a release pull request and for a change to the build, CI also
-starts the program from both macOS release archives. These checks are not
-required, but a failure stops an automatic merge. To repeat a fuzz run:
+starts the program from both macOS release archives and the Windows release
+archive. These checks are not required, but a failure stops an automatic merge.
+To repeat a fuzz run:
 
 ```sh
 go test -run '^$' -fuzz '^FuzzRead$' -fuzztime 30s ./internal/contract

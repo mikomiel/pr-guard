@@ -51,6 +51,20 @@ class BuildWheelsTest(unittest.TestCase):
             got = [p.name for p in build_wheels.license_files(root)]
             self.assertEqual(got, ["COPYING", "LICENSE", "LICENSE.txt", "NOTICE", "PATENTS"])
 
+    def test_platforms_include_windows_amd64(self) -> None:
+        self.assertEqual(build_wheels.PLATFORMS[("windows", "amd64")], "win_amd64")
+
+    def test_windows_wheel_uses_exe_script(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            whl = build_wheels.wheel(
+                out, "0.13.0", "win_amd64", b"binary", {"LICENSE": b"Apache-2.0\n"}, "", 0
+            )
+            with zipfile.ZipFile(whl) as zf:
+                names = set(zf.namelist())
+            self.assertIn("pr_guard-0.13.0.data/scripts/pr-guard.exe", names)
+            self.assertNotIn("pr_guard-0.13.0.data/scripts/pr-guard", names)
+
     def test_wheel_is_deterministic_and_valid(self) -> None:
         licenses = {
             "LICENSE": b"Apache-2.0\n",
