@@ -12,7 +12,7 @@ go to stderr.
 | `pr-guard skill` | Prints the embedded `pr-guard` skill as Markdown. |
 | `pr-guard install-skill --target NAME [--dir DIR] [--force]` | Installs the skill for `claude`, `codex`, `opencode`, `cursor`, or `pi` (JSON). |
 | `pr-guard check-update [--text]` | Checks GitHub Releases for a newer version (JSON; `--text` prints text on success and JSON on failure). See [Upgrading](upgrading.md). |
-| `pr-guard update [--check] [--version X.Y.Z]` | Updates a standalone install after `SHA256SUMS` and `gh attestation verify` (JSON). Refuses package-manager and container installs. |
+| `pr-guard update [--check] [--version X.Y.Z]` | Updates a standalone install after `SHA256SUMS` and `gh attestation verify` (JSON). Refuses detected package-manager, plugin, and container installs (see [Upgrading](upgrading.md#container-detection-caveat) for `go install` and markerless container caveats). |
 | `pr-guard doctor [--probe]` | [Checks the MCP server and the backend](#doctor). `--probe` requires `--config FILE` and sends read-only requests to the configured forge. |
 | `pr-guard tools` | Lists the available tools with their schemas, as the MCP server publishes them. |
 | `pr-guard read [--version N] NAME` | Runs one [read operation](contract.md#read-operations) with JSON arguments from stdin. |
@@ -221,7 +221,7 @@ printf '%s\n' '{}' | ./pr-guard read --version 1 lanes
 ```
 
 ```json
-{"version":1,"outcome":"ok","data":{"synthetic":true,"repositories":["example"],"lanes":[{"handle":"example","repository":"example","base":"89abcdef0123456789abcdef0123456789abcdef","created_at":"2026-01-01T00:00:00Z","holder":"none","unresolved":false,"pull_request":1,"head":"0123456789abcdef0123456789abcdef0123456789abcdef"}]}}
+{"version":1,"outcome":"ok","data":{"synthetic":true,"repositories":["example"],"lanes":[{"handle":"example","repository":"example","base":"89abcdef0123456789abcdef0123456789abcdef","created_at":"2026-01-01T00:00:00Z","holder":"none","unresolved":false,"pull_request":1,"head":"0123456789abcdef0123456789abcdef01234567"}]}}
 ```
 
 Omitting `--version` selects contract version 1. Explicit versions are checked as

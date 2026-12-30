@@ -44,7 +44,7 @@ alias = "sample"
 | `repositories.text` | Only with `[forge]`. The name of the [text command](#text-command) in `[[checks]]`. It can be absent. |
 | `repositories.target_branch` | Only with `[forge]`. The branch that changes are for, as a Git branch name without `refs/heads/`. The default is `main`. |
 | `repositories.max_workspaces` | Only with `[forge]`. How many workspaces the repository may have, from 1 to 1000. The default is 20. |
-| `repositories.inputs` | Only with `[forge]`. 1 to 32 `[[repositories.inputs]]` tables declaring repository-specific values requested on `preview` and passed to `publish` (`name`, `description`, optional `required`, `many`, and suggested `value`). `name` follows repository alias rules and cannot be `handle`, `paths`, or `inputs`; `description` is one non-blank line (1–500 chars); `value` is a non-blank text (1–4000 chars) or, with `many = true`, a list of 1–32 non-blank texts. |
+| `repositories.inputs` | Only with `[forge]`. 1 to 32 `[[repositories.inputs]]` tables declaring repository-specific values requested on `preview` and passed to `publish` (`name`, `description`, optional `required`, `many`, and suggested `value`). `name` follows repository alias rules and cannot be one of the reserved `publish` arguments (`handle`, `base`, `expected_tip`, `snapshot`, `paths`, `title`, `body`, `inputs`); `description` is one non-blank line (1–500 chars); `value` is a non-blank text (1–4000 chars) or, with `many = true`, a list of 1–32 non-blank texts. |
 
 Any other key, a wrong type and a key or table that is defined twice are errors. Keys
 are case-sensitive. pr-guard uses all of the file or nothing of it.
