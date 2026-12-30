@@ -50,7 +50,7 @@ jobs:
           key: ${{ runner.os }}-go-${{ hashFiles('**/go.mod', '**/go.sum') }}
           restore-keys: ${{ runner.os }}-go-
       # README.md promises `go install` on every platform.
-      - uses: mikomiel/merge-guard/actions/go-check@9d474725e7ae5af4f90868de7e9c33be24eaaae9  # v0.22.0
+      - uses: mikomiel/merge-guard/actions/go-check@868a63e9eb6cc07bd1389a68809f04a528216805  # v0.23.0
         with:
           targets: windows/amd64
           # internal/workspace runs many Git processes and needs up to two minutes here.
@@ -95,7 +95,7 @@ jobs:
         run: git tag v0.0.1
       - name: Build the release archives
         if: steps.archive-filter.outputs.build_archives == 'true'
-        uses: mikomiel/merge-guard/actions/release-go@9d474725e7ae5af4f90868de7e9c33be24eaaae9  # v0.22.0
+        uses: mikomiel/merge-guard/actions/release-go@868a63e9eb6cc07bd1389a68809f04a528216805  # v0.23.0
         with:
           version: 0.0.1
           packages: ./cmd/pr-guard
@@ -124,7 +124,7 @@ jobs:
   shared-scan:
     permissions:
       contents: read
-    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@9d474725e7ae5af4f90868de7e9c33be24eaaae9  # v0.22.0
+    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@868a63e9eb6cc07bd1389a68809f04a528216805  # v0.23.0
     with:
       identifier-script: scripts/check_public.py
       blob-config: scripts/blob-scan.toml
