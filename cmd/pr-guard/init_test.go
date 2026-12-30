@@ -16,6 +16,7 @@ import (
 
 	"github.com/mikomiel/pr-guard/internal/adapter"
 	"github.com/mikomiel/pr-guard/internal/config"
+	"github.com/mikomiel/pr-guard/internal/contract"
 )
 
 func TestConfigInit(t *testing.T) {
@@ -184,8 +185,9 @@ func TestDoctorProbe(t *testing.T) {
 			code := runCLI(t.Context(), []string{"doctor", "--probe", "--config", cfgPath}, nil, &out, &diag, adapter.Example)
 			var got struct {
 				Checks map[string]string `json:"checks"`
+				Data   json.RawMessage   `json:"data"`
 			}
-			if err := json.Unmarshal(out.Bytes(), &got); err != nil || code != 3 || got.Checks["forge_probe"] != "refused" {
+			if err := json.Unmarshal(out.Bytes(), &got); err != nil || code != 3 || got.Checks["forge_probe"] != "refused" || len(got.Data) != 0 {
 				t.Fatalf("exit %d err=%v stdout=%q stderr=%q", code, err, out.String(), diag.String())
 			}
 			combined := out.String() + diag.String()
@@ -204,9 +206,21 @@ func TestDoctorProbe(t *testing.T) {
 		code := runCLI(t.Context(), []string{"doctor", "--probe", "--config", badPath}, nil, &out, &diag, adapter.Example)
 		var got struct {
 			Checks map[string]string `json:"checks"`
+			Data   json.RawMessage   `json:"data"`
 		}
-		if err := json.Unmarshal(out.Bytes(), &got); err != nil || code != 3 || got.Checks["forge_probe"] != "refused" {
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil || code != 3 || got.Checks["forge_probe"] != "refused" || len(got.Data) != 0 {
 			t.Fatalf("exit %d err=%v stdout=%q stderr=%q", code, err, out.String(), diag.String())
+		}
+	})
+
+	t.Run("doctorWithProbe load error clears data", func(t *testing.T) {
+		badPath := filepath.Join(dir, "bad.toml")
+		if err := os.WriteFile(badPath, []byte("version = 1\nunknown_key = 1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		d := doctorWithProbe(t.Context(), adapter.NewServer(), adapter.Example, badPath)
+		if d.Outcome != contract.Refused || d.Checks["forge_probe"] != contract.Refused || d.Data != nil {
+			t.Fatalf("unexpected diagnosis: outcome=%v checks=%v data=%#v", d.Outcome, d.Checks, d.Data)
 		}
 	})
 }

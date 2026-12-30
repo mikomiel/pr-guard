@@ -184,6 +184,7 @@ func doctorWithProbe(ctx context.Context, server *mcp.Server, b contract.Backend
 		d.Checks["forge_probe"] = contract.Refused
 		if d.Outcome == contract.OK {
 			d.Outcome = contract.Refused
+			d.Data = nil
 		}
 		return d
 	}
@@ -192,6 +193,7 @@ func doctorWithProbe(ctx context.Context, server *mcp.Server, b contract.Backend
 	d.Checks["forge_probe"] = p.Outcome
 	if d.Outcome == contract.OK && p.Outcome != contract.OK {
 		d.Outcome = p.Outcome
+		d.Data = nil
 	}
 	return d
 }
