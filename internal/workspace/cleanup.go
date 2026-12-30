@@ -222,7 +222,7 @@ func cleanOne(ctx context.Context, git *gitcmd.Runner, records *store.Dir, roots
 	}
 	live := entry.Holder != "" && entry.LeaseEnd.After(now)
 
-	wctx, cancel := context.WithTimeout(ctx, createLimit)
+	wctx, cancel := context.WithTimeout(ctx, getCreateLimit(ctx))
 	defer cancel()
 
 	// Finish an interrupted removal started by an earlier cleanup run.
