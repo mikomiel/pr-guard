@@ -54,7 +54,7 @@ pr-guard update --version X.Y.Z      # install one specific release (no leading 
 
 Because `pr-guard update` refuses downgrades, roll back by reinstalling the previous release manually:
 
-- **`uv tool` / `pipx`:** install the pinned version (`uv tool install pr-guard==PREV.Y.Z` or `pipx install pr-guard==PREV.Y.Z`).
+- **`uv tool` / `pipx`:** reinstall the pinned version explicitly (`uv tool install --force pr-guard==PREV.Y.Z` or `pipx install --force pr-guard==PREV.Y.Z`).
 - **Standalone archive:** download `vPREV.Y.Z`, verify `SHA256SUMS` and `gh attestation verify` as shown in [Verify a release](releases.md#verify-a-release), and replace the binary.
 - **Containers:** revert to the previous image digest.
 
