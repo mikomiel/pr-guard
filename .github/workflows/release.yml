@@ -54,7 +54,7 @@ jobs:
             windows/amd64
           output: ${{ runner.temp }}/archives
       # Upload before the program runs, so its code cannot change the archives.
-      # `finalize` needs this job, so a failed run of the program publishes nothing.
+      # `pypi` and `finalize` need this job, so a failed run of the program publishes nothing.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-binaries
@@ -136,7 +136,7 @@ jobs:
   # the pull request of the release starts the program from every supported wheel in
   # release-wheels.yml.
   pypi:
-    needs: wheels
+    needs: [verify, binaries, windows, wheels]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: pypi
