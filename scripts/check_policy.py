@@ -15,15 +15,18 @@ assert rules.require_app_approval and rules.require_reviewed_head and rules.allo
 assert rules.gate_context == "review" and not rules.dependency_update_exemption
 assert rules.required_checks == ("checks", "public-content", "dependency-review")
 assert set(rules.ordinary_paths) == {
-    "README.md", "CHANGELOG.md", "docs/benchmarks.md",
-    "docs/change-path.md", "docs/cli.md", "docs/contract.md", "docs/quick-start.md",
-    "docs/releases.md", "examples/backend/main.go",
+    "README.md", "CHANGELOG.md", "docs/agent-setup.md", "docs/benchmarks.md",
+    "docs/change-path.md", "docs/cli.md", "docs/clients.md", "docs/configuration.md",
+    "docs/contract.md", "docs/quick-start.md", "docs/releases.md",
+    "docs/upgrading.md", "docs/workspaces.md", "examples/backend/main.go",
     "cmd/pr-guard-bench/main.go",
     "internal/adapter/backend.go", "internal/adapter/example_test.go",
     "internal/contract/*.go", "internal/sandbox/*.go", "internal/sandbox/forge/*.go",
 }
-for path in ("docs/benchmarks.md", "docs/change-path.md",
-             "docs/quick-start.md", "docs/releases.md", "cmd/pr-guard-bench/main.go",
+for path in ("docs/agent-setup.md", "docs/benchmarks.md", "docs/change-path.md",
+             "docs/clients.md", "docs/configuration.md",
+             "docs/quick-start.md", "docs/releases.md", "docs/upgrading.md",
+             "docs/workspaces.md", "cmd/pr-guard-bench/main.go",
              "internal/contract/contract.go",
              "internal/contract/contract_test.go", "internal/sandbox/sandbox.go",
              "internal/sandbox/forge/forge.go", "internal/adapter/backend.go"):

@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Go, to build | 1.27.5 or later | 1.27.5 |
 | Read contract version | 1 | 1 |
-| MCP revisions | `2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25`, `2026-07-28` | Connections with `2025-06-18` and `2026-07-28` only |
+| MCP revisions | `2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25`, `2026-07-28` | All five revisions (`TestMCPProtocolRevisions` in `cmd/pr-guard/main_test.go` plus full session tests for `2025-06-18` and `2026-07-28`) |
 | Linux, amd64 | Release archive, backend program | Tests with the race detector; the program from the archive starts |
 | Linux, arm64 | Release archive, backend program | Build only |
 | macOS, amd64 | Release archive, backend program | Tests with the race detector, except Linux-only ones; the program from the archive starts (release pull requests and build changes) |
@@ -30,8 +30,17 @@ CI runs `go test -race` on `./...` with Go 1.27.5 in two places:
 An automatic merge starts no run on `main`. Its results are on its pull request.
 The release workflow runs no tests. A release commit changes no Go code, so for
 macOS use the last commit before it that changed Go code, or that commit's pull
-request if the commit has no run. The race detector does not check the programs
-that `TestConformance`, `TestBuiltWorkflow` and `TestBuiltInWorkflow` build.
+request if the commit has no run. The race detector does not check external programs built for `TestConformance`.
+`TestBuiltWorkflow` and `TestBuiltInWorkflow` forward `-race` when the test binary
+runs with `-race` (`cmd/pr-guard/testhelpers_test.go`).
+
+## Install and upgrade
+
+Static Go binaries are distributed via GitHub Releases, `go install`, and PyPI
+platform wheels (`uv tool install pr-guard` or `uvx pr-guard mcp`). For standalone
+release-archive installs, `pr-guard update` verifies `SHA256SUMS` and runs
+`gh attestation verify` automatically before swapping binaries; see
+[upgrading.md](upgrading.md) for all install methods.
 
 ## Verify a release
 

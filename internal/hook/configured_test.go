@@ -45,12 +45,12 @@ func TestConfigured(t *testing.T) {
 	}
 }
 
-// The example check of docs/cli.md works as the page says.
+// The example check of docs/configuration.md works as the page says.
 func TestDocumentedCheck(t *testing.T) {
 	if _, err := os.Stat("/bin/sh"); err != nil {
 		t.Skip("no /bin/sh")
 	}
-	page, err := os.ReadFile("../../docs/cli.md")
+	page, err := os.ReadFile("../../docs/configuration.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestDocumentedCheck(t *testing.T) {
 	}
 }
 
-// The Gitleaks example of docs/cli.md works as the page says. The test needs
+// The Gitleaks example of docs/configuration.md works as the page says. The test needs
 // Gitleaks and python3 and downloads nothing.
 func TestDocumentedGitleaks(t *testing.T) {
 	gitleaks, err := exec.LookPath("gitleaks")
@@ -114,7 +114,7 @@ func TestDocumentedGitleaks(t *testing.T) {
 	if err != nil {
 		t.Skip("no python3")
 	}
-	page, err := os.ReadFile("../../docs/cli.md")
+	page, err := os.ReadFile("../../docs/configuration.md")
 	if err != nil {
 		t.Fatal(err)
 	}
