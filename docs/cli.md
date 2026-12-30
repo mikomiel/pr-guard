@@ -10,7 +10,7 @@ go to stderr.
 | `pr-guard help` | Prints usage as text. `--help` and `-h` do the same, also after another command (including `config check` and `config init`). |
 | `pr-guard version` | Reports the program and read contract versions. `--version` does the same. |
 | `pr-guard skill` | Prints the embedded `pr-guard` skill as Markdown. |
-| `pr-guard install-skill --target NAME [--dir DIR] [--force]` | Installs the skill for `claude`, `codex`, `opencode`, or `cursor` (JSON). |
+| `pr-guard install-skill --target NAME [--dir DIR] [--force]` | Installs the skill for `claude`, `codex`, `opencode`, `cursor`, or `pi` (JSON). |
 | `pr-guard check-update [--text]` | Checks GitHub Releases for a newer version (JSON; `--text` prints text on success and JSON on failure). See [Upgrading](upgrading.md). |
 | `pr-guard update [--check] [--version X.Y.Z]` | Updates a standalone install after `SHA256SUMS` and `gh attestation verify` (JSON). Refuses package-manager and container installs. |
 | `pr-guard doctor [--probe]` | [Checks the MCP server and the backend](#doctor). `--probe` requires `--config FILE` and sends read-only requests to the configured forge. |
