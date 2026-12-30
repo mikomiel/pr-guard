@@ -18,7 +18,7 @@ import (
 
 func TestHelp(t *testing.T) {
 	for _, arg := range []string{"help", "--help", "-h", "read --help", "read -h", "doctor --help", "doctor -h",
-		"version --help", "skill --help", "install-skill --help", "check-update --help", "update --help", "tools --help", "mcp --help", "mcp -h", "backend --help", "run --help"} {
+		"version --help", "skill --help", "install-skill --help", "check-update --help", "update --help", "tools --help", "mcp --help", "mcp -h", "backend --help", "run --help", "config --help", "config check --help", "config init --help"} {
 		var out, diag bytes.Buffer
 		if code := runCLI(t.Context(), strings.Fields(arg), nil, &out, &diag, nil); code != 0 || out.String() != usage || diag.Len() != 0 {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q", arg, code, out.String(), diag.String())
@@ -130,6 +130,12 @@ func TestDoctorFailures(t *testing.T) {
 	for _, command := range []string{"doctor", "tools"} {
 		if code := runCLI(ctx, []string{command}, nil, io.Discard, io.Discard, adapter.Example); code != 130 {
 			t.Errorf("canceled %s: exit %d", command, code)
+		}
+	}
+	for _, args := range [][]string{{"doctor", "--probe"}, {"doctor", "--probe=true"}, {"doctor", "--probe", "--probe"}} {
+		var out, diag bytes.Buffer
+		if code := runCLI(t.Context(), args, nil, &out, &diag, adapter.Example); code != 2 || !strings.Contains(out.String(), `"outcome":"invalid_request"`) {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out.String(), diag.String())
 		}
 	}
 }

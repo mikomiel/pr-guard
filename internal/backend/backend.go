@@ -142,6 +142,8 @@ func Serve(cfg *config.Config, in io.Reader, out io.Writer, watch func() (contex
 func lanes(ctx context.Context, cfg *config.Config, req request) (contract.Response, error) {
 	var args struct {
 		Repository string `json:"repository"`
+		Holder     string `json:"holder"`
+		Compact    bool   `json:"compact"`
 	}
 	if jsonv2.Unmarshal(req.Arguments, &args) != nil {
 		return contract.Response{}, errRequest
@@ -172,6 +174,14 @@ func lanes(ctx context.Context, cfg *config.Config, req request) (contract.Respo
 		}
 		list.Repositories = []string{args.Repository}
 		list.Lanes = slices.DeleteFunc(list.Lanes, func(l contract.Lane) bool { return l.Repository != args.Repository })
+	}
+	if args.Holder != "" {
+		list.Lanes = slices.DeleteFunc(list.Lanes, func(l contract.Lane) bool { return l.Holder != args.Holder })
+	}
+	if args.Compact {
+		for i := range list.Lanes {
+			list.Lanes[i].Path = ""
+		}
 	}
 	return contract.Response{Outcome: contract.OK, Data: list}, nil
 }

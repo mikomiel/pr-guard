@@ -23,6 +23,7 @@ var skillTargetDirs = map[string]string{
 	"codex":    filepath.Join(".codex", "skills", "pr-guard"),
 	"opencode": filepath.Join(".config", "opencode", "skills", "pr-guard"),
 	"cursor":   filepath.Join(".cursor", "skills", "pr-guard"),
+	"pi":       filepath.Join(".pi", "agent", "skills", "pr-guard"),
 }
 
 func installSkill(args []string) (any, contract.Outcome, string) {
@@ -68,7 +69,7 @@ func installSkill(args []string) (any, contract.Outcome, string) {
 	}
 	rel, ok := skillTargetDirs[target]
 	if !ok {
-		return nil, contract.Invalid, "--target must be claude, codex, opencode or cursor" + helpHint
+		return nil, contract.Invalid, "--target must be claude, codex, opencode, cursor or pi" + helpHint
 	}
 	refused := map[string]contract.Outcome{"outcome": contract.Refused}
 	var destDir, checkFrom string

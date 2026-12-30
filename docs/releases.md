@@ -11,7 +11,7 @@
 | Linux, arm64 | Release archive, backend program | Build only |
 | macOS, amd64 | Release archive, backend program | Tests with the race detector, except Linux-only ones; the program from the archive starts (release pull requests and build changes) |
 | macOS, arm64 | Release archive, backend program | The program from the archive starts (release pull requests and build changes) |
-| Windows, amd64 | `go install` or your own build; no backend program | `go vet` and build only |
+| Windows, amd64 | Release archive, wheel; no backend program | `go vet` and build; the program from the archive and the wheel starts (release pull requests and build changes) |
 | MCP client applications | Examples for Claude Code and Codex | None. Tests use the Go SDK client or send protocol messages |
 | [Built-in backend](cli.md#built-in-backend), experimental | Forgejo 17 or later: reads, workspaces, `publish`, `refresh`, `resolve`, `hold`, `release_hold`, `retire` and `cleanup`; github.com: reads. See [known limits](cli.md#built-in-backend) and [trust boundaries](design/built-in-backend-trust.md) | Fake servers (including end-to-end built-binary workflow and conformance tests), partly with recorded replies of Forgejo 17.0.5 and github.com; no automated run against a real forge. `publish` was also tried by hand on Forgejo 17.0.5 |
 
@@ -36,20 +36,34 @@ that `TestConformance`, `TestBuiltWorkflow` and `TestBuiltInWorkflow` build.
 ## Verify a release
 
 The inputs of a release build are the tagged commit, the Go version, the modules in
-`go.mod` with their checksums in `go.sum`, and the
+`go.mod` with their checksums in `go.sum`, the
 [`release-go` action](https://github.com/mikomiel/merge-guard/blob/main/docs/release-actions.md#go-programs)
-of merge-guard at the commit in [release.yml](../.github/workflows/release.yml).
+of merge-guard at the commit in [release.yml](../.github/workflows/release.yml),
+and `scripts/build_wheels.py` for the PyPI wheels.
+
+The release workflow publishes the wheels to PyPI with trusted publishing and
+attaches the same files to the GitHub Release and `SHA256SUMS`. The `finalize` job
+refuses to publish the release unless PyPI already serves exactly those wheels. To
+check a published wheel, run `pip download --no-deps pr-guard==X.Y.Z` in a clean
+environment and compare its SHA-256 with `SHA256SUMS`.
+
+After the GitHub Release is published, the `registry` job validates and publishes
+`server.json` to the [MCP registry](https://registry.modelcontextprotocol.io) through
+GitHub OIDC. The entry points at the PyPI package `pr-guard`, and the registry reads
+the `mcp-name` marker in the published PyPI README.
 
 `gh` must be logged in (`gh auth login`), and the `gh attestation verify` command
 below needs GitHub CLI 2.68.0 or later. Without them, download the archive and
 `SHA256SUMS` from the [release page](https://github.com/mikomiel/pr-guard/releases/latest)
 and check only the checksums. They do not prove who built the archive. The macOS programs
 are not notarized by Apple, so macOS can block a copy that you download with a browser.
-Use `gh` there.
+Use `gh` there. The wheel files attached to the release are the ones published to
+PyPI for the same version.
 
 Replace `X.Y.Z` with the release and `linux_amd64` with your platform. Check the
 checksums and the provenance, and stop if a check fails. The last two commands need Go
-and Git:
+and Git. On Windows the archive is `pr-guard_X.Y.Z_windows_amd64.tar.gz` and the program
+inside is `pr-guard_X.Y.Z_windows_amd64/pr-guard.exe`; pass that path to `go version -m`.
 
 ```sh
 gh release download vX.Y.Z --repo mikomiel/pr-guard
@@ -62,7 +76,8 @@ go version -m pr-guard_X.Y.Z_linux_amd64/pr-guard
 git ls-remote https://github.com/mikomiel/pr-guard refs/tags/vX.Y.Z
 ```
 
-The program is `pr-guard_X.Y.Z_linux_amd64/pr-guard`.
+The program is `pr-guard_X.Y.Z_linux_amd64/pr-guard` on Linux and
+`pr-guard_X.Y.Z_windows_amd64/pr-guard.exe` on Windows.
 
 `go version -m` shows the Go version in its first line, the release in the `mod`
 line and each module with its checksum in a `dep` line. In the `build` lines,

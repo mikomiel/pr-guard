@@ -234,12 +234,17 @@ func TestSessionIsolation(t *testing.T) {
 					}
 					fields["repository"] = nil
 					s.Required = append(slices.Clone(s.Required), "repository")
-					if tool.Name == "wait_event" { // The example's case does not use until.
-						if slices.Contains(s.Required, "until") {
-							t.Fatal("wait_event: until is required")
+					optional := map[string][]string{
+						"lanes":      {"holder", "compact"},
+						"ci_status":  {"compact", "include_excerpts"},
+						"wait_event": {"until"},
+					}[tool.Name]
+					for _, name := range optional {
+						if slices.Contains(s.Required, name) {
+							t.Fatalf("%s: %s is required", tool.Name, name)
 						}
-						fields["until"] = nil
-						s.Required = append(s.Required, "until")
+						fields[name] = nil
+						s.Required = append(slices.Clone(s.Required), name)
 					}
 				} else if tool.Name == "wait_event" { // A timeout has no run.
 					s.Required = append(slices.Clone(s.Required), "run", "attempt")

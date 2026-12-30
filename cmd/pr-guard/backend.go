@@ -71,9 +71,9 @@ func checkCleanupArgs(args []string) error {
 // concurrency limit flags out of a command that supports it. This is the only
 // way to select a backend. It separates invalid options or paths (badBackend)
 // from a configuration refusal on a regular file (badConfig).
-func backendOption(ctx context.Context, args []string) ([]string, *adapter.Program, error, error) {
+func backendOption(ctx context.Context, args []string) ([]string, *adapter.Program, string, error, error) {
 	if len(args) == 0 || !slices.Contains([]string{"mcp", "read", "doctor", "tools"}, args[0]) {
-		return args, nil, nil, nil
+		return args, nil, "", nil, nil
 	}
 	rest, option, path := []string{args[0]}, "", ""
 	var limits adapter.ProgramLimits
@@ -88,70 +88,70 @@ func backendOption(ctx context.Context, args []string) ([]string, *adapter.Progr
 			}
 		case "--backend", "--config":
 			if option != "" {
-				return args, nil, errors.New("use only one --backend or --config"), nil
+				return args, nil, "", errors.New("use only one --backend or --config"), nil
 			}
 			if i+1 == len(args) {
-				return args, nil, errors.New(args[i] + " needs a path"), nil
+				return args, nil, "", errors.New(args[i] + " needs a path"), nil
 			}
 			option, path = args[i], args[i+1]
 			i++
 		case "--max-programs":
 			if sawPrograms {
-				return args, nil, errors.New("use --max-programs only once"), nil
+				return args, nil, "", errors.New("use --max-programs only once"), nil
 			}
 			if i+1 == len(args) {
-				return args, nil, errors.New("--max-programs needs a number"), nil
+				return args, nil, "", errors.New("--max-programs needs a number"), nil
 			}
 			n, err := parseLimitFlag(args[i+1], "--max-programs", 2, config.MaxProgramsLimit)
 			if err != nil {
-				return args, nil, err, nil
+				return args, nil, "", err, nil
 			}
 			limits.MaxPrograms, sawPrograms = n, true
 			i++
 		case "--max-waits":
 			if sawWaits {
-				return args, nil, errors.New("use --max-waits only once"), nil
+				return args, nil, "", errors.New("use --max-waits only once"), nil
 			}
 			if i+1 == len(args) {
-				return args, nil, errors.New("--max-waits needs a number"), nil
+				return args, nil, "", errors.New("--max-waits needs a number"), nil
 			}
 			n, err := parseLimitFlag(args[i+1], "--max-waits", 1, config.MaxWaitsLimit)
 			if err != nil {
-				return args, nil, err, nil
+				return args, nil, "", err, nil
 			}
 			limits.MaxWaits, sawWaits = n, true
 			i++
 		default:
 			if err := joinedFlagError(args[i], "--backend", "--config", "--max-programs", "--max-waits"); err != nil {
-				return args, nil, err, nil
+				return args, nil, "", err, nil
 			}
 			rest = append(rest, args[i])
 		}
 	}
 	if (sawPrograms || sawWaits) && option == "" {
-		return args, nil, errors.New("--max-programs and --max-waits need --backend or --config"), nil
+		return args, nil, "", errors.New("--max-programs and --max-waits need --backend or --config"), nil
 	}
 	switch option {
 	case "--backend":
 		program, err := adapter.NewProgramWithLimits(ctx, path, limits)
-		return rest, program, err, nil
+		return rest, program, "", err, nil
 	case "--config":
 		if err := backend.CheckConfig(path); err != nil {
-			return rest, nil, err, nil
+			return rest, nil, "", err, nil
 		}
 		program, err := adapter.NewBuiltInWithLimits(ctx, path, limits)
 		if err == nil {
-			return rest, program, nil, nil
+			return rest, program, path, nil, nil
 		}
 		if _, loadErr := config.Load(path); loadErr != nil {
 			if limits.MaxPrograms != 0 && limits.MaxWaits != 0 && limits.MaxWaits >= limits.MaxPrograms {
-				return rest, nil, errors.New("max_waits must be less than max_programs"), nil
+				return rest, nil, "", errors.New("max_waits must be less than max_programs"), nil
 			}
-			return rest, nil, nil, loadErr
+			return rest, nil, path, nil, loadErr
 		}
-		return rest, nil, err, nil
+		return rest, nil, path, err, nil
 	}
-	return args, nil, nil, nil
+	return args, nil, "", nil, nil
 }
 
 // runBackend answers one request as the built-in backend. The adapter starts it
