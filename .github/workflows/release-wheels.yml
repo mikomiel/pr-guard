@@ -9,6 +9,8 @@ on:
       - .release-please-manifest.json
       - scripts/build_wheels.py
       - scripts/test_build_wheels.py
+      - scripts/registry_entry.sh
+      - server.json
       - go.mod
       - .github/workflows/release.yml
       - .github/workflows/release-wheels.yml
@@ -56,6 +58,8 @@ jobs:
             "$RUNNER_TEMP"/dist/*-manylinux_*_x86_64.whl
           "$RUNNER_TEMP/venv/bin/pr-guard" version | tee /dev/stderr |
             jq --exit-status --arg version "$VERSION" '.version == $version'
+      - name: Check the entry for the MCP registry
+        run: scripts/registry_entry.sh 0.0.1 "$RUNNER_TEMP/entry"
 
   # Only a program that starts proves that a platform accepts a cross-built binary.
   platforms:
