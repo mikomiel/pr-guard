@@ -40,6 +40,15 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - id: go-cache
+        name: Restore Go caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: ${{ runner.os }}-go-
       # README.md promises `go install` on every platform.
       - uses: mikomiel/merge-guard/actions/go-check@9d474725e7ae5af4f90868de7e9c33be24eaaae9  # v0.22.0
         with:
@@ -102,6 +111,15 @@ jobs:
         run: |
           tar --extract --gzip --file "$RUNNER_TEMP/archives/pr-guard_0.0.1_linux_amd64.tar.gz" --directory "$RUNNER_TEMP"
           "$RUNNER_TEMP/pr-guard_0.0.1_linux_amd64/pr-guard" doctor
+      - name: Save Go caches
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-go-${{ hashFiles('**/go.mod', '**/go.sum') }}
 
   shared-scan:
     permissions:
