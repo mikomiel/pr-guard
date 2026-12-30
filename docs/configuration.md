@@ -527,4 +527,3 @@ Linux and macOS only. It creates the directory when a
   [remove a workspace](workspaces.md#remove-a-workspace-by-hand), to [drop a hold record](workspaces.md#holds) or to
   [repair a configuration](workspaces.md#keep-the-git-configuration). pr-guard cannot tell a lost or
   unmounted directory from a new one: it creates an empty one and finds no records.
-

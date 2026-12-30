@@ -924,4 +924,3 @@ They give one result for each name:
   failed one.
 - A commit with 1000 check suites or workflow runs or more is refused, because GitHub
   cuts these lists.
-
