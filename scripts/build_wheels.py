@@ -41,8 +41,9 @@ def main() -> None:
     exe = "pr-guard.exe" if os.name == "nt" else "pr-guard"
     candidates: list[Path] = []
     if sys.argv and sys.argv[0]:
-        arg0 = Path(sys.argv[0])
-        if (arg0.is_absolute() or len(arg0.parts) > 1) and arg0.is_file():
+        raw = sys.argv[0]
+        arg0 = Path(raw)
+        if (arg0.is_absolute() or os.sep in raw or (os.altsep and os.altsep in raw)) and arg0.is_file():
             candidates.append(arg0.resolve().with_name(exe))
     scripts = sysconfig.get_path("scripts")
     if scripts:

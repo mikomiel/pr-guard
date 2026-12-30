@@ -189,6 +189,11 @@ class BuildWheelsTest(unittest.TestCase):
             self.assertEqual(res.returncode, 42)
             self.assertEqual(res.stdout, "sibling\n--flag\nhello world\n")
 
+            # Explicit relative path (./mm-pr-guard) also resolves to sibling over scripts dir.
+            res = run_launcher(scripts, "./mm-pr-guard", "--rel", cwd=sibling)
+            self.assertEqual(res.returncode, 42)
+            self.assertEqual(res.stdout, "sibling\n--rel\n")
+
             # (c) bare sys.argv[0] ignores ./pr-guard in CWD and falls back to scripts dir.
             res = run_launcher(scripts, "mm-pr-guard", cwd=cwd)
             self.assertEqual(res.returncode, 0)
