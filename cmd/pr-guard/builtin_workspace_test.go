@@ -63,6 +63,7 @@ func workspaceConfig(t *testing.T) (root, path string, raw []byte, top string) {
 // The adapter accepts the workspace replies of the built-in backend, and the
 // end of a connection releases its leases.
 func TestBuiltInWorkspaces(t *testing.T) {
+	t.Parallel()
 	_, path, raw, top := workspaceConfig(t)
 
 	connect := func() (*mcp.ClientSession, func(string, map[string]any) map[string]any) {

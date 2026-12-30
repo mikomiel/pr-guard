@@ -53,8 +53,8 @@ jobs:
       - uses: mikomiel/merge-guard/actions/go-check@868a63e9eb6cc07bd1389a68809f04a528216805  # v0.23.0
         with:
           targets: windows/amd64
-          # internal/workspace runs many Git processes and needs up to two minutes here.
-          test-timeout: 5m
+          # cmd/pr-guard and internal/workspace run many subprocesses and need extra margin under -race.
+          test-timeout: 8m
       # Keep go-check running on docs PRs because Go tests execute docs/cli.md
       # and docs/quick-start.md. Only skip the archive build, which embeds no docs.
       - id: archive-filter

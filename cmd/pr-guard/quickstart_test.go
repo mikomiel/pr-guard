@@ -25,6 +25,7 @@ import (
 // configuration with TestConformance, which gets the keys of workspaces and a
 // repository that the fake also serves.
 func TestQuickStart(t *testing.T) {
+	t.Parallel()
 	page, err := os.ReadFile("../../docs/quick-start.md")
 	if err != nil {
 		t.Fatal(err)
