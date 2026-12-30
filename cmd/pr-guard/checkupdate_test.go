@@ -135,13 +135,13 @@ func TestDetectInstallMethod(t *testing.T) {
 		exe, want, wantCmd string
 		env                installEnv
 	}{
-		{"/x/uv/tools/pr-guard/bin/pr-guard", "uv_tool", "", installEnv{}},
-		{"/x/pipx/venvs/pr-guard/bin/pr-guard", "pipx", "", installEnv{}},
+		{"/x/uv/tools/mm-pr-guard/bin/pr-guard", "uv_tool", "uv tool upgrade mm-pr-guard", installEnv{}},
+		{"/x/pipx/venvs/mm-pr-guard/bin/pr-guard", "pipx", "pipx upgrade mm-pr-guard", installEnv{}},
 		{"/x/.claude/plugins/cache/pr-guard", "claude_plugin", "", installEnv{}},
-		{"/x/.cache/uv/archive-v0/abc/pr-guard", "uvx", "uvx --refresh pr-guard version", installEnv{}},
-		{"/x/Library/Caches/uv/archive-v0/abc/bin/pr-guard", "uvx", "uvx --refresh pr-guard version", installEnv{}},
-		{"/x/uv/cache/environments-v2/abc/bin/pr-guard", "uvx", "uvx --refresh pr-guard version", installEnv{}},
-		{"/x/uv-cache/environments-v2/abc/bin/pr-guard", "uvx", "uvx --refresh pr-guard version", installEnv{}},
+		{"/x/.cache/uv/archive-v0/abc/pr-guard", "uvx", "uvx --refresh mm-pr-guard version", installEnv{}},
+		{"/x/Library/Caches/uv/archive-v0/abc/bin/pr-guard", "uvx", "uvx --refresh mm-pr-guard version", installEnv{}},
+		{"/x/uv/cache/environments-v2/abc/bin/pr-guard", "uvx", "uvx --refresh mm-pr-guard version", installEnv{}},
+		{"/x/uv-cache/environments-v2/abc/bin/pr-guard", "uvx", "uvx --refresh mm-pr-guard version", installEnv{}},
 		{hb, "homebrew", "", installEnv{}},
 		{"/nix/store/abc-pr-guard/bin/pr-guard", "nix", "", installEnv{}},
 		{"/usr/local/bin/pr-guard", "container", "", installEnv{fileExists: func(p string) bool { return p == "/.dockerenv" }}},
@@ -158,7 +158,7 @@ func TestDetectInstallMethod(t *testing.T) {
 			}
 			return ""
 		}}},
-		{"/usr/local/bin/pr-guard", "standalone", "", installEnv{goos: "linux", fileExists: noFile, getenv: func(string) string { return "   " }, readFile: noRead}},
+		{"/usr/local/bin/pr-guard", "standalone", "Install via uv tool install mm-pr-guard, go install github.com/mikomiel/pr-guard/cmd/pr-guard@v1.2.3, or download from GitHub Releases", installEnv{goos: "linux", fileExists: noFile, getenv: func(string) string { return "   " }, readFile: noRead}},
 		{"/usr/local/bin/pr-guard", "standalone", "", installEnv{goos: "darwin", fileExists: noFile, getenv: noEnv, readFile: func(string) ([]byte, error) { return []byte("0::/docker/abc\n"), nil }}},
 		{"/usr/local/bin/pr-guard", "standalone", "", installEnv{goos: "linux", readFile: func(string) ([]byte, error) { return []byte("0::/\n"), nil }}},
 		{"/usr/local/bin/pr-guard", "standalone", "", installEnv{goos: "linux", readFile: func(string) ([]byte, error) { return []byte("0::/user.slice/user-1000.slice/session-1.scope\n"), nil }}},

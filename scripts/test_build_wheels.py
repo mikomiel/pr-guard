@@ -62,8 +62,8 @@ class BuildWheelsTest(unittest.TestCase):
             )
             with zipfile.ZipFile(whl) as zf:
                 names = set(zf.namelist())
-            self.assertIn("pr_guard-0.13.0.data/scripts/pr-guard.exe", names)
-            self.assertNotIn("pr_guard-0.13.0.data/scripts/pr-guard", names)
+            self.assertIn("mm_pr_guard-0.13.0.data/scripts/pr-guard.exe", names)
+            self.assertNotIn("mm_pr_guard-0.13.0.data/scripts/pr-guard", names)
 
     def test_wheel_is_deterministic_and_valid(self) -> None:
         licenses = {
@@ -81,16 +81,26 @@ class BuildWheelsTest(unittest.TestCase):
             whl_b = build_wheels.wheel(out_b, "0.13.0", platform, b"binary", licenses, readme, 100)
             self.assertEqual(whl_a.read_bytes(), whl_b.read_bytes())
 
-            info = "pr_guard-0.13.0.dist-info"
-            script = "pr_guard-0.13.0.data/scripts/pr-guard"
+            info = "mm_pr_guard-0.13.0.dist-info"
+            script = "mm_pr_guard-0.13.0.data/scripts/pr-guard"
+            launcher = "mm_pr_guard/__init__.py"
             with zipfile.ZipFile(whl_a) as zf:
                 script_info = zf.getinfo(script)
                 self.assertEqual(script_info.create_system, 3)
                 self.assertEqual(script_info.external_attr >> 16, 0o100755)
                 self.assertEqual(script_info.date_time, (1980, 1, 1, 0, 0, 0))
 
+                launcher_src = zf.read(launcher).decode()
+                compile(launcher_src, launcher, "exec")
+                self.assertIn("def main", launcher_src)
+                self.assertEqual(zf.getinfo(launcher).external_attr >> 16, 0o100644)
+
+                entry_points = zf.read(f"{info}/entry_points.txt").decode()
+                self.assertEqual(entry_points, "[console_scripts]\nmm-pr-guard = mm_pr_guard:main\n")
+                self.assertEqual(zf.getinfo(f"{info}/entry_points.txt").external_attr >> 16, 0o100644)
+
                 meta = zf.read(f"{info}/METADATA").decode()
-                self.assertIn("Name: pr-guard\n", meta)
+                self.assertIn("Name: mm-pr-guard\n", meta)
                 self.assertIn("Version: 0.13.0\n", meta)
                 self.assertIn("License-Expression: Apache-2.0 AND BSD-3-Clause AND MIT\n", meta)
                 self.assertIn("https://github.com/mikomiel/pr-guard/blob/v0.13.0/docs/cli.md", meta)

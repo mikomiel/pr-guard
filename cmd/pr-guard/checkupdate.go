@@ -319,13 +319,13 @@ func detectInstallMethod(exe string, env installEnv, latest string) (string, str
 	p := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(exe)), "\\", "/")
 	switch {
 	case strings.Contains(p, "/uv/tools/"), strings.Contains(p, "/uv-tools/"), strings.Contains(p, "/uv/data/tools/"):
-		return "uv_tool", "uv tool upgrade pr-guard"
+		return "uv_tool", "uv tool upgrade mm-pr-guard"
 	case (strings.Contains(p, "/archive-v0/") || strings.Contains(p, "/environments-v")) &&
 		(strings.Contains(p, "/.cache/uv/") || strings.Contains(p, "/caches/uv/") ||
 			strings.Contains(p, "/uv/cache/") || strings.Contains(p, "/uv-cache/")):
-		return "uvx", "uvx --refresh pr-guard version"
+		return "uvx", "uvx --refresh mm-pr-guard version"
 	case strings.Contains(p, "/pipx/venvs/"):
-		return "pipx", "pipx upgrade pr-guard"
+		return "pipx", "pipx upgrade mm-pr-guard"
 	case strings.Contains(p, "/.claude/plugins/"):
 		return "claude_plugin", "claude plugin marketplace update pr-guard && claude plugin update pr-guard@pr-guard"
 	case strings.Contains(p, strings.Join([]string{"", "opt", "homebrew", ""}, "/")),
@@ -337,7 +337,7 @@ func detectInstallMethod(exe string, env installEnv, latest string) (string, str
 	case isContainerInstall(env):
 		return "container", "Pull the new container image digest"
 	default:
-		return "standalone", "Install via uv tool install pr-guard, go install github.com/mikomiel/pr-guard/cmd/pr-guard@v" + latest + ", or download from GitHub Releases"
+		return "standalone", "Install via uv tool install mm-pr-guard, go install github.com/mikomiel/pr-guard/cmd/pr-guard@v" + latest + ", or download from GitHub Releases"
 	}
 }
 

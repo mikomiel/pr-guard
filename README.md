@@ -61,14 +61,15 @@ gets an independent AI review and the required checks.
 
 ## Install
 
-With `uv`, without a separate Go toolchain (static Go binary inside a platform wheel, no Python runtime needed):
+With `uv`, without a separate Go toolchain (static Go binary inside a platform wheel):
 
 ```sh
-uv tool install pr-guard
+uv tool install mm-pr-guard
 ```
 
-Run it without installing with `uvx pr-guard mcp`. The wheels on
-[PyPI](https://pypi.org/project/pr-guard/) cover Linux and macOS on amd64 and arm64,
+This installs the `pr-guard` command. Run it without installing with
+`uvx mm-pr-guard mcp` (`uvx --from mm-pr-guard pr-guard mcp` also works). The wheels on
+[PyPI](https://pypi.org/project/mm-pr-guard/) cover Linux and macOS on amd64 and arm64,
 and Windows on amd64.
 With Go 1.27.5 or later, on every platform:
 
