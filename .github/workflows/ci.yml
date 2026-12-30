@@ -95,6 +95,7 @@ jobs:
             linux/arm64
             darwin/amd64
             darwin/arm64
+            windows/amd64
           output: ${{ runner.temp }}/archives
       - name: Run the program from its archive
         if: steps.archive-filter.outputs.build_archives == 'true'

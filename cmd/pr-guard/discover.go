@@ -17,7 +17,7 @@ Usage:
   pr-guard version                     Print the program and contract versions (also --version)
   pr-guard skill                       Print the embedded pr-guard skill as Markdown
   pr-guard install-skill --target NAME [--dir DIR] [--force]
-                                       Install the skill for claude, codex, opencode or cursor
+                                       Install the skill for claude, codex, opencode, cursor or pi
   pr-guard check-update [--text]       Check GitHub Releases for a newer version
   pr-guard update [--check] [--version X.Y.Z]
                                        Update a standalone install with attestation
