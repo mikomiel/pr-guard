@@ -632,7 +632,7 @@ func TestRequestByHand(t *testing.T) {
 	f := newParallelFixture(t)
 	found := regexp.MustCompile(`'(\{.*\})'`).FindStringSubmatch(f.manual("### Workspaces", "")[0])
 	if found == nil {
-		t.Fatal("no request in docs/cli.md")
+		t.Fatal("no request in docs/workspaces.md")
 	}
 	var out bytes.Buffer
 	if err := Serve(f.config("agent", ""), strings.NewReader(found[1]), &out, f.watch); err != nil {

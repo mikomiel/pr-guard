@@ -77,7 +77,7 @@ func (f *archiveFixture) kept() []string {
 // restoreScript returns the commands that the documentation gives a person.
 func restoreScript(t *testing.T) string {
 	t.Helper()
-	text, err := os.ReadFile(filepath.Join("..", "..", "docs", "cli.md"))
+	text, err := os.ReadFile(filepath.Join("..", "..", "docs", "workspaces.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
