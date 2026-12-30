@@ -93,7 +93,9 @@ func StarterTemplate(opts InitOptions) (string, error) {
 	b.WriteString("alias = " + strconv.Quote(opts.Alias) + "\n")
 	b.WriteString("repository = " + strconv.Quote(opts.Repository) + "\n")
 	b.WriteString("# required_checks = [\"ci\"]\n")
-	b.WriteString("# secret_scan = \"off\"\n")
+	if forge.CanWrite(opts.ForgeKind) {
+		b.WriteString("# secret_scan = \"off\"\n")
+	}
 	out := b.String()
 	if _, err := parse([]byte(out)); err != nil {
 		return "", err
