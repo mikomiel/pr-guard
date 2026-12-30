@@ -12,14 +12,18 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/forge"
+	"github.com/mikomiel/pr-guard/internal/secret"
 	"github.com/mikomiel/pr-guard/internal/store"
 )
 
@@ -207,34 +211,94 @@ func TestWaitUntilSettled(t *testing.T) {
 	}
 }
 
+// intervalReader is an in-memory Reader with one open pull request whose
+// required check stays pending.
+type intervalReader struct {
+	forge.Reader
+	start  time.Time
+	reads  []time.Duration
+	onPull func(n int)
+}
+
+func (r *intervalReader) Pull(context.Context, string, int64) (forge.Pull, error) {
+	r.reads = append(r.reads, time.Since(r.start))
+	if r.onPull != nil {
+		r.onPull(len(r.reads))
+	}
+	return forge.Pull{Number: 7, State: contract.StateOpen, Head: head, Base: "main", Conflict: forge.ConflictNone}, nil
+}
+
+func (r *intervalReader) Reviews(context.Context, string, int64) ([]forge.Review, error) {
+	return nil, nil
+}
+
+func (r *intervalReader) Statuses(context.Context, string, string) ([]forge.Status, error) {
+	return []forge.Status{{ID: 1, Name: "test", Conclusion: contract.ConclusionPending}}, nil
+}
+
 // Reads are pollInterval apart and the last one is at the timeout. A wait shorter
-// than the interval reads at once and at the timeout.
+// than the interval reads at once and at the timeout, and a slow read before the
+// timeout lets the last read follow sooner.
 func TestWaitInterval(t *testing.T) {
 	t.Parallel()
 	const interval = 200 * time.Millisecond
-	ctx := withHooks(t.Context(), hooks{pollInterval: interval})
-	for _, test := range []struct {
+	repo := config.Repository{Alias: "sample", Repository: "owner/name", RequiredChecks: []string{"test"}}
+	want := contract.Response{
+		Outcome: contract.OK,
+		Data: contract.Event{
+			Revision: contract.Revision{Repository: "sample", PullRequest: 7, Head: head},
+			Cursor:   0,
+			Event:    contract.EventTimeout,
+		},
+	}
+	for _, tc := range []struct {
+		name    string
 		timeout time.Duration
-		reads   int
-	}{{interval / 2, 2}, {interval * 7 / 2, 4}} {
-		var at []time.Time
-		_, cfg := newWaitForge(t, func(*waitForge, int) { at = append(at, time.Now()) })
-		start := time.Now()
-		got := waitedCtx(t, ctx, cfg, `"after":0,"until":"settled","timeout_ms":`+strconv.FormatInt(test.timeout.Milliseconds(), 10))
-		took := time.Since(start)
-		if got != eventReply(head, "timeout", 0) || took < test.timeout {
-			t.Errorf("%v: %s after %v", test.timeout, got, took)
-		}
-		// A slow machine can make fewer reads, never more.
-		if len(at) == 0 || len(at) > test.reads || at[len(at)-1].Sub(start) < test.timeout {
-			t.Fatalf("%v: %d reads at %v, start %v", test.timeout, len(at), at, start)
-		}
-		for i := 1; i < len(at) && test.timeout > interval; i++ {
-			// The times are those of the server, so with some room.
-			if gap := at[i].Sub(at[i-1]); gap < interval*9/10 {
-				t.Errorf("%v: read %d after %v", test.timeout, i+1, gap)
-			}
-		}
+		onPull  func(n int)
+		reads   []time.Duration
+	}{
+		{
+			name:    "shorter than interval",
+			timeout: interval / 2,
+			reads:   []time.Duration{0, 100 * time.Millisecond},
+		},
+		{
+			name:    "coalesces last interval",
+			timeout: interval * 7 / 2,
+			reads:   []time.Duration{0, 200 * time.Millisecond, 400 * time.Millisecond, 700 * time.Millisecond},
+		},
+		{
+			name:    "slow read before timeout",
+			timeout: interval * 7 / 2,
+			onPull: func(n int) {
+				if n == 3 {
+					time.Sleep(280 * time.Millisecond)
+				}
+			},
+			reads: []time.Duration{0, 200 * time.Millisecond, 400 * time.Millisecond, 700 * time.Millisecond},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ctx := withHooks(t.Context(), hooks{pollInterval: interval})
+				start := time.Now()
+				reader := &intervalReader{start: start, onPull: tc.onPull}
+				args := waitArguments{
+					Repository:  "sample",
+					PullRequest: 7,
+					TimeoutMS:   tc.timeout.Milliseconds(),
+					Until:       contract.UntilSettled,
+				}
+				got := await(ctx, &config.Config{Forge: &config.Forge{}}, reader, repo, secret.Token{}, args, start.Add(tc.timeout))
+				if got != want {
+					t.Fatalf("got %+v, want %+v", got, want)
+				}
+				if !slices.Equal(reader.reads, tc.reads) {
+					t.Fatalf("reads at %v, want %v", reader.reads, tc.reads)
+				}
+			})
+		})
 	}
 }
 
