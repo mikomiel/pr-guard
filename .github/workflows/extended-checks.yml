@@ -53,12 +53,26 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - id: go-cache
+        name: Restore Go caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/Library/Caches/go-build
+          key: ${{ runner.os }}-${{ runner.arch }}-go-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-go-
       # The benchmark command builds only on Linux, so ./... leaves it out here.
       - name: Build and test
         env:
           PART: ${{ matrix.part }}
         run: |
           set -o pipefail
+          for attempt in 1 2 3; do
+            go mod download && break
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep $((attempt * 5))
+          done
           if [ "$PART" != rest ]; then
             package=./internal/${PART% *}
             tests=$(go test -race -list . "$package" | grep -E '^(Test|Fuzz|Example)' |
@@ -72,3 +86,12 @@ jobs:
           packages=$(go list ./... | grep -vE '/internal/(backend|workspace)$')
           # shellcheck disable=SC2086 # One argument for each package.
           go test -race -shuffle=on -timeout 25m $packages
+      - name: Save Go caches
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.part == 'rest' && steps.go-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/Library/Caches/go-build
+          key: ${{ runner.os }}-${{ runner.arch }}-go-${{ hashFiles('**/go.mod', '**/go.sum') }}

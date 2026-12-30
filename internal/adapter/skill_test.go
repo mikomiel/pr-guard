@@ -143,6 +143,10 @@ func TestRefusedHints(t *testing.T) {
 		{string(contract.OpRetire), contract.LocalChanges, "", "publish first, move named files outside the workspace, or call preview and pass its snapshot in discard to discard unfinished work"},
 		{string(contract.OpPublish), contract.StaleRevision, "handle", refusedHints[contract.StaleRevision]},
 		{string(contract.OpRefresh), contract.LocalChanges, "", refusedHints[contract.LocalChanges]},
+		{string(contract.OpPublish), contract.PullRequestClosed, "handle", "if the workspace has unpublished changes, prepare a new workspace and copy them into it"},
+		{string(contract.OpRefresh), contract.PullRequestClosed, "handle", "if the workspace has unpublished changes, prepare a new workspace and copy them into it"},
+		{string(contract.OpHold), contract.PullRequestClosed, "handle", "if the workspace has unpublished changes, prepare a new workspace and copy them into it"},
+		{string(contract.OpReleaseHold), contract.PullRequestClosed, "handle", "no further action is needed on this pull request"},
 	} {
 		r := toolResult(tc.tool, contract.Response{Outcome: contract.Refused, Reason: tc.reason, Field: tc.field})
 		exp := "refused: " + string(tc.reason)

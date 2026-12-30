@@ -260,12 +260,14 @@ var refusedHints = map[contract.Reason]string{
 	contract.Unresolved:        "finish or inspect the interrupted operation first",
 	contract.UnknownWorkspace:  "check lanes for valid handles",
 	contract.UnknownCursor:     "read status and retry with after 0",
-	contract.PullRequestClosed: "no further action is needed on this pull request",
+	contract.PullRequestClosed: "if the workspace has unpublished changes, prepare a new workspace and copy them into it",
 	contract.LocalChanges:      "publish first or move named files outside the workspace",
 }
 
 func refusedHint(tool string, reason contract.Reason) string {
 	switch {
+	case tool == string(contract.OpReleaseHold) && reason == contract.PullRequestClosed:
+		return "no further action is needed on this pull request"
 	case tool == string(contract.OpResolve) && reason == contract.StaleRevision:
 		return "call refresh to check the merge state and retry"
 	case tool == string(contract.OpRetire) && reason == contract.LocalChanges:
