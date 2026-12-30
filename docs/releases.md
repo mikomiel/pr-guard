@@ -41,7 +41,7 @@ The inputs of a release build are the tagged commit, the Go version, the modules
 of merge-guard at the commit in [release.yml](../.github/workflows/release.yml),
 and `scripts/build_wheels.py` for the PyPI wheels.
 
-The release workflow publishes the Unix wheels to PyPI with trusted publishing and
+The release workflow publishes the wheels to PyPI with trusted publishing and
 attaches the same files to the GitHub Release and `SHA256SUMS`. The `finalize` job
 refuses to publish the release unless PyPI already serves exactly those wheels. To
 check a published wheel, run `pip download --no-deps pr-guard==X.Y.Z` in a clean

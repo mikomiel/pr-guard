@@ -133,7 +133,7 @@ jobs:
 
   # PyPI trusts this file name, so this job cannot move to a shared workflow or
   # action. It runs no code of the repository. An upload cannot be taken back, so
-  # the pull request of the release starts the program from every Unix wheel in
+  # the pull request of the release starts the program from every supported wheel in
   # release-wheels.yml.
   pypi:
     needs: wheels
