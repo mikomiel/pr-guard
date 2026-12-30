@@ -21,7 +21,7 @@ import (
 
 // TestQuickStart runs the commands of docs/quick-start.md against the built
 // program and a fake Forgejo. Only the address and the token are replaced, and
-// "go install" is left out. It then checks the built-in backend of the same
+// "uv tool install" and "go install" are left out. It then checks the built-in backend of the same
 // configuration with TestConformance, which gets the keys of workspaces and a
 // repository that the fake also serves.
 func TestQuickStart(t *testing.T) {
@@ -95,7 +95,8 @@ func TestQuickStart(t *testing.T) {
 			}
 		case language != "sh":
 			t.Fatalf("a block that the test does not know: %s", language)
-		case text != "go install github.com/mikomiel/pr-guard/cmd/pr-guard@latest\n":
+		case text != "uv tool install mm-pr-guard\n" &&
+			text != "go install github.com/mikomiel/pr-guard/cmd/pr-guard@latest\n":
 			last = shell(strings.ReplaceAll(text, "https://forge.example", server.URL))
 			if strings.Contains(text, "touch ") { // The reader now saves the token.
 				if err := os.WriteFile(tokenFile, []byte(token+"\n"), 0o600); err != nil {

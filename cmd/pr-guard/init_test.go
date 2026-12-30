@@ -75,6 +75,20 @@ func TestConfigInit(t *testing.T) {
 		}
 	})
 
+	t.Run("forgejo missing url invalid without writing", func(t *testing.T) {
+		noURLPath := filepath.Join(dir, "no-url.toml")
+		var out, diag bytes.Buffer
+		code := runCLI(t.Context(), []string{
+			"config", "init", "--out", noURLPath, "--forge", "forgejo", "--alias", "a", "--repo", "o/r",
+		}, nil, &out, &diag, nil)
+		if code != 2 || !strings.Contains(out.String(), `"outcome":"invalid_request"`) || !strings.Contains(diag.String(), "--url is required for forgejo") {
+			t.Fatalf("missing url: exit %d stdout=%q stderr=%q", code, out.String(), diag.String())
+		}
+		if _, err := os.Lstat(noURLPath); !os.IsNotExist(err) {
+			t.Fatalf("file should not exist: %v", err)
+		}
+	})
+
 	t.Run("existing file refused", func(t *testing.T) {
 		existing := filepath.Join(dir, "existing.toml")
 		if err := os.WriteFile(existing, []byte("keep"), 0o600); err != nil {

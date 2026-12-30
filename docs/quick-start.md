@@ -10,14 +10,22 @@ file and go around pr-guard. Read
 
 ## 1. Install
 
-You need pr-guard 0.13.0 or later. With Go 1.27.5 or later:
+You need pr-guard 0.13.0 or later. With `uv` (no Go toolchain needed):
+
+```sh
+uv tool install mm-pr-guard
+```
+
+You can also run it without installing via `uvx mm-pr-guard mcp`, download a release
+archive, or build with Go 1.27.5 or later:
 
 ```sh
 go install github.com/mikomiel/pr-guard/cmd/pr-guard@latest
 ```
 
-The commands below need `pr-guard` on your `PATH`. The
-[README](../README.md#install) says where Go puts it.
+The commands below need `pr-guard` on your `PATH`. See
+[Install in the README](../README.md#install) for wheel platforms, release archives,
+and where Go puts the binary.
 
 ## 2. Create a token
 
@@ -82,7 +90,8 @@ pr-guard config check --config "$HOME/.config/pr-guard/config.toml"
 
 As optional helpers, `pr-guard config init` writes a new `0600` starter file without
 overwriting an existing file, and `pr-guard doctor --probe --config FILE` sends an
-opt-in read-only probe to verify forge access and repository visibility.
+opt-in read-only probe to verify forge access and repository visibility. See the
+[agent setup guide](agent-setup.md) for the step-by-step walkthrough.
 
 ## 4. Read a pull request
 

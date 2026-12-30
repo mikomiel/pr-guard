@@ -62,6 +62,9 @@ func runConfigInit(args []string) (any, contract.Outcome, string) {
 			return nil, contract.Invalid, req + " is required" + helpHint
 		}
 	}
+	if opts.ForgeKind == "forgejo" && (!seen["--url"] || opts.ForgeURL == "") {
+		return nil, contract.Invalid, "--url is required for forgejo" + helpHint
+	}
 	if !filepath.IsAbs(outPath) {
 		return nil, contract.Invalid, "--out must be an absolute path" + helpHint
 	}
