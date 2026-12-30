@@ -121,6 +121,7 @@ func (c *Client) runByNumber(ctx context.Context, repo []string, index int64) (r
 func (c *Client) run(ctx context.Context, repo []string, index, number int64, commit string) (run, error) {
 	const what = "run"
 	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
+	tooLarge := fmt.Errorf("read %s: %w", what, forge.ErrTooLarge)
 	row, err := c.runByNumber(ctx, repo, index)
 	if err != nil {
 		return run{}, err
@@ -155,7 +156,7 @@ func (c *Client) run(ctx context.Context, repo []string, index, number int64, co
 		}
 		r.jobs = append(r.jobs, *rows...)
 		if len(r.jobs) > maxRows {
-			return run{}, invalid
+			return run{}, tooLarge
 		}
 		countHeader := header.Get("X-Total-Count")
 		if page > 1 && (countHeader != "") != hasTotal {
@@ -168,8 +169,11 @@ func (c *Client) run(ctx context.Context, repo []string, index, number int64, co
 			continue
 		}
 		count, err := strconv.ParseUint(countHeader, 10, 63)
-		if err != nil || count > maxRows {
+		if err != nil {
 			return run{}, invalid
+		}
+		if count > maxRows {
+			return run{}, tooLarge
 		}
 		if hasTotal && int64(count) != total {
 			return run{}, invalid

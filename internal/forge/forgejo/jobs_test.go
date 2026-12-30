@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -296,6 +297,13 @@ func TestJobsPagedAndTrigger(t *testing.T) {
 				w.Header().Set("X-Total-Count", "1")
 				io.WriteString(w, makeJobs(1, 2))
 			}, forge.ErrInvalid, 1},
+			"count over maxRows": {func(w http.ResponseWriter, _ string) {
+				w.Header().Set("X-Total-Count", strconv.Itoa(maxRows+1))
+				io.WriteString(w, makeJobs(1, 2))
+			}, forge.ErrTooLarge, 1},
+			"rows over maxRows": {func(w http.ResponseWriter, _ string) {
+				io.WriteString(w, makeJobs(1, maxRows+1))
+			}, forge.ErrTooLarge, 1},
 			"non-ascending across pages": {func(w http.ResponseWriter, page string) {
 				w.Header().Set("X-Total-Count", "3")
 				if page == "1" {

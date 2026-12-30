@@ -4,6 +4,7 @@ package github
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -67,6 +68,7 @@ func New(address, secret string) (*Client, error) {
 	}}, nil
 }
 
+// ownerName permits "_": GitHub puts it into the names of Enterprise Managed Users.
 var ownerName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 
 // CheckRepository returns nil if name has the form owner/name of GitHub. Its
@@ -97,9 +99,79 @@ func (c *Client) Probe(ctx context.Context, repo string) error {
 	return nil
 }
 
-// Pulls is not implemented for GitHub.
-func (c *Client) Pulls(context.Context, string, string, string) ([]forge.Pull, error) {
-	return nil, fmt.Errorf("read pull requests: not implemented for GitHub: %w", forge.ErrUnavailable)
+// Pulls reads all pages of the pull requests of the branch head. A server can
+// ignore the filters, so each row is compared again. A pull request from another
+// repository does not count, also if its branch has the same name. The oldest
+// come first, so that a new one does not move the others to another page.
+func (c *Client) Pulls(ctx context.Context, repo, head, base string) ([]forge.Pull, error) {
+	const what = "pull requests"
+	if CheckRepository(repo) != nil || head == "" {
+		return nil, errors.New("read pull requests: bad repository name or branch")
+	}
+	type repository struct {
+		FullName string `json:"full_name"`
+	}
+	type row struct {
+		Number int64          `json:"number"`
+		State  string         `json:"state"`
+		Merged jsontext.Value `json:"merged_at"` // null if it is not merged
+		Draft  *bool          `json:"draft"`
+		Title  *string        `json:"title"`
+		Body   jsontext.Value `json:"body"` // can be null
+		// A list does not say if there is a conflict.
+		Updated time.Time `json:"updated_at"`
+		Head    struct {
+			Ref  string         `json:"ref"`
+			SHA  string         `json:"sha"`
+			Repo jsontext.Value `json:"repo"` // null if the repository is gone
+		} `json:"head"`
+		Base struct {
+			Ref  string     `json:"ref"`
+			Repo repository `json:"repo"`
+		} `json:"base"`
+	}
+	owner, _, _ := strings.Cut(repo, "/")
+	query := url.Values{"state": {"all"}, "head": {owner + ":" + head}, "sort": {"created"}, "direction": {"asc"}}
+	if base != "" {
+		query.Set("base", base)
+	}
+	all, err := readPages(ctx, c, what, c.path(repo, "pulls"), query, func(r row) int64 { return r.Number })
+	if err != nil {
+		return nil, err
+	}
+	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
+	var found []forge.Pull
+	for _, r := range all {
+		// An absent repository is not a deleted one: the row could be a match.
+		var from *repository
+		if r.Head.Ref == "" || r.Base.Ref == "" || !strings.EqualFold(r.Base.Repo.FullName, repo) ||
+			json.Unmarshal(r.Head.Repo, &from) != nil || from != nil && from.FullName == "" {
+			return nil, invalid
+		}
+		if from == nil || !strings.EqualFold(from.FullName, repo) || r.Head.Ref != head || base != "" && r.Base.Ref != base {
+			continue
+		}
+		var merged *time.Time
+		var body *string
+		if r.Draft == nil || r.Title == nil || !contract.IsCommit(r.Head.SHA) ||
+			json.Unmarshal(r.Merged, &merged) != nil || json.Unmarshal(r.Body, &body) != nil {
+			return nil, invalid
+		}
+		state := r.State
+		switch {
+		case state != contract.StateOpen && state != contract.StateClosed, state == contract.StateOpen && merged != nil:
+			return nil, invalid
+		case merged != nil:
+			state = contract.StateMerged
+		}
+		pull := forge.Pull{Number: r.Number, Head: r.Head.SHA, Base: r.Base.Ref, State: state, Draft: *r.Draft,
+			Changed: r.Updated, Title: *r.Title}
+		if body != nil {
+			pull.Body = *body
+		}
+		found = append(found, pull)
+	}
+	return found, nil
 }
 
 // Pull reads one pull request. It does not read the head repository, which is
