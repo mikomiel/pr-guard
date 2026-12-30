@@ -102,10 +102,11 @@ func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pul
 	// until Forgejo has handled the push. It moves the ref of the pull request
 	// first, so the ref is read before the pull request. That makes the gap
 	// small and does not close it: a read can come between those two steps.
-	// Without the ref, only the next step is missing.
-	ref, err := c.pullRef(ctx, parts, number)
-	if stopRead(err) {
-		return forge.Pull{}, err
+	// For an open pull request without the ref, only the next step is missing;
+	// for one that is not open, the ref is required.
+	ref, refErr := c.pullRef(ctx, parts, number)
+	if stopRead(refErr) {
+		return forge.Pull{}, refErr
 	}
 	var reply pullEntry
 	path := c.base.JoinPath("api/v1/repos", parts[0], parts[1], "pulls", strconv.FormatInt(number, 10))
@@ -116,7 +117,22 @@ func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pul
 	if !ok || pull.Number != number {
 		return forge.Pull{}, fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
 	}
-	if ref == pull.Head {
+	// While the branch exists, Forgejo sets head.sha to the branch tip, also
+	// for a pull request that is not open. Compare before replacing Head so
+	// Changed and Conflict are never copied from a moved branch.
+	sameHead := ref == pull.Head
+	if pull.State != contract.StateOpen {
+		if refErr != nil {
+			// GET /pulls/<n> proved the pull request exists, so a 404 on its
+			// ref must not be reported as ErrNotFound.
+			if errors.Is(refErr, forge.ErrNotFound) {
+				return forge.Pull{}, fmt.Errorf("read pull request ref: %w", forge.ErrInvalid)
+			}
+			return forge.Pull{}, refErr
+		}
+		pull.Head = ref
+	}
+	if sameHead {
 		pull.Changed = reply.Updated
 		// false can mean a conflict, a draft or a check that still runs.
 		if reply.Mergeable != nil && *reply.Mergeable {

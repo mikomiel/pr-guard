@@ -43,7 +43,7 @@ type reply struct {
 	body string
 }
 
-// fakeForge answers only the two reads of one pull request, with the token.
+// fakeForge answers the reads of one pull request, with the token.
 func fakeForge(t *testing.T, pulls, statuses reply) (address string, requests *int) {
 	t.Helper()
 	requests = new(int)
@@ -53,6 +53,8 @@ func fakeForge(t *testing.T, pulls, statuses reply) (address string, requests *i
 		switch {
 		case r.Method != http.MethodGet || r.Header.Get("Authorization") != "token "+marker:
 			answer = reply{http.StatusUnauthorized, marker}
+		case r.URL.Path == "/api/v1/repos/owner/name/git/refs/pull/7/head":
+			answer = reply{http.StatusOK, `[{"ref":"refs/pull/7/head","object":{"sha":"` + head + `"}}]`}
 		case r.URL.Path == "/api/v1/repos/owner/name/pulls/7":
 			answer = pulls
 		case r.URL.Path == "/api/v1/repos/owner/name/statuses/"+head:
@@ -163,6 +165,26 @@ func TestMerged(t *testing.T) {
 	if got := ask(t, cfg, "workflow_status", `{"pull_request":7}`); got != revision+`"state":"merged","draft":true}}` {
 		t.Error(got)
 	}
+	t.Run("missing pull ref is unavailable not not_found", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method != http.MethodGet || r.Header.Get("Authorization") != "token "+marker:
+				w.WriteHeader(http.StatusUnauthorized)
+			case r.URL.Path == "/api/v1/repos/owner/name/pulls/7":
+				io.WriteString(w, merged)
+			case r.URL.Path == "/api/v1/repos/owner/name/git/refs/pull/7/head":
+				w.WriteHeader(http.StatusNotFound)
+				io.WriteString(w, `{}`)
+			default:
+				w.WriteHeader(http.StatusTeapot)
+			}
+		}))
+		t.Cleanup(server.Close)
+		missingRefCfg, _ := load(t, forgeFile(server.URL, "%TOKEN%"))
+		if got := ask(t, missingRefCfg, "workflow_status", `{"pull_request":7}`); got != refused {
+			t.Errorf("got %s, want %s", got, refused)
+		}
+	})
 }
 
 func TestForgeFailures(t *testing.T) {

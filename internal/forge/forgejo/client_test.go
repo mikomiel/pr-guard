@@ -163,6 +163,140 @@ func TestPull(t *testing.T) {
 			t.Errorf("%s: %v", commit, err)
 		}
 	}
+	t.Run("ended pull request uses pull ref", func(t *testing.T) {
+		end := strings.Repeat("e", 40)
+		updated := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+		pullJSON := func(state string, merged bool, headRef, headSHA string) string {
+			return fmt.Sprintf(`{"number":7,"state":%q,"merged":%t,"draft":false,"mergeable":true,"updated_at":"2030-01-02T03:04:05Z","head":{"ref":%q,"sha":%q},"base":{"ref":"main"}}`,
+				state, merged, headRef, headSHA)
+		}
+		var prBody, refBody string
+		prStatus, refStatus := http.StatusOK, http.StatusOK
+		srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/sub/api/v1/repos/o/r.x/git/refs/pull/7/head" {
+				w.WriteHeader(refStatus)
+				io.WriteString(w, refBody)
+				return
+			}
+			if r.URL.Path != "/sub/api/v1/repos/o/r.x/pulls/7" {
+				w.WriteHeader(http.StatusTeapot)
+				return
+			}
+			w.WriteHeader(prStatus)
+			io.WriteString(w, prBody)
+		})
+		for _, tc := range []struct {
+			name      string
+			state     string
+			merged    bool
+			headRef   string
+			headSHA   string
+			prStatus  int
+			refStatus int
+			refBody   string
+			want      forge.Pull
+			wantErr   error
+			notErr    error
+		}{
+			{
+				name: "closed branch moved", state: "closed", merged: false,
+				headRef: "topic", headSHA: sha, refStatus: http.StatusOK, refBody: at(end),
+				want: forge.Pull{Number: 7, Head: end, Base: "main", State: contract.StateClosed},
+			},
+			{
+				name: "merged branch moved", state: "closed", merged: true,
+				headRef: "topic", headSHA: sha, refStatus: http.StatusOK, refBody: at(end),
+				want: forge.Pull{Number: 7, Head: end, Base: "main", State: contract.StateMerged},
+			},
+			{
+				name: "closed branch deleted", state: "closed", merged: false,
+				headRef: "refs/pull/7/head", headSHA: end, refStatus: http.StatusOK, refBody: at(end),
+				want: forge.Pull{Number: 7, Head: end, Base: "main", State: contract.StateClosed, Conflict: forge.ConflictNone, Changed: updated},
+			},
+			{
+				name: "merged branch deleted", state: "closed", merged: true,
+				headRef: "refs/pull/7/head", headSHA: end, refStatus: http.StatusOK, refBody: at(end),
+				want: forge.Pull{Number: 7, Head: end, Base: "main", State: contract.StateMerged, Conflict: forge.ConflictNone, Changed: updated},
+			},
+			{
+				name: "closed missing ref", state: "closed", merged: false,
+				headRef: "topic", headSHA: sha, refStatus: http.StatusNotFound, refBody: `{}`,
+				wantErr: forge.ErrInvalid, notErr: forge.ErrNotFound,
+			},
+			{
+				name: "merged unavailable ref", state: "closed", merged: true,
+				headRef: "topic", headSHA: sha, refStatus: http.StatusInternalServerError, refBody: ``,
+				wantErr: forge.ErrUnavailable,
+			},
+			{
+				name: "closed deleted branch missing ref", state: "closed", merged: false,
+				headRef: "refs/pull/7/head", headSHA: end, refStatus: http.StatusNotFound, refBody: `{}`,
+				wantErr: forge.ErrInvalid, notErr: forge.ErrNotFound,
+			},
+			{
+				name: "missing pull request and ref", state: "closed", merged: false,
+				headRef: "topic", headSHA: sha, prStatus: http.StatusNotFound, refStatus: http.StatusNotFound, refBody: `{}`,
+				wantErr: forge.ErrNotFound,
+			},
+			{
+				name: "closed empty ref list", state: "closed", merged: false,
+				headRef: "topic", headSHA: sha, refStatus: http.StatusOK, refBody: `[]`,
+				wantErr: forge.ErrInvalid,
+			},
+			{
+				name: "merged malformed ref object", state: "closed", merged: true,
+				headRef: "topic", headSHA: sha, refStatus: http.StatusOK, refBody: `{}`,
+				wantErr: forge.ErrInvalid,
+			},
+			{
+				name: "closed wrong ref name", state: "closed", merged: false,
+				headRef: "topic", headSHA: sha, refStatus: http.StatusOK, refBody: strings.Replace(at(end), "head", "header", 1),
+				wantErr: forge.ErrInvalid,
+			},
+			{
+				name: "merged invalid ref json", state: "closed", merged: true,
+				headRef: "topic", headSHA: sha, refStatus: http.StatusOK, refBody: `x`,
+				wantErr: forge.ErrInvalid,
+			},
+			{
+				name: "open missing ref", state: "open", merged: false,
+				headRef: "topic", headSHA: sha, refStatus: http.StatusNotFound, refBody: `{}`,
+				want: forge.Pull{Number: 7, Head: sha, Base: "main", State: contract.StateOpen},
+			},
+			{
+				name: "open unavailable ref", state: "open", merged: false,
+				headRef: "topic", headSHA: sha, refStatus: http.StatusInternalServerError, refBody: ``,
+				want: forge.Pull{Number: 7, Head: sha, Base: "main", State: contract.StateOpen},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				prBody = pullJSON(tc.state, tc.merged, tc.headRef, tc.headSHA)
+				prStatus = tc.prStatus
+				if prStatus == 0 {
+					prStatus = http.StatusOK
+				}
+				refStatus = tc.refStatus
+				refBody = tc.refBody
+				got, err := srv.Pull(t.Context(), "o/r.x", 7)
+				if tc.wantErr != nil {
+					check(t, err, tc.wantErr)
+					if tc.notErr != nil && errors.Is(err, tc.notErr) {
+						t.Errorf("error %v must not match %v", err, tc.notErr)
+					}
+					if got != (forge.Pull{}) {
+						t.Errorf("got %+v on error, want zero Pull", got)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if got != tc.want {
+					t.Errorf("got %+v, want %+v", got, tc.want)
+				}
+			})
+		}
+	})
 }
 
 func TestPullStopsOnRateLimitAndForbidden(t *testing.T) {
