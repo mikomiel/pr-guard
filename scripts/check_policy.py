@@ -102,6 +102,145 @@ engine_head = Path(".policy-engine/.git/HEAD").read_text().strip()
 for name in ("ci.yml", "release.yml", "release-archives.yml", rules.review_workflow, rules.merge_workflow):
     assert set(revision.findall((workflows / name).read_text())) == {engine_head}, name
 
+_JOB_ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
+_YAML_KEY = re.compile(r"^([A-Za-z0-9_-]+):(?:[ \t]+(.*)|)$")
+_YAML_RESERVED = {"null", "true", "false"}
+
+
+def _strip_yaml_comment(line: str) -> str:
+    quote = ""
+    for index, ch in enumerate(line):
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch == "#" and (index == 0 or line[index - 1].isspace()):
+            return line[:index].rstrip()
+    return line.rstrip()
+
+
+def _parse_job_id(raw: str) -> str:
+    token = raw.strip()
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in ("'", '"'):
+        token = token[1:-1]
+    elif token.lower() in _YAML_RESERVED:
+        raise ValueError(f"invalid job id: {raw!r}")
+    if not _JOB_ID.fullmatch(token):
+        raise ValueError(f"invalid job id: {raw!r}")
+    return token
+
+
+def workflow_job_needs(text: str) -> dict[str, set[str]]:
+    """Parse top-level job `needs` from a GitHub Actions workflow without PyYAML."""
+    jobs: dict[str, set[str]] = {}
+    in_jobs = found_jobs = False
+    job_indent: int | None = None
+    key_indent: int | None = None
+    current_job: str | None = None
+    seen_needs: set[str] = set()
+    in_needs = False
+    needs_indent: int | None = None
+
+    def close_needs() -> None:
+        nonlocal in_needs, needs_indent
+        if in_needs and (current_job is None or not jobs[current_job]):
+            raise ValueError(f"empty needs for job {current_job!r}")
+        in_needs = False
+        needs_indent = None
+
+    for raw_line in text.splitlines():
+        line = _strip_yaml_comment(raw_line)
+        if not line:
+            continue
+        space_indent = len(line) - len(line.lstrip(" "))
+        # Ignore lines nested under a non-`needs` key (for example `run: |` scripts)
+        # before rejecting tab indentation.
+        if in_jobs and key_indent is not None and not in_needs and space_indent > key_indent:
+            continue
+        leading = line[: len(line) - len(line.lstrip(" \t"))]
+        if "\t" in leading:
+            raise ValueError(f"tab indentation in workflow: {raw_line!r}")
+        indent = len(leading)
+        stripped = line[indent:]
+        if in_jobs and indent == 0:
+            close_needs()
+            in_jobs = False
+        if not in_jobs:
+            if indent == 0 and stripped == "jobs:":
+                if found_jobs:
+                    raise ValueError("duplicate jobs section")
+                in_jobs = found_jobs = True
+            elif indent == 0 and stripped.startswith("jobs:"):
+                raise ValueError(f"invalid jobs section: {raw_line!r}")
+            continue
+        if job_indent is None:
+            job_indent = indent
+        if indent < job_indent:
+            raise ValueError(f"invalid indentation under jobs: {raw_line!r}")
+        if indent == job_indent:
+            close_needs()
+            match = _YAML_KEY.fullmatch(stripped)
+            if not match or match.group(2) is not None:
+                raise ValueError(f"invalid job entry: {raw_line!r}")
+            name = _parse_job_id(match.group(1))
+            if name in jobs:
+                raise ValueError(f"duplicate job: {name!r}")
+            jobs[name] = set()
+            current_job = name
+            key_indent = None
+            continue
+        if key_indent is None:
+            key_indent = indent
+        if indent < key_indent:
+            raise ValueError(f"invalid indentation in job {current_job!r}: {raw_line!r}")
+        if in_needs and (indent > key_indent or stripped == "-" or stripped.startswith("- ")):
+            if needs_indent is None:
+                needs_indent = indent
+            if indent != needs_indent or not stripped.startswith("- "):
+                raise ValueError(f"invalid needs list item in job {current_job!r}: {raw_line!r}")
+            jobs[current_job].add(_parse_job_id(stripped[2:]))
+            continue
+        if indent > key_indent:
+            continue
+        close_needs()
+        match = _YAML_KEY.fullmatch(stripped)
+        if not match or match.group(1) != "needs":
+            continue
+        if current_job in seen_needs:
+            raise ValueError(f"duplicate needs for job {current_job!r}")
+        seen_needs.add(current_job)
+        value = match.group(2)
+        if value is None:
+            in_needs = True
+            needs_indent = None
+        elif value.startswith("["):
+            if not value.endswith("]"):
+                raise ValueError(f"unparseable needs list in job {current_job!r}: {raw_line!r}")
+            inner = value[1:-1].strip()
+            if not inner:
+                raise ValueError(f"empty needs list in job {current_job!r}")
+            jobs[current_job].update(_parse_job_id(item) for item in inner.split(","))
+        else:
+            jobs[current_job].add(_parse_job_id(value))
+    close_needs()
+    if not found_jobs:
+        raise ValueError("missing jobs section")
+    return jobs
+
+
+def check_release_needs(text: str) -> None:
+    release_needs = workflow_job_needs(text)
+    assert {"pypi", "finalize"} <= release_needs.keys()
+    assert "pypi" in release_needs["finalize"]
+    assert release_needs["finalize"] - {"pypi"} <= release_needs["pypi"]
+    assert {"binaries", "windows", "wheels"} <= release_needs["pypi"]
+
+
+# PyPI uploads cannot be taken back, so `pypi` must wait for the archive, Windows,
+# and wheel checks, and every job that `finalize` needs other than `pypi`.
+check_release_needs((workflows / "release.yml").read_text())
+
 head = "1" * 40
 bot = {"type": "Bot", "id": 351676210, "login": "ecomwizards-gandalf[bot]"}
 human = {"type": "User", "id": 7, "login": "maintainer"}
