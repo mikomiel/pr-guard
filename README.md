@@ -59,7 +59,8 @@ uv tool install pr-guard
 ```
 
 Run it without installing with `uvx pr-guard mcp`. The wheels on
-[PyPI](https://pypi.org/project/pr-guard/) cover Linux and macOS on amd64 and arm64.
+[PyPI](https://pypi.org/project/pr-guard/) cover Linux and macOS on amd64 and arm64,
+and Windows on amd64.
 
 With Go 1.27.5 or later, on every platform:
 
@@ -158,3 +159,5 @@ for this repository but is not a runtime dependency.
 ## License
 
 Copyright 2026 Mikołaj Mielczarek. [Apache-2.0](LICENSE).
+
+<!-- mcp-name: io.github.mikomiel/pr-guard -->
