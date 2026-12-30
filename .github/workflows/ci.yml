@@ -50,7 +50,7 @@ jobs:
           key: ${{ runner.os }}-go-${{ hashFiles('**/go.mod', '**/go.sum') }}
           restore-keys: ${{ runner.os }}-go-
       # README.md promises `go install` on every platform.
-      - uses: mikomiel/merge-guard/actions/go-check@5ad23712e63e3292550eac4b6e188db3963ab904  # v0.24.0
+      - uses: mikomiel/merge-guard/actions/go-check@56ca225021820e95b1fc5e9b0f957ad2793e3a63  # v0.25.0
         with:
           targets: windows/amd64
           # cmd/pr-guard and internal/workspace run many subprocesses and need extra margin under -race.
@@ -95,7 +95,7 @@ jobs:
         run: git tag v0.0.1
       - name: Build the release archives
         if: steps.archive-filter.outputs.build_archives == 'true'
-        uses: mikomiel/merge-guard/actions/release-go@5ad23712e63e3292550eac4b6e188db3963ab904  # v0.24.0
+        uses: mikomiel/merge-guard/actions/release-go@56ca225021820e95b1fc5e9b0f957ad2793e3a63  # v0.25.0
         with:
           version: 0.0.1
           packages: ./cmd/pr-guard
@@ -124,7 +124,7 @@ jobs:
   shared-scan:
     permissions:
       contents: read
-    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@5ad23712e63e3292550eac4b6e188db3963ab904  # v0.24.0
+    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@56ca225021820e95b1fc5e9b0f957ad2793e3a63  # v0.25.0
     with:
       identifier-script: scripts/check_public.py
       blob-config: scripts/blob-scan.toml
