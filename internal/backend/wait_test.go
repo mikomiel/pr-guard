@@ -20,6 +20,8 @@ import (
 
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/forge"
+	"github.com/mikomiel/pr-guard/internal/secret"
 	"github.com/mikomiel/pr-guard/internal/store"
 )
 
@@ -664,6 +666,59 @@ func TestWaitCompletedMatchesAttempt1CanceledJob(t *testing.T) {
 				}
 			} else if res.Data.Event != contract.EventTimeout {
 				t.Fatalf("attempt 2: got %+v, want timeout", res.Data)
+			}
+		})
+	}
+}
+
+type conflictUnknownReader struct {
+	mu       sync.Mutex
+	pulls    int
+	conflict string
+	statuses []forge.Status
+	reviews  []forge.Review
+}
+
+func (r *conflictUnknownReader) Pull(context.Context, string, int64) (forge.Pull, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pulls++
+	c := forge.ConflictUnknown
+	if r.pulls >= 2 {
+		c = r.conflict
+	}
+	return forge.Pull{Number: 7, Head: head, Base: "main", State: contract.StateOpen, Conflict: c}, nil
+}
+func (r *conflictUnknownReader) Pulls(context.Context, string, string, string) ([]forge.Pull, error) {
+	return nil, nil
+}
+func (r *conflictUnknownReader) Statuses(context.Context, string, string) ([]forge.Status, error) {
+	return r.statuses, nil
+}
+func (r *conflictUnknownReader) Reviews(context.Context, string, int64) ([]forge.Review, error) {
+	return r.reviews, nil
+}
+
+func TestWaitConflictUnknownSettles(t *testing.T) {
+	t.Parallel()
+	ctx := withHooks(t.Context(), hooks{pollInterval: time.Millisecond})
+	cfg := &config.Config{Forge: &config.Forge{}, Repositories: []config.Repository{{Alias: "sample", Repository: "owner/name", RequiredChecks: []string{"test"}}}}
+	for name, tc := range map[string]*conflictUnknownReader{
+		"null_to_mergeable": {conflict: forge.ConflictNone, statuses: []forge.Status{{ID: 1, Name: "test", Conclusion: contract.ConclusionSuccess}}, reviews: []forge.Review{{ID: 1, State: forge.ReviewApproved, Commit: head, Author: 1}}},
+		"null_to_conflict":  {conflict: forge.ConflictFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got := await(ctx, cfg, tc, cfg.Repositories[0], secret.Token{}, waitArguments{PullRequest: 7, Until: contract.UntilSettled}, time.Now().Add(time.Second))
+			ev, ok := got.Data.(contract.Event)
+			if got.Outcome != contract.OK || !ok || ev.Event != contract.EventSettled {
+				t.Fatalf("got %+v, want settled", got)
+			}
+			tc.mu.Lock()
+			pulls := tc.pulls
+			tc.mu.Unlock()
+			if pulls != 2 {
+				t.Fatalf("pulls=%d, want 2", pulls)
 			}
 		})
 	}
