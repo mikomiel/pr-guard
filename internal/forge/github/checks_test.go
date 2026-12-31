@@ -248,15 +248,17 @@ func TestStatusFacts(t *testing.T) {
 // A run that waits for the approval of a deployment does not run, on a later
 // attempt either. An unfinished job keeps its own state.
 func TestStatusWaitingRun(t *testing.T) {
-	waits := forge.Status{ID: 1, Name: "a", Conclusion: "pending", Unknown: true}
+	waits := func(link string) forge.Status {
+		return forge.Status{ID: 1, Name: "a", Conclusion: "pending", Link: link, Unknown: true}
+	}
 	for name, test := range map[string]struct {
 		job, attempt, conclusion string
 		want                     forge.Status
 	}{
-		"first attempt":       {"waiting", "1", "", waits},
-		"tried again":         {"waiting", "2", "", waits},
-		"an old job":          {"completed", "2", "success", waits},
-		"a job that runs yet": {"in_progress", "2", "", forge.Status{ID: 1, Name: "a", Conclusion: "pending"}},
+		"first attempt":       {"waiting", "1", "", waits("actions/runs/1/attempts/1/jobs/1")},
+		"tried again":         {"waiting", "2", "", waits("actions/runs/1/attempts/2/jobs/1")},
+		"an old job":          {"completed", "2", "success", waits("")},
+		"a job that runs yet": {"in_progress", "2", "", forge.Status{ID: 1, Name: "a", Conclusion: "pending", Link: "actions/runs/1/attempts/2/jobs/1"}},
 	} {
 		later := strings.Replace(run(1, "waiting", ""), `"run_attempt":1`, `"run_attempt":`+test.attempt, 1)
 		entries, err := serve(t, commit([]string{job(1, "a", test.job, test.conclusion, 1)}, nil, []string{later})).Statuses(t.Context(), repo, head)

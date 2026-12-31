@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/url"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -101,13 +102,17 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 	worst, running, started := map[string]forge.Status{}, map[string]bool{}, map[string]bool{}
 	// state is the status of a check run or a workflow run. A commit status has
 	// none, so it does not say that nothing runs.
-	add := func(name, state, conclusion string, known bool) {
+	add := func(name, state, conclusion, link string, known bool) {
 		pending := known && conclusion == contract.ConclusionPending
 		running[name] = running[name] || pending
 		started[name] = started[name] || pending && state != "queued" && state != "requested" && state != "pending"
 		old, found := worst[name]
-		if !found || rank[conclusion] > rank[old.Conclusion] || rank[conclusion] == rank[old.Conclusion] && known {
-			worst[name] = forge.Status{Name: name, Conclusion: conclusion, Unknown: !known}
+		switch {
+		case !found || rank[conclusion] > rank[old.Conclusion] || rank[conclusion] == rank[old.Conclusion] && known && old.Unknown:
+			worst[name] = forge.Status{Name: name, Conclusion: conclusion, Link: link, Unknown: !known}
+		case rank[conclusion] == rank[old.Conclusion] && old.Unknown == !known:
+			old.Link = ""
+			worst[name] = old
 		}
 	}
 	bySuite := map[int64]workflowRun{}
@@ -147,13 +152,18 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 		}
 		state := job.Status
 		result, known := conclude(state, job.Conclusion)
+		link := ""
 		// While a run is tried again, a finished job can be of the old attempt.
 		// It has the state of the run: a run that waits for a person does not run.
 		if found && run.Attempt > 1 && run.Status != "completed" && job.Status == "completed" {
 			state = run.Status
 			result, known = conclude(state, "")
+		} else if found && job.ID > 0 && run.ID > 0 && run.Attempt > 0 {
+			link = "actions/runs/" + strconv.FormatInt(run.ID, 10) +
+				"/attempts/" + strconv.FormatInt(run.Attempt, 10) +
+				"/jobs/" + strconv.FormatInt(job.ID, 10)
 		}
-		add(*job.Name, state, result, known)
+		add(*job.Name, state, result, link, known)
 		shown[job.Suite.ID] = append(shown[job.Suite.ID], result)
 	}
 	// A run can fail or wait without a job that shows it. It is then an entry
@@ -161,7 +171,7 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 	for _, run := range runs {
 		result, known := conclude(run.Status, run.Conclusion)
 		if counted[run.Event] && !replaced(run) && rank[result] > rank[contract.ConclusionSuccess] && !slices.Contains(shown[run.SuiteID], result) {
-			add(run.Name, run.Status, result, known)
+			add(run.Name, run.Status, result, "", known)
 		}
 	}
 	for _, status := range statuses {
@@ -169,7 +179,7 @@ func (c *Client) Statuses(ctx context.Context, repo, commit string) ([]forge.Sta
 			return nil, fmt.Errorf("read statuses: %w", forge.ErrInvalid)
 		}
 		conclusion, known := concludeState(status.State)
-		add(*status.Context, "", conclusion, known)
+		add(*status.Context, "", conclusion, "", known)
 	}
 	var entries []forge.Status
 	for i, name := range slices.Sorted(maps.Keys(worst)) {

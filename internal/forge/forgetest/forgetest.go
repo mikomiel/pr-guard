@@ -228,11 +228,12 @@ func submitted(all []forge.Review) []forge.Review {
 	return requestsLast(want)
 }
 
-// newest has the entry of each name that counts for a caller, without its ID.
+// newest has the entry of each name that counts for a caller, without its ID
+// or driver-opaque Link.
 func newest(entries []forge.Status) map[string]forge.Status {
 	all := checks.Newest(entries)
 	for name, entry := range all {
-		entry.ID = 0
+		entry.ID, entry.Link = 0, ""
 		all[name] = entry
 	}
 	return all
