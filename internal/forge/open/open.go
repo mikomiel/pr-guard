@@ -44,7 +44,15 @@ func CheckRepository(kind, name string) error {
 // no request.
 func Writer(kind, address, token, writeToken string) (forge.Writer, error) {
 	if kind == forge.GitHub {
-		return nil, errors.New("pr-guard cannot write to GitHub yet")
+		client, err := github.New(address, token)
+		if err != nil {
+			return nil, err
+		}
+		writer, err := github.NewWriter(client, writeToken)
+		if err != nil {
+			return nil, err
+		}
+		return writer, nil
 	}
 	client, err := newClient(kind, address, token)
 	if err != nil {

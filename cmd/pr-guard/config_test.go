@@ -111,11 +111,12 @@ secret_scan = "off"
 		holds   int
 		reads   bool
 	}{
-		"no choice":  {head + other, 0, 0, true},
-		"off":        {head + "secret_scan = \"off\"\n", 1, 0, true},
-		"one of two": {head + other + "secret_scan = \"off\"\n", 1, 0, true},
-		"hold label": {strings.Replace(head, "[[repositories]]", "hold_label = \"hold\"\n[[repositories]]", 1), 0, 1, true},
-		"github":     {github, 0, 0, false},
+		"no choice":        {head + other, 0, 0, true},
+		"off":              {head + "secret_scan = \"off\"\n", 1, 0, true},
+		"one of two":       {head + other + "secret_scan = \"off\"\n", 1, 0, true},
+		"hold label":       {strings.Replace(head, "[[repositories]]", "hold_label = \"hold\"\n[[repositories]]", 1), 0, 1, true},
+		"github":           {github, 1, 0, true},
+		"github with hold": {strings.Replace(github, "[[repositories]]", "hold_label = \"hold\"\n[[repositories]]", 1), 1, 1, true},
 	} {
 		path := configFile(t)
 		if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
@@ -153,7 +154,7 @@ secret_scan = "off"
 	if code != 3 || out.Len() != 0 || !strings.HasPrefix(diag.String(), "pr-guard: ") || strings.Contains(diag.String(), helpHint) {
 		t.Errorf("mcp unusable: exit %d, stdout %q, stderr %q", code, out.String(), diag.String())
 	}
-	// mcp --config with github advertises only the 6 read tools.
+	// mcp --config with github (secret_scan = "off", no hold_label) advertises reads plus workspace and push tools.
 	ghPath := configFile(t)
 	if err := os.WriteFile(ghPath, []byte(github), 0o600); err != nil {
 		t.Fatal(err)
@@ -165,11 +166,12 @@ secret_scan = "off"
 	}
 	defer cs.Close()
 	list, err := cs.ListTools(t.Context(), nil)
-	if err != nil || len(list.Tools) != len(cases) {
+	if err != nil || len(list.Tools) != len(cases)+7 {
 		t.Fatalf("github mcp tools: %+v, %v", list, err)
 	}
 	for _, tool := range list.Tools {
-		if !knownRead(contract.Operation(tool.Name)) {
+		if !knownRead(contract.Operation(tool.Name)) &&
+			!slices.Contains([]string{"prepare", "claim", "preview", "retire", "publish", "refresh", "resolve"}, tool.Name) {
 			t.Errorf("unexpected github tool %s", tool.Name)
 		}
 	}

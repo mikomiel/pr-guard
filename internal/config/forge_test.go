@@ -197,8 +197,8 @@ func TestForgeHoldLabel(t *testing.T) {
 		}
 	}
 	github := head + "kind = \"github\"\nurl = \"https://github.com\"\n" + token + "hold_label = \"hold\""
-	if _, err := Load(write(t, github)); err == nil || err.Error() != "key forge.hold_label needs a forge that pr-guard can write to" {
-		t.Errorf("github: %v", err)
+	if cfg, err := Load(write(t, github)); err != nil || cfg.Forge.HoldLabel != "hold" {
+		t.Errorf("github: %+v, %v", cfg, err)
 	}
 }
 
@@ -210,7 +210,8 @@ func TestDeleteLandedBranch(t *testing.T) {
 		{head + kind + at + token + writes + entry + repo + key + "true", ""},
 		{head + kind + at + token + writes + entry + repo + key + "1", "must be true or false"},
 		{head + kind + at + token + entry + repo + key + "true", "needs forge.write_token"},
-		{head + github + token + writes + entry + repo + key + "true", "needs a forge that pr-guard can write to"},
+		{head + github + token + writes + entry + repo + key + "true", ""},
+		{head + github + token + entry + repo + key + "true", "needs forge.write_token"},
 		{"version = 1\n" + entry + key + "true", "needs a [forge] table"},
 	} {
 		cfg, err := Load(write(t, test.file))

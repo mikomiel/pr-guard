@@ -34,8 +34,7 @@ func TestOpen(t *testing.T) {
 	if reader, err := Reader(forge.GitHub, "https://github.com", "read"); err != nil || reader == nil {
 		t.Errorf("%v, %v", reader, err)
 	}
-	if writer, err := Writer(forge.GitHub, "https://github.com", "read", "write"); writer != nil ||
-		err == nil || err.Error() != "pr-guard cannot write to GitHub yet" {
+	if writer, err := Writer(forge.GitHub, "https://github.com", "read", "write"); err != nil || writer == nil {
 		t.Errorf("GitHub writes: %v, %v", writer, err)
 	}
 	for _, args := range [][3]string{
@@ -53,6 +52,9 @@ func TestOpen(t *testing.T) {
 	}
 	if writer, err := Writer(forge.Forgejo, address, "read", "read"); err == nil || writer != nil {
 		t.Errorf("one token: %v, %v", writer, err)
+	}
+	if writer, err := Writer(forge.GitHub, "https://github.com", "read", "read"); err == nil || writer != nil {
+		t.Errorf("github one token: %v, %v", writer, err)
 	}
 }
 

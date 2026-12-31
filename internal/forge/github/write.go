@@ -154,6 +154,10 @@ func (w *Writer) checkPull(ctx context.Context, what, repo string, number int64,
 	return n, err
 }
 
+func removable(name string) bool {
+	return !strings.ContainsAny(name, "%/") && name != "." && name != ".."
+}
+
 func (w *Writer) editLabel(ctx context.Context, what, repo string, number int64, name string, add bool) error {
 	n, err := w.checkPull(ctx, what, repo, number, name)
 	if err != nil {
@@ -166,7 +170,7 @@ func (w *Writer) editLabel(ctx context.Context, what, repo string, number int64,
 	target := w.client.path(repo, "issues", n, "labels")
 	if add {
 		err = w.send(ctx, what, http.MethodPost, target, map[string][]string{"labels": {name}}, nil, http.StatusOK)
-	} else if strings.ContainsAny(name, "%/") || name == "." || name == ".." {
+	} else if !removable(name) {
 		err = fmt.Errorf("%s: the name cannot be part of a path: %w", what, forge.ErrRefused)
 	} else {
 		err = w.send(ctx, what, http.MethodDelete, target.JoinPath(url.PathEscape(name)), nil, nil, http.StatusOK, http.StatusNoContent)
