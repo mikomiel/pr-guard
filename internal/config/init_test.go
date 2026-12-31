@@ -93,11 +93,11 @@ func TestStarterTemplateAndWrite(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(raw), "hold_label") {
-			t.Errorf("github template should not suggest hold_label:\n%s", raw)
+		if !strings.Contains(string(raw), "# hold_label = \"hold\"") {
+			t.Errorf("missing GitHub hold_label comment:\n%s", raw)
 		}
-		if strings.Contains(string(raw), "secret_scan") {
-			t.Errorf("github template should not suggest secret_scan:\n%s", raw)
+		if !strings.Contains(string(raw), "# secret_scan = \"off\"") {
+			t.Errorf("missing GitHub secret_scan comment:\n%s", raw)
 		}
 		cfg, err := Load(path)
 		if err != nil {

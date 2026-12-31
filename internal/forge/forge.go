@@ -67,7 +67,7 @@ type BaseReader interface {
 }
 
 // HistoryReader reads what a pull request has had of one label. A Reader of a
-// forge whose writer pr-guard uses for holds is also one. GitHub is not.
+// forge whose writer pr-guard uses for holds is also one.
 type HistoryReader interface {
 	// History returns the whole answer or an error, also if the answer is larger
 	// than the limit of the driver: then no hold of that pull request can be

@@ -278,19 +278,31 @@ func TestCleanupCLIArgumentsAndNotTool(t *testing.T) {
 
 	dir := t.TempDir()
 	githubCfg := filepath.Join(dir, "github.toml")
+	githubTok := filepath.Join(dir, "tok")
 	missingKeysCfg := filepath.Join(dir, "missing.toml")
+	if err := os.WriteFile(githubTok, []byte("synthetic-github-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(githubCfg, []byte("version = 1\nprincipal = \"agent\"\nstate_dir = \""+filepath.Join(dir, "s")+
 		"\"\nworkspace_dir = \""+filepath.Join(dir, "w")+"\"\n[forge]\nkind = \"github\"\nurl = \"https://github.com\"\ntoken = { file = \""+
-		filepath.Join(dir, "tok")+"\" }\n"), 0o600); err != nil {
+		githubTok+"\" }\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(missingKeysCfg, []byte("version = 1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, cfg := range []string{filepath.Join(dir, "absent.toml"), githubCfg, missingKeysCfg} {
+	for _, cfg := range []string{filepath.Join(dir, "absent.toml"), missingKeysCfg} {
 		var out, diag bytes.Buffer
 		if code := runCLI(t.Context(), []string{"cleanup", "--config", cfg}, nil, &out, &diag, nil); code != 3 {
 			t.Errorf("%s: exit %d, stdout=%s stderr=%s", cfg, code, out.String(), diag.String())
+		} else if cfg == missingKeysCfg && !strings.Contains(diag.String(), "cleanup needs a forge that pr-guard can write to") {
+			t.Errorf("%s: unexpected stderr=%s", cfg, diag.String())
+		}
+	}
+	{
+		var out, diag bytes.Buffer
+		if code := runCLI(t.Context(), []string{"cleanup", "--config", githubCfg}, nil, &out, &diag, nil); code != 0 || !strings.Contains(out.String(), `"outcome":"ok"`) || diag.Len() != 0 {
+			t.Errorf("%s: exit %d, stdout=%s stderr=%s", githubCfg, code, out.String(), diag.String())
 		}
 	}
 
