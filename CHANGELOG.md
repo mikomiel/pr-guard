@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.13.2](https://github.com/mikomiel/pr-guard/compare/v0.13.1...v0.13.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* **cli:** refuse downgrades from prerelease and changed builds ([#401](https://github.com/mikomiel/pr-guard/issues/401)) ([955635b](https://github.com/mikomiel/pr-guard/commit/955635b41dd92b619cfbb70ae68240e983da08cc))
+* **init:** require --url for forgejo and polish quick-start docs ([#405](https://github.com/mikomiel/pr-guard/issues/405)) ([292ec99](https://github.com/mikomiel/pr-guard/commit/292ec999da24abf7f7ca05526f9ac5d0060c94d5))
+
 ## [0.13.1](https://github.com/mikomiel/pr-guard/compare/v0.13.0...v0.13.1) (2026-12-30)
 
 

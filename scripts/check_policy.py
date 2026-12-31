@@ -12,6 +12,7 @@ from merge_guard.cli import read_policy
 rules = read_policy(".github/merge-guard.toml")
 assert rules.repository == "mikomiel/pr-guard" and rules.base_branch == "main"
 assert rules.require_app_approval and rules.require_reviewed_head and rules.allow_clean_refresh and not rules.carry_unchanged_diff
+assert rules.human_approval_below == "write"
 assert rules.gate_context == "review" and not rules.dependency_update_exemption
 assert rules.required_checks == ("checks", "public-content", "dependency-review")
 assert set(rules.ordinary_paths) == {
@@ -289,6 +290,11 @@ def decision(pull=pr, checks=runs, diff=comparison):
 
 assert decision() == (True, "eligible")
 assert policy.review_plan([dict(pr, reviews=[])], rules)[head][0] == "pending"
+# After the bot, an outside author also needs a later approval of a person.
+outside, later = dict(pr, final_approvers=[7]), dict(reviews(human)[0], id=2, submitted_at="2025-01-03T00:00:00Z")
+assert policy.review_plan([dict(pr, final_approvers=None)], rules)[head][0] == "success"
+assert policy.review_plan([outside], rules)[head] == ("pending", "outside_human_approval_required")
+assert policy.review_plan([dict(outside, reviews=[*pr["reviews"], later])], rules)[head][0] == "success"
 veto = dict(pr["reviews"][0], id=2, state="CHANGES_REQUESTED", submitted_at="2025-01-03T00:00:00Z")
 for updated in (dict(pr, draft=True), dict(pr, reviews=[]), dict(pr, reviews=[*pr["reviews"], veto]),
                 dict(pr, reviews=reviews(bot, "3" * 40)),
