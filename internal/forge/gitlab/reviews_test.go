@@ -21,12 +21,12 @@ func TestReviewsOrderStatesAndNotes(t *testing.T) {
 	)
 	head := strings.Repeat("a", 40)
 	diffHead := strings.Repeat("b", 40)
-	mrOK := fmt.Sprintf(`{"iid":7,"sha":"%s","target_project_id":%d}`, head, pid)
+	mrOK := fmt.Sprintf(`{"iid":7,"sha":"%s","target_project_id":%d,"detailed_merge_status":"requested_changes"}`, head, pid)
 
 	reviewerPages := []pageReply{
 		{
 			body: `[
-				{"state":"requested_changes","created_at":"2026-12-02T10:00:00Z","user":{"id":20}},
+				{"state":"requested_changes","created_at":"2026-12-03T11:00:00Z","user":{"id":20}},
 				{"state":"unreviewed","created_at":"2026-12-01T10:00:00Z","user":{"id":30}},
 				{"state":"review_started","created_at":"2026-12-01T10:00:00Z","user":{"id":31}},
 				{"state":"unapproved","created_at":"2026-12-01T10:00:00Z","user":{"id":32}}
@@ -35,9 +35,9 @@ func TestReviewsOrderStatesAndNotes(t *testing.T) {
 		},
 		{
 			body: `[
-				{"state":"approved","created_at":"2026-12-02T10:00:00Z","user":{"id":10}},
+				{"state":"approved","created_at":"2026-12-02T10:00:00Z","updated_at":"2026-12-02T11:00:00Z","user":{"id":10}},
 				{"state":"reviewed","created_at":"2026-12-01T09:00:00Z","user":{"id":15}},
-				{"state":"approved","created_at":"2026-12-03T10:00:00Z","user":{"id":25}},
+				{"state":"approved","created_at":"2026-12-02T09:00:00Z","updated_at":"2026-12-03T10:00:00Z","user":{"id":25}},
 				{"state":"review_failed","created_at":"2026-12-01T08:00:00Z","user":{"id":99}}
 			]`,
 			header: map[string]string{"X-Total": "8"},
@@ -47,15 +47,15 @@ func TestReviewsOrderStatesAndNotes(t *testing.T) {
 		{
 			body: `[
 				{"id":5,"body":"assigned","system":true,"author":{"id":1}},
-				{"id":10,"body":"general","system":false,"author":{"id":15},"position":null}
+				{"id":10,"body":"general","system":false,"created_at":"2026-12-01T10:00:00Z","author":{"id":15},"position":null}
 			]`,
 			header: map[string]string{"X-Total": "5", "X-Next-Page": "2"},
 		},
 		{
 			body: fmt.Sprintf(`[
-				{"id":20,"body":"inline","system":false,"author":null,"position":{"head_sha":"%s"}},
-				{"id":22,"body":"null-sha","system":false,"author":null,"position":{"head_sha":null}},
-				{"id":25,"body":"bare","system":false}
+				{"id":20,"body":"inline","system":false,"created_at":"2026-12-02T12:00:00Z","author":null,"position":{"head_sha":"%s"}},
+				{"id":22,"body":"null-sha","system":false,"created_at":"2026-12-03T10:00:00Z","author":null,"position":{"head_sha":null}},
+				{"id":25,"body":"bare","system":false,"created_at":"2026-12-03T12:00:00Z"}
 			]`, diffHead),
 			header: map[string]string{"X-Total": "5"},
 		},
@@ -108,21 +108,83 @@ func TestReviewsOrderStatesAndNotes(t *testing.T) {
 		t.Fatalf("order = %q, want %q", order, wantOrder)
 	}
 	want := []forge.Review{
-		{ID: 10, State: forge.ReviewComment, Author: 15, Body: "general"},
-		{ID: 20, State: forge.ReviewComment, Commit: diffHead, Body: "inline"},
-		{ID: 22, State: forge.ReviewComment, Body: "null-sha"},
-		{ID: 25, State: forge.ReviewComment, Body: "bare"},
-		// Sorted by created_at ascending, then user.id ascending; IDs start at maxNoteID+1 (26).
-		{ID: 26, State: forge.ReviewComment, Commit: head, Author: 15},
-		{ID: 27, State: forge.ReviewApproved, Commit: head, Author: 10},
-		{ID: 28, State: forge.ReviewChangesRequested, Commit: head, Author: 20},
-		{ID: 29, State: forge.ReviewApproved, Commit: head, Author: 25},
+		// Ordered by (timestamp, isReviewer, rawID) with sequential IDs 1..7.
+		// unapproved (32), reviewed (15), and review_failed (99) are skipped.
+		{ID: 1, State: forge.ReviewComment, Author: 15, Body: "general"},
+		{ID: 2, State: forge.ReviewApproved, Commit: head, Author: 10}, // updated_at between note 10 and note 20
+		{ID: 3, State: forge.ReviewComment, Commit: diffHead, Body: "inline"},
+		{ID: 4, State: forge.ReviewComment, Body: "null-sha"},          // tie at 10:00: note before reviewer
+		{ID: 5, State: forge.ReviewApproved, Commit: head, Author: 25}, // earlier created_at than 10, later updated_at
+		{ID: 6, State: forge.ReviewChangesRequested, Commit: head, Author: 20},
+		{ID: 7, State: forge.ReviewComment, Body: "bare"},
 		{State: forge.ReviewRequested, Author: 30},
 		{State: forge.ReviewRequested, Author: 31},
-		{State: forge.ReviewRequested, Author: 32},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got = %+v, want %+v", got, want)
+	}
+}
+
+func TestReviewsDetailedMergeStatus(t *testing.T) {
+	const projOK = `{"id":42,"path_with_namespace":"group/subgroup/project"}`
+	head := strings.Repeat("d", 40)
+	for _, tc := range []struct {
+		name      string
+		reviewers string
+		status    string
+		want      []forge.Review
+		wantErr   error
+	}{
+		{
+			name:      "consistent requested_changes",
+			reviewers: `[{"state":"requested_changes","created_at":"2026-12-01T10:00:00Z","user":{"id":20}}]`,
+			status:    "requested_changes",
+			want:      []forge.Review{{ID: 1, State: forge.ReviewChangesRequested, Commit: head, Author: 20}},
+		},
+		{
+			name:      "disagrees while reviewer cleared",
+			reviewers: `[{"state":"reviewed","created_at":"2026-12-01T10:00:00Z","user":{"id":20}}]`,
+			status:    "requested_changes",
+			wantErr:   forge.ErrUnavailable,
+		},
+		{
+			name:      "consistent cleared reviewed",
+			reviewers: `[{"state":"reviewed","created_at":"2026-12-01T10:00:00Z","user":{"id":20}}]`,
+			status:    "mergeable",
+			want:      []forge.Review{},
+		},
+		{
+			name:      "consistent cleared approved",
+			reviewers: `[{"state":"approved","created_at":"2026-12-01T10:00:00Z","user":{"id":20}}]`,
+			status:    "mergeable",
+			want:      []forge.Review{{ID: 1, State: forge.ReviewApproved, Commit: head, Author: 20}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestClient(t, "", func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.EscapedPath(), "/reviewers"):
+					fmt.Fprint(w, tc.reviewers)
+				case strings.HasSuffix(r.URL.EscapedPath(), "/notes"):
+					fmt.Fprint(w, `[]`)
+				case strings.Contains(r.URL.EscapedPath(), "/merge_requests/"):
+					fmt.Fprintf(w, `{"iid":7,"sha":"%s","target_project_id":42,"detailed_merge_status":%q}`, head, tc.status)
+				default:
+					fmt.Fprint(w, projOK)
+				}
+			})
+			got, err := c.Reviews(t.Context(), repo, 7)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) || got != nil {
+					t.Fatalf("got (%+v, %v), want (nil, %v)", got, err, tc.wantErr)
+				}
+				assertNoLeak(t, err, secret, "group", "127.0.0.1", head)
+				return
+			}
+			if err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got (%+v, %v), want (%+v, nil)", got, err, tc.want)
+			}
+		})
 	}
 }
 
@@ -168,7 +230,9 @@ func TestReviewsErrors(t *testing.T) {
 		{"reviewers null", ok(projOK), ok(`null`), ok(mrOK), empty, forge.ErrInvalid},
 		{"reviewers missing user", ok(projOK), ok(`[{"state":"approved","created_at":"2026-12-01T00:00:00Z"}]`), ok(mrOK), empty, forge.ErrInvalid},
 		{"reviewers bad user id", ok(projOK), ok(`[{"state":"approved","created_at":"2026-12-01T00:00:00Z","user":{"id":0}}]`), ok(mrOK), empty, forge.ErrInvalid},
-		{"reviewers unknown state", ok(projOK), ok(`[{"state":"mystery","created_at":"2026-12-01T00:00:00Z","user":{"id":1}}]`), ok(mrOK), empty, forge.ErrInvalid},
+		{"reviewers unknown state", ok(projOK), ok(`[{"state":"mystery","created_at":"2026-12-01T00:00:00Z","user":{"id":1}}]`), ok(fmt.Sprintf(`{"iid":7,"sha":"%s","target_project_id":42,"detailed_merge_status":"requested_changes"}`, head)), empty, forge.ErrInvalid},
+		{"reviewers missing timestamps", ok(projOK), ok(`[{"state":"approved","user":{"id":1}}]`), ok(mrOK), empty, forge.ErrInvalid},
+		{"reviewers zero timestamps", ok(projOK), ok(`[{"state":"requested_changes","created_at":"0001-01-01T00:00:00Z","updated_at":"0001-01-01T00:00:00Z","user":{"id":1}}]`), ok(mrOK), empty, forge.ErrInvalid},
 		{"reviewers 403", ok(projOK), pageReply{code: 403, body: leak}, ok(mrOK), empty, forge.ErrNotPermitted},
 		{"mr iid mismatch", ok(projOK), empty, ok(fmt.Sprintf(`{"iid":8,"sha":"%s","target_project_id":42}`, head)), empty, forge.ErrInvalid},
 		{"mr project mismatch", ok(projOK), empty, ok(fmt.Sprintf(`{"iid":7,"sha":"%s","target_project_id":99}`, head)), empty, forge.ErrInvalid},
@@ -177,12 +241,14 @@ func TestReviewsErrors(t *testing.T) {
 		{"mr null", ok(projOK), empty, ok(`null`), empty, forge.ErrInvalid},
 		{"mr 500", ok(projOK), empty, pageReply{code: 500, body: leak}, empty, forge.ErrUnavailable},
 		{"notes null", ok(projOK), empty, ok(mrOK), ok(`null`), forge.ErrInvalid},
-		{"notes nil body", ok(projOK), empty, ok(mrOK), ok(`[{"id":1,"system":false}]`), forge.ErrInvalid},
-		{"notes nil system", ok(projOK), empty, ok(mrOK), ok(`[{"id":1,"body":"hi"}]`), forge.ErrInvalid},
-		{"notes bad author json", ok(projOK), empty, ok(mrOK), ok(`[{"id":1,"body":"hi","system":false,"author":"x"}]`), forge.ErrInvalid},
-		{"notes bad author id", ok(projOK), empty, ok(mrOK), ok(`[{"id":1,"body":"hi","system":false,"author":{"id":0}}]`), forge.ErrInvalid},
-		{"notes bad position json", ok(projOK), empty, ok(mrOK), ok(`[{"id":1,"body":"hi","system":false,"position":"x"}]`), forge.ErrInvalid},
-		{"notes bad position sha", ok(projOK), empty, ok(mrOK), ok(`[{"id":1,"body":"hi","system":false,"position":{"head_sha":"bad"}}]`), forge.ErrInvalid},
+		{"notes nil body", ok(projOK), empty, ok(mrOK), ok(`[{"id":1,"system":false,"created_at":"2026-12-01T00:00:00Z"}]`), forge.ErrInvalid},
+		{"notes nil system", ok(projOK), empty, ok(mrOK), ok(`[{"id":1,"body":"hi","created_at":"2026-12-01T00:00:00Z"}]`), forge.ErrInvalid},
+		{"notes missing created_at", ok(projOK), empty, ok(mrOK), ok(`[{"id":1,"body":"hi","system":false}]`), forge.ErrInvalid},
+		{"notes zero created_at", ok(projOK), empty, ok(mrOK), ok(`[{"id":1,"body":"hi","system":false,"created_at":"0001-01-01T00:00:00Z"}]`), forge.ErrInvalid},
+		{"notes bad author json", ok(projOK), empty, ok(mrOK), ok(`[{"id":1,"body":"hi","system":false,"created_at":"2026-12-01T00:00:00Z","author":"x"}]`), forge.ErrInvalid},
+		{"notes bad author id", ok(projOK), empty, ok(mrOK), ok(`[{"id":1,"body":"hi","system":false,"created_at":"2026-12-01T00:00:00Z","author":{"id":0}}]`), forge.ErrInvalid},
+		{"notes bad position json", ok(projOK), empty, ok(mrOK), ok(`[{"id":1,"body":"hi","system":false,"created_at":"2026-12-01T00:00:00Z","position":"x"}]`), forge.ErrInvalid},
+		{"notes bad position sha", ok(projOK), empty, ok(mrOK), ok(`[{"id":1,"body":"hi","system":false,"created_at":"2026-12-01T00:00:00Z","position":{"head_sha":"bad"}}]`), forge.ErrInvalid},
 		{"notes 403", ok(projOK), empty, ok(mrOK), pageReply{code: 403, body: leak}, forge.ErrNotPermitted},
 		{"notes 404", ok(projOK), empty, ok(mrOK), pageReply{code: 404, body: leak}, forge.ErrNotFound},
 		{"notes 500", ok(projOK), empty, ok(mrOK), pageReply{code: 500, body: leak}, forge.ErrUnavailable},

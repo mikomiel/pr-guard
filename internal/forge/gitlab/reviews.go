@@ -7,11 +7,9 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"math"
 	"net/url"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -19,58 +17,47 @@ import (
 )
 
 // reviewerStates maps GitLab merge request reviewer states to forge review
-// states. An empty value marks a documented non-blocking state that is skipped.
+// states. GitLab's /reviewers endpoint holds each reviewer's current state only:
+// REST v4 exposes no structured historical verdict log, and submitting
+// "reviewed" or "approved" replaces "requested_changes" in GitLab. An empty
+// value skips a state without emitting a synthetic review or pending request.
 var reviewerStates = map[string]string{
 	"unreviewed":        forge.ReviewRequested,
 	"review_started":    forge.ReviewRequested,
-	"unapproved":        forge.ReviewRequested,
 	"requested_changes": forge.ReviewChangesRequested,
 	"approved":          forge.ReviewApproved,
-	"reviewed":          forge.ReviewComment,
-	"review_failed":     "",
+	"reviewed":          "", // replaces requested_changes; comments come from /notes
+	"unapproved":        "", // revoked approval is not an unanswered review request
+	"review_failed":     "", // documented bot-failure state
 }
 
 type reviewerRow struct {
-	State     string    `json:"state"`
-	CreatedAt time.Time `json:"created_at"`
+	State     string     `json:"state"`
+	CreatedAt *time.Time `json:"created_at"`
+	UpdatedAt *time.Time `json:"updated_at"`
 	User      *struct {
 		ID int64 `json:"id"`
 	} `json:"user"`
 }
 
 type noteRow struct {
-	ID       int64          `json:"id"`
-	Body     *string        `json:"body"`
-	System   *bool          `json:"system"`
-	Author   jsontext.Value `json:"author"`   // optional or null
-	Position jsontext.Value `json:"position"` // optional or null
-}
-
-// reviewProjectID resolves repo to its numeric project ID so Reviews can verify
-// that the merge request belongs to the requested project.
-func (c *Client) reviewProjectID(ctx context.Context, repo string) (int64, error) {
-	const what = "repository"
-	var reply struct {
-		ID                int64  `json:"id"`
-		PathWithNamespace string `json:"path_with_namespace"`
-	}
-	if _, err := c.get(ctx, what, c.apiURL("projects", repo), "", &reply); err != nil {
-		return 0, err
-	}
-	if reply.ID <= 0 || !strings.EqualFold(reply.PathWithNamespace, repo) {
-		return 0, fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
-	}
-	return reply.ID, nil
+	ID        int64          `json:"id"`
+	Body      *string        `json:"body"`
+	System    *bool          `json:"system"`
+	CreatedAt *time.Time     `json:"created_at"`
+	Author    jsontext.Value `json:"author"`   // optional or null
+	Position  jsontext.Value `json:"position"` // optional or null
 }
 
 // Reviews returns non-system merge request notes, submitted reviewer verdicts
-// on the merge request head, and pending review requests. Reviewers are read
-// before the head and notes so a reviewer who answers between reads is not lost.
+// on the merge request head, and pending review requests ordered by validated
+// timestamps. Reviewers are read before the head and notes so a reviewer who
+// answers between reads is not lost.
 func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forge.Review, error) {
 	if CheckRepository(repo) != nil || number <= 0 {
 		return nil, errors.New("read reviews: bad repository name or number")
 	}
-	pid, err := c.reviewProjectID(ctx, repo)
+	pid, err := c.projectID(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
@@ -86,9 +73,10 @@ func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forg
 		return nil, err
 	}
 	var mr struct {
-		IID             int64  `json:"iid"`
-		SHA             string `json:"sha"`
-		TargetProjectID *int64 `json:"target_project_id"`
+		IID                 int64  `json:"iid"`
+		SHA                 string `json:"sha"`
+		TargetProjectID     *int64 `json:"target_project_id"`
+		DetailedMergeStatus string `json:"detailed_merge_status"`
 	}
 	if _, err := c.get(ctx, "reviews", c.apiURL("projects", repo, "merge_requests", mrNum), "", &mr); err != nil {
 		return nil, err
@@ -96,19 +84,63 @@ func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forg
 	if mr.IID != number || mr.TargetProjectID == nil || *mr.TargetProjectID != pid || !contract.IsCommit(mr.SHA) {
 		return nil, invalid
 	}
+
+	type orderedReview struct {
+		ts         time.Time
+		isReviewer bool
+		rawID      int64
+		review     forge.Review
+	}
+	var submitted []orderedReview
+	var requests []forge.Review
+	hasChangesRequested := false
+	for _, r := range reviewers {
+		state, known := reviewerStates[r.State]
+		if !known {
+			return nil, invalid
+		}
+		if r.State == "requested_changes" {
+			hasChangesRequested = true
+		}
+		switch state {
+		case "":
+		case forge.ReviewRequested:
+			requests = append(requests, forge.Review{State: forge.ReviewRequested, Author: r.User.ID})
+		default:
+			var ts time.Time
+			switch {
+			case r.UpdatedAt != nil && !r.UpdatedAt.IsZero():
+				ts = *r.UpdatedAt
+			case r.CreatedAt != nil && !r.CreatedAt.IsZero():
+				ts = *r.CreatedAt
+			default:
+				return nil, invalid
+			}
+			submitted = append(submitted, orderedReview{
+				ts:         ts,
+				isReviewer: true,
+				rawID:      r.User.ID,
+				review:     forge.Review{State: state, Commit: mr.SHA, Author: r.User.ID},
+			})
+		}
+	}
+	if mr.DetailedMergeStatus == "requested_changes" && !hasChangesRequested {
+		return nil, fmt.Errorf("read reviews: reviewer state disagrees with merge request: %w", forge.ErrUnavailable)
+	}
+
 	notes, err := readPages(ctx, c, "review notes", c.apiURL("projects", repo, "merge_requests", mrNum, "notes"), url.Values{"order_by": {"created_at"}, "sort": {"asc"}}, func(n noteRow) int64 { return n.ID })
 	if err != nil {
 		return nil, err
 	}
-
-	var rows []forge.Review
-	var maxNoteID int64
 	for _, n := range notes {
 		if n.Body == nil || n.System == nil {
 			return nil, invalid
 		}
 		if *n.System {
 			continue
+		}
+		if n.CreatedAt == nil || n.CreatedAt.IsZero() {
+			return nil, invalid
 		}
 		var author int64
 		if len(n.Author) > 0 {
@@ -137,43 +169,29 @@ func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forg
 				commit = pos.HeadSHA
 			}
 		}
-		maxNoteID = max(maxNoteID, n.ID)
-		rows = append(rows, forge.Review{ID: n.ID, State: forge.ReviewComment, Commit: commit, Author: author, Body: *n.Body})
+		submitted = append(submitted, orderedReview{
+			ts:     *n.CreatedAt,
+			rawID:  n.ID,
+			review: forge.Review{State: forge.ReviewComment, Commit: commit, Author: author, Body: *n.Body},
+		})
 	}
 
-	type submittedReviewer struct {
-		userID    int64
-		createdAt time.Time
-		state     string
-	}
-	var submitted []submittedReviewer
-	var requests []forge.Review
-	for _, r := range reviewers {
-		state, known := reviewerStates[r.State]
-		if !known {
-			return nil, invalid
-		}
-		switch state {
-		case "":
-		case forge.ReviewRequested:
-			requests = append(requests, forge.Review{State: forge.ReviewRequested, Author: r.User.ID})
-		default:
-			submitted = append(submitted, submittedReviewer{userID: r.User.ID, createdAt: r.CreatedAt, state: state})
-		}
-	}
-	slices.SortFunc(submitted, func(a, b submittedReviewer) int {
-		if c := a.createdAt.Compare(b.createdAt); c != 0 {
+	slices.SortFunc(submitted, func(a, b orderedReview) int {
+		if c := a.ts.Compare(b.ts); c != 0 {
 			return c
 		}
-		return cmp.Compare(a.userID, b.userID)
+		if a.isReviewer != b.isReviewer {
+			if !a.isReviewer {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.rawID, b.rawID)
 	})
-	if len(submitted) > 0 && maxNoteID > math.MaxInt64-int64(len(submitted)) {
-		return nil, invalid
-	}
-	nextID := maxNoteID + 1
-	for _, s := range submitted {
-		rows = append(rows, forge.Review{ID: nextID, State: s.state, Commit: mr.SHA, Author: s.userID})
-		nextID++
+	rows := make([]forge.Review, 0, len(submitted)+len(requests))
+	for i, item := range submitted {
+		item.review.ID = int64(i + 1)
+		rows = append(rows, item.review)
 	}
 	return append(rows, requests...), nil
 }
