@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.1](https://github.com/mikomiel/pr-guard/compare/v0.14.0...v0.14.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **github:** name the rate limit of a refused write ([#428](https://github.com/mikomiel/pr-guard/issues/428)) ([5d78528](https://github.com/mikomiel/pr-guard/commit/5d7852893b9a7842cfee6867feef42f32e2d9fac))
+
 ## [0.14.0](https://github.com/mikomiel/pr-guard/compare/v0.13.2...v0.14.0) (2026-12-31)
 
 
