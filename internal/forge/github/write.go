@@ -264,6 +264,8 @@ func (w *Writer) send(ctx context.Context, what, method string, target *url.URL,
 		switch {
 		case code == http.StatusNotFound:
 			return fmt.Errorf("%s: HTTP %d: %w", what, code, forge.ErrNotFound)
+		case code == http.StatusForbidden && rateLimited(resp.Header):
+			return fmt.Errorf("%s: HTTP %d: %w", what, code, forge.ErrRateLimited)
 		case code == http.StatusUnauthorized || code == http.StatusForbidden:
 			return fmt.Errorf("%s: HTTP %d: %w", what, code, forge.ErrNotPermitted)
 		case code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests:

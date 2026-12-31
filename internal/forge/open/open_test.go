@@ -108,9 +108,6 @@ func TestLoopbackReader(t *testing.T) {
 			t.Errorf("github %q: %v, %v", addr, reader, err)
 		}
 	}
-	if reader, err := LoopbackReader(forge.Forgejo, "http://127.0.0.1:12345", "read"); err != nil || reader == nil {
-		t.Errorf("forgejo loopback: %v, %v", reader, err)
-	}
 	for _, args := range [][3]string{
 		{forge.GitHub, "https://api.github.com", "read"},
 		{forge.GitHub, "http://example.com", "read"},
@@ -119,6 +116,7 @@ func TestLoopbackReader(t *testing.T) {
 		{forge.GitHub, "http://127.0.0.1:12345?x=1", "read"},
 		{forge.GitHub, "http://127.0.0.1:12345#frag", "read"},
 		{forge.GitHub, "http://127.0.0.1:12345", ""},
+		{forge.Forgejo, "http://127.0.0.1:12345", "read"},
 		{"other", "http://127.0.0.1:12345", "read"},
 	} {
 		if reader, err := LoopbackReader(args[0], args[1], args[2]); err == nil || reader != nil {

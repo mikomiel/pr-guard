@@ -187,7 +187,7 @@ func allowedLogURL(base, target *url.URL) bool {
 
 func statusError(what string, resp *http.Response) error {
 	code, class := resp.StatusCode, map[int]error{404: forge.ErrNotFound, 401: forge.ErrUnauthorized, 429: forge.ErrRateLimited}[resp.StatusCode]
-	if code == 403 && (resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != "") {
+	if code == 403 && rateLimited(resp.Header) {
 		class = forge.ErrRateLimited
 	} else if code == 403 {
 		class = forge.ErrNotPermitted
