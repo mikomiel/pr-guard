@@ -84,7 +84,7 @@ and you do not know why, run the program by hand in a similar environment:
 
 `--config FILE` selects the built-in backend. **It is experimental.** It reads Forgejo
 17 or later or [github.com](configuration.md#github), as its
-[configuration file](configuration.md#configuration-file) says. For Forgejo repositories
+[configuration file](configuration.md#configuration-file) says. For Forgejo and GitHub repositories
 it also creates, lists, claims, previews, refreshes, resolves, holds, and retires
 [workspaces](workspaces.md#workspaces) and [publishes](workspaces.md#publish) from them.
 GitHub Enterprise Server is not supported. The plan is in
@@ -105,7 +105,7 @@ printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
 | `workflow_status` | `state` (`open`, `closed` or `merged`), `draft`, [`findings`](workspaces.md#review-findings), [`next_step`](workspaces.md#next-step), and `next_step_reason` when `next_step` is absent on an open pull request. |
 | `publish_requirements` | The [`required_checks`](configuration.md#configuration-file) of the repository. The list can be empty. |
 | `status` | The result of the [required checks](workspaces.md#required-checks). |
-| `ci_status` | Current result of each check of the head, and `pending` for a required name without one. Supports optional `compact` and `include_excerpts`. On Forgejo, also [`run`, `attempt`, and `excerpt`](workspaces.md#runs-and-log-excerpts). |
+| `ci_status` | Current result of each check of the head, and `pending` for a required name without one. Supports optional `compact` and `include_excerpts`. On Forgejo Actions and GitHub Actions, also [`run`, `attempt`, and `excerpt`](workspaces.md#runs-and-log-excerpts). |
 | `wait_event` | [`ci_completed`](workspaces.md#waiting) on Forgejo, [`settled`](workspaces.md#waiting), or `timeout`. |
 
 Every other operation, except [`prepare`, `claim`, `preview`](workspaces.md#workspaces),
@@ -156,9 +156,7 @@ With `--config`, `mcp` gates workspace tools based on the configuration file whe
 starts (restart `mcp` after changing `secret_scan`, `hold_label`, `max_programs`, or
 `max_waits`):
 
-- When `forge.kind = "github"`, `mcp --config` hides all 9 workspace tools rather than
-  exposing and refusing them.
-- For Forgejo, `prepare`, `claim`, `preview`, and `retire` are offered.
+- For Forgejo and GitHub, `prepare`, `claim`, `preview`, and `retire` are offered.
 - `publish`, `refresh`, and `resolve` appear only if at least one repository sets
   [`secret_scan`](configuration.md#checks) (including `"off"`).
 - `hold` and `release_hold` appear only when
@@ -174,8 +172,7 @@ configured forge).
   also refuses Windows and non-`amd64`/`arm64` targets, see [Upgrading](upgrading.md)).
 - GitHub Enterprise Server is not supported (tracked in
   [#106](https://github.com/mikomiel/pr-guard/issues/106)).
-- On `github.com`, the built-in backend is read-only (all 9 workspace tools are hidden)
-  and `wait_event` supports only `"until":"settled"` ([waiting](workspaces.md#waiting)).
+- On `github.com`, `wait_event` supports only `"until":"settled"` ([waiting](workspaces.md#waiting)).
 - `pr-guard` reports observations only: it never merges, approves, queues, deploys, tags,
   or reruns CI ([trust boundaries](design/built-in-backend-trust.md)).
 

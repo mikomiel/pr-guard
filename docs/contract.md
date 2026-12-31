@@ -25,10 +25,10 @@ To write a backend that only reads, use the sections from
 | Read operations (`lanes`, `status`, `publish_requirements`, `workflow_status`, `ci_status`, `wait_event` `settled`/`timeout`) | Yes | Yes |
 | `wait_event` `ci_completed` | Yes | No (`settled` or `timeout` only) |
 | `ci_status` `run`, `attempt`, and `excerpt` | Yes | Yes |
-| Workspaces (`prepare`, `claim`, `preview`, `retire`, `cleanup`, `run`) | Yes (requires `state_dir`, `workspace_dir`, `principal`) | No (all 9 workspace tools hidden in `mcp --config`) |
-| Push tools (`publish`, `refresh`, `resolve`) | Yes (requires `secret_scan`, `write_token`) | No |
-| Holds (`hold`, `release_hold`) | Yes (only when `forge.hold_label` is configured) | No (`hold_label` rejected) |
-| Remote branch deletion (`delete_landed_branch`) | Yes (with `write_token`) | No |
+| Workspaces (`prepare`, `claim`, `preview`, `retire`, `cleanup`, `run`) | Yes (requires `state_dir`, `workspace_dir`, `principal`) | Yes (requires `state_dir`, `workspace_dir`, `principal`) |
+| Push tools (`publish`, `refresh`, `resolve`) | Yes (requires `secret_scan`, `write_token`) | Yes (requires `secret_scan`, `write_token`) |
+| Holds (`hold`, `release_hold`) | Yes (only when `forge.hold_label` is configured) | Yes (only when `forge.hold_label` is configured) |
+| Remote branch deletion (`delete_landed_branch`) | Yes (with `write_token`) | Yes (with `write_token`) |
 
 ## Read operations
 
@@ -592,11 +592,10 @@ exit status. Both can contain private data.
 
 With a [backend program](#backend-programs), the MCP server also offers the tools
 `prepare`, `claim`, `preview`, `publish`, `hold`, `release_hold`, `refresh`, `resolve` and
-`retire`. With [`--config`](cli.md#built-in-backend), it hides all 9 workspace tools for
-`kind = "github"`; for Forgejo it offers `prepare`, `claim`, `preview` and
-[`retire`](workspaces.md#retire), offers `publish`, `refresh` and `resolve` only if a
-repository sets `secret_scan`, and offers `hold` and `release_hold` only when
-`forge.hold_label` is configured. They have
+`retire`. With [`--config`](cli.md#built-in-backend), it offers `prepare`, `claim`,
+`preview` and [`retire`](workspaces.md#retire) for Forgejo and GitHub, offers
+`publish`, `refresh` and `resolve` only if a repository sets `secret_scan`, and offers
+`hold` and `release_hold` only when `forge.hold_label` is configured. They have
 no command line form. The [ownership design](design/ownership-recovery.md) explains why
 the rules below exist. A backend must check these conditions in this order, before those
 of the operation itself:

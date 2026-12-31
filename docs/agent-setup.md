@@ -39,7 +39,7 @@ pr-guard config init \
   --token-file "$HOME/.config/pr-guard/token"
 ```
 
-For GitHub, pass `--forge github` (`--url` defaults to `https://github.com`). To enable Forgejo workspaces, also pass `--state-dir DIR`, `--workspace-dir DIR`, and `--principal NAME`. Omitting `--token-file` writes the placeholder `/path/to/forge-token`, which fails `config check` until replaced with a real `0600` token file. Every flag takes two arguments (`--flag value`, never `--flag=value`). Flag-syntax errors, missing required flags, and a relative `--out` exit `2` (`invalid_request`) with value-free diagnostics; `WriteStarter` refusals (invalid `--forge`, URL, alias, or repository, missing parent directory, or an existing target file) exit `3` (`refused`).
+For GitHub, pass `--forge github` (`--url` defaults to `https://github.com`). To enable Forgejo or GitHub workspaces, also pass `--state-dir DIR`, `--workspace-dir DIR`, and `--principal NAME`. Omitting `--token-file` writes the placeholder `/path/to/forge-token`, which fails `config check` until replaced with a real `0600` token file. Every flag takes two arguments (`--flag value`, never `--flag=value`). Flag-syntax errors, missing required flags, and a relative `--out` exit `2` (`invalid_request`) with value-free diagnostics; `WriteStarter` refusals (invalid `--forge`, URL, alias, or repository, missing parent directory, or an existing target file) exit `3` (`refused`).
 
 ## 3. Validate offline, then probe read-only
 
@@ -80,8 +80,8 @@ Optional arguments let agents fetch only what they need:
 
 The MCP server exposes 6 read tools always, plus up to 9 workspace tools when a backend is configured:
 
-- GitHub (`kind = "github"`) exposes read tools only.
-- Forgejo workspace tools that push (`publish`, `refresh`, `resolve`) appear only when at least one repository sets `secret_scan`.
+- Both Forgejo and GitHub expose workspace tools (`prepare`, `claim`, `preview`, `retire`).
+- Push tools (`publish`, `refresh`, `resolve`) appear only when at least one repository sets `secret_scan`.
 - `hold` and `release_hold` appear only when `forge.hold_label` is configured.
 
 See also: [Client configuration](clients.md), [Command line](cli.md), and [Upgrading](upgrading.md).
