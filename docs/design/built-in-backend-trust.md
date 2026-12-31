@@ -136,7 +136,7 @@ write statuses and change workflows.
 
 ## Limits
 
-pr-guard shows evidence. It never says that a pull request may be merged. It does
+pr-guard shows evidence. Nothing that it returns is permission to merge. It does
 not merge, approve, queue, deploy, tag or rerun CI. A person or a separate tool,
 such as [merge-guard](https://github.com/mikomiel/merge-guard), decides about the
 merge.

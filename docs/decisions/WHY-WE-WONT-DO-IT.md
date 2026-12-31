@@ -20,7 +20,7 @@ An entry is never rewritten: a new entry supersedes it.
 
 - **Status:** active, 2026-12-26
 - **Decision:** pr-guard shows evidence only. It does not merge, approve, queue, deploy,
-  tag or rerun CI, and never says that a pull request may be merged.
+  tag or rerun CI, and nothing that it returns is permission to merge.
 - **Why:** That decision belongs to a person or a separate tool, such as merge-guard.
 - **Rejected:** not recorded
 - **Evidence:** [limits of the built-in backend](../design/built-in-backend-trust.md#limits),
