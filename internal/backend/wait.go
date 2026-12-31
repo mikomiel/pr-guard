@@ -68,13 +68,15 @@ func waitEvent(ctx context.Context, cfg *config.Config, req request) (contract.R
 // tried again, and is never an event.
 func await(ctx context.Context, cfg *config.Config, reader forge.Reader, repository config.Repository, token secret.Token,
 	args waitArguments, end time.Time) contract.Response {
-	// Only a JobReader can name the run and the attempt of a result. Without
-	// one there is no ci_completed, and so no cursor.
-	jobReader, hasJobs := reader.(forge.JobReader)
+	// Only an EventReader with ordered status IDs can issue stateless cursors
+	// for ci_completed. Without one there is no ci_completed, and so no cursor.
+	eventReader, hasEvents := reader.(forge.EventReader)
+	hasCursors := hasEvents && eventReader.OrderedStatusIDs()
+	jobReader, _ := reader.(forge.JobReader)
 	switch {
-	case !hasJobs && args.Until == "":
+	case !hasCursors && args.Until == "":
 		return unavailable
-	case !hasJobs && args.After > 0:
+	case !hasCursors && args.After > 0:
 		return unknownCursor
 	}
 	rev := contract.Revision{Repository: repository.Alias, PullRequest: args.PullRequest}
@@ -111,7 +113,15 @@ func await(ctx context.Context, cfg *config.Config, reader forge.Reader, reposit
 				return unavailable
 			}
 			reader, token = freshReader, freshToken
-			jobReader, hasJobs = reader.(forge.JobReader)
+			eventReader, hasEvents = reader.(forge.EventReader)
+			hasCursors = hasEvents && eventReader.OrderedStatusIDs()
+			jobReader, _ = reader.(forge.JobReader)
+			switch {
+			case !hasCursors && args.Until == "":
+				return unavailable
+			case !hasCursors && args.After > 0:
+				return unknownCursor
+			}
 			refreshes++
 			refreshedStreak = true
 			continue

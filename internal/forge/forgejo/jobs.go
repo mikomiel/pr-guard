@@ -13,7 +13,10 @@ import (
 	"github.com/mikomiel/pr-guard/internal/forge"
 )
 
-var _ forge.JobReader = (*Client)(nil)
+var _ forge.EventReader = (*Client)(nil)
+
+// OrderedStatusIDs reports that Forgejo status entry IDs grow with completion order.
+func (*Client) OrderedStatusIDs() bool { return true }
 
 // The link that Forgejo writes: owner, repository, number of the run and the
 // position of the job in the run.

@@ -206,7 +206,6 @@ type Status struct {
 }
 
 // JobReader is a Reader that can say which job wrote an entry and read its log.
-// GitHub has no JobReader yet.
 type JobReader interface {
 	Reader
 	// Jobs returns a lookup of the job that wrote an entry of commit of pull
@@ -217,6 +216,14 @@ type JobReader interface {
 	// Log returns the whole log of that attempt of job. A log of more than
 	// limit bytes is an error.
 	Log(ctx context.Context, repo string, job Job, limit int) (string, error)
+}
+
+// EventReader is a JobReader whose Status.ID values grow with
+// completion order across reads of one commit, so wait_event can issue
+// stateless cursors for ci_completed.
+type EventReader interface {
+	JobReader
+	OrderedStatusIDs() bool
 }
 
 // Job is one attempt of a job of a run.
