@@ -40,6 +40,7 @@ type Client struct {
 	base  *url.URL
 	token string
 	http  *http.Client
+	cache *etagCache
 }
 
 var (
@@ -65,7 +66,7 @@ func New(address, secret string) (*Client, error) {
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Timeout:       requestLimit,
-	}}, nil
+	}, cache: newETagCache(maxCacheEntries, maxCacheBytes)}, nil
 }
 
 // ownerName permits "_": GitHub puts it into the names of Enterprise Managed Users.
@@ -200,17 +201,20 @@ func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pul
 			} `json:"repo"`
 		} `json:"base"`
 	}
-	if _, err := c.get(ctx, what, c.path(repo, "pulls", strconv.FormatInt(number, 10)), "", &reply); err != nil {
+	target := c.path(repo, "pulls", strconv.FormatInt(number, 10))
+	if _, err := c.getWith(ctx, what, target, "", &reply, func() bool { return reply.Mergeable != nil }); err != nil {
 		return forge.Pull{}, err
 	}
 	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
 	if reply.Number == nil || *reply.Number != number || reply.State == nil || reply.Merged == nil || reply.Draft == nil ||
 		!contract.IsCommit(reply.Head.SHA) || reply.Base.Ref == "" || !strings.EqualFold(reply.Base.Repo.FullName, repo) {
+		c.cache.delete(target.String())
 		return forge.Pull{}, invalid
 	}
 	state := *reply.State
 	switch {
 	case state != contract.StateOpen && state != contract.StateClosed, state == contract.StateOpen && *reply.Merged:
+		c.cache.delete(target.String())
 		return forge.Pull{}, invalid
 	case *reply.Merged:
 		state = contract.StateMerged
@@ -231,9 +235,13 @@ func (c *Client) path(repo string, more ...string) *url.URL {
 	return c.base.JoinPath(append([]string{"repos", repo}, more...)...)
 }
 
-// get decodes the body of a 200 answer into out and returns its header. It reads
-// no other body.
+// get decodes the body of a 200 (or cached 304) answer into out and returns
+// its header. It reads no other body.
 func (c *Client) get(ctx context.Context, what string, target *url.URL, query string, out any) (http.Header, error) {
+	return c.getWith(ctx, what, target, query, out, nil)
+}
+
+func (c *Client) getWith(ctx context.Context, what string, target *url.URL, query string, out any, shouldCache func() bool) (http.Header, error) {
 	fail := func(class error) (http.Header, error) {
 		if ctx.Err() != nil {
 			class = ctx.Err()
@@ -242,7 +250,8 @@ func (c *Client) get(ctx context.Context, what string, target *url.URL, query st
 	}
 	address := *target
 	address.RawQuery = query
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address.String(), nil)
+	key := address.String()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, key, nil)
 	if err != nil {
 		return fail(forge.ErrUnavailable)
 	}
@@ -250,19 +259,39 @@ func (c *Client) get(ctx context.Context, what string, target *url.URL, query st
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", apiVersion)
 	req.Header.Set("User-Agent", "pr-guard")
+	cached, hasCached := c.cache.get(key)
+	if hasCached {
+		req.Header.Set("If-None-Match", cached.etag)
+	}
 	resp, err := c.http.Do(req)
 	if err != nil { // The text of err has the address.
 		return fail(forge.ErrUnavailable)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotModified && hasCached {
+		if json.Unmarshal(cached.body, out) != nil {
+			return fail(forge.ErrInvalid)
+		}
+		c.cache.touch(key, cached.etag)
+		hdr := resp.Header.Clone()
+		if cached.link == "" {
+			hdr.Del("Link")
+		} else {
+			hdr.Set("Link", cached.link)
+		}
+		return hdr, nil
+	}
 	if code := resp.StatusCode; code != http.StatusOK {
 		class := forge.ErrInvalid
 		switch {
 		case code == http.StatusNotFound:
+			c.cache.delete(key)
 			class = forge.ErrNotFound
 		case code == http.StatusUnauthorized:
+			c.cache.delete(key)
 			class = forge.ErrUnauthorized
 		case code == http.StatusForbidden:
+			c.cache.delete(key)
 			if resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != "" {
 				class = forge.ErrRateLimited
 			} else {
@@ -286,6 +315,12 @@ func (c *Client) get(ctx context.Context, what string, target *url.URL, query st
 	// The text of a decode error can quote the body.
 	if json.Unmarshal(body, out) != nil {
 		return fail(forge.ErrInvalid)
+	}
+	etag := resp.Header.Get("ETag")
+	if (shouldCache == nil || shouldCache()) && validETag(etag) && len(body) <= c.cache.maxBytes {
+		c.cache.put(key, cachedReply{etag: etag, link: resp.Header.Get("Link"), body: body})
+	} else {
+		c.cache.delete(key)
 	}
 	return resp.Header, nil
 }
