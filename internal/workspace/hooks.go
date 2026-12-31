@@ -21,6 +21,7 @@ type hooks struct {
 	createLimit  time.Duration
 	pruneNow     func() time.Time
 	pruneExpire  string
+	inUseBy      func(pid int) // Each program that inUse finds.
 }
 
 func withHooks(ctx context.Context, h hooks) context.Context {
@@ -52,6 +53,9 @@ func withHooks(ctx context.Context, h hooks) context.Context {
 		if h.pruneExpire == "" {
 			h.pruneExpire = prev.pruneExpire
 		}
+		if h.inUseBy == nil {
+			h.inUseBy = prev.inUseBy
+		}
 	}
 	return context.WithValue(ctx, hooksKey{}, h)
 }
@@ -78,6 +82,12 @@ func callMergeStep(ctx context.Context, name string) {
 		return
 	}
 	mergeStep(name)
+}
+
+func callInUseBy(ctx context.Context, pid int) {
+	if fn := ctxHooks(ctx).inUseBy; fn != nil {
+		fn(pid)
+	}
 }
 
 func genHandle(ctx context.Context) string {

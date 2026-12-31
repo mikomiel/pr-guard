@@ -91,8 +91,12 @@ jobs:
           fi
           echo "build_archives=$build_archives" >> "$GITHUB_OUTPUT"
       # The tag exists only on this runner. Go reads the program version from it.
+      # Go takes the highest tag of the commit, and after the merge of a release
+      # the checkout can already have the tag of that release.
       - if: steps.archive-filter.outputs.build_archives == 'true'
-        run: git tag v0.0.1
+        run: |
+          git tag --points-at HEAD | xargs --no-run-if-empty git tag --delete
+          git tag v0.0.1
       - name: Build the release archives
         if: steps.archive-filter.outputs.build_archives == 'true'
         uses: mikomiel/merge-guard/actions/release-go@e685646230da4f122c491697693776f49ae44a9a  # v0.26.2

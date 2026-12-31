@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -123,6 +124,20 @@ func mustLock(t *testing.T, dir *store.Dir, name string) *store.Lock {
 		t.Fatal(err)
 	}
 	return lock
+}
+
+// logInUse logs each program that the check finds, for a test that expects none.
+// Between fork and exec, a child of this process still has its command line.
+func logInUse(t *testing.T) func(int) {
+	return func(pid int) {
+		dir := filepath.Join("/proc", strconv.Itoa(pid)) // Not on macOS.
+		stat, _ := os.ReadFile(filepath.Join(dir, "stat"))
+		args, _ := os.ReadFile(filepath.Join(dir, "cmdline"))
+		if len(stat) > 80 {
+			stat = stat[:80]
+		}
+		t.Logf("in use by process %d, this is %d: stat %q, command %q", pid, os.Getpid(), stat, args)
+	}
 }
 
 func (f *retireFixture) edit(handle string, change func(*record)) {
@@ -453,7 +468,7 @@ func TestRetireWorktreeLock(t *testing.T) {
 			f.do(os.WriteFile(file, []byte(mine), 0o600))
 		}
 		before := f.record(handle)
-		ctx := withHooks(t.Context(), hooks{step: func(now string) {
+		ctx := withHooks(t.Context(), hooks{inUseBy: logInUse(t), step: func(now string) {
 			if now == "detached" {
 				f.do(os.WriteFile(filepath.Join(f.setup.WorkspaceDir, "."+handle+".removing", "late"), nil, 0o600))
 			}
@@ -494,7 +509,7 @@ func TestRetireLateWork(t *testing.T) {
 	} {
 		handle, dir := f.lane()
 		before := f.record(handle)
-		ctx := withHooks(t.Context(), hooks{step: func(now string) {
+		ctx := withHooks(t.Context(), hooks{inUseBy: logInUse(t), step: func(now string) {
 			if now == test.at {
 				test.act(dir, filepath.Join(f.setup.WorkspaceDir, "."+handle+".removing"))
 			}
