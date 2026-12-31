@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -72,6 +73,22 @@ func mapConflict(detailed string, hasConflicts *bool) string {
 	}
 }
 
+// projectID resolves repo to its numeric GitLab project ID without caching.
+func (c *Client) projectID(ctx context.Context, repo string) (int64, error) {
+	const what = "repository"
+	var reply struct {
+		ID                int64  `json:"id"`
+		PathWithNamespace string `json:"path_with_namespace"`
+	}
+	if _, err := c.get(ctx, what, c.apiURL("projects", repo), "", &reply); err != nil {
+		return 0, err
+	}
+	if reply.ID <= 0 || !strings.EqualFold(reply.PathWithNamespace, repo) {
+		return 0, fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
+	}
+	return reply.ID, nil
+}
+
 // branchTip reads the commit of branch in projectSeg. A missing branch on an
 // existing merge request fails closed as ErrUnavailable, not ErrNotFound.
 func (c *Client) branchTip(ctx context.Context, projectSeg, branch string) (string, error) {
@@ -117,12 +134,16 @@ func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pul
 	if CheckRepository(repo) != nil || number <= 0 {
 		return forge.Pull{}, errors.New("read pull request: bad repository name or number")
 	}
+	pid, err := c.projectID(ctx, repo)
+	if err != nil {
+		return forge.Pull{}, err
+	}
 	var r mrRow
 	if _, err := c.get(ctx, what, c.apiURL("projects", repo, "merge_requests", strconv.FormatInt(number, 10)), "", &r); err != nil {
 		return forge.Pull{}, err
 	}
 	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
-	if r.IID != number || r.Draft == nil || r.TargetBranch == "" || !contract.IsCommit(r.SHA) {
+	if r.IID != number || r.Draft == nil || r.TargetBranch == "" || r.TargetProjectID == nil || *r.TargetProjectID != pid || !contract.IsCommit(r.SHA) {
 		return forge.Pull{}, invalid
 	}
 	state, err := mapState(r.State)
@@ -134,14 +155,14 @@ func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pul
 		return pull, nil
 	}
 	var srcID *int64
-	if r.SourceBranch == "" || r.TargetProjectID == nil || *r.TargetProjectID <= 0 || json.Unmarshal(r.SourceProjectID, &srcID) != nil {
+	if r.SourceBranch == "" || json.Unmarshal(r.SourceProjectID, &srcID) != nil {
 		return forge.Pull{}, invalid
 	}
 	if srcID == nil || *srcID <= 0 {
 		return forge.Pull{}, fmt.Errorf("read %s: %w", what, forge.ErrUnavailable)
 	}
 	projectSeg := repo
-	if *srcID != *r.TargetProjectID {
+	if *srcID != pid {
 		projectSeg = strconv.FormatInt(*srcID, 10)
 	}
 	tip, err := c.branchTip(ctx, projectSeg, r.SourceBranch)
@@ -164,6 +185,10 @@ func (c *Client) Pulls(ctx context.Context, repo, head, base string) ([]forge.Pu
 	if CheckRepository(repo) != nil || head == "" {
 		return nil, errors.New("read pull requests: bad repository name or branch")
 	}
+	pid, err := c.projectID(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
 	query := url.Values{"state": {"all"}, "source_branch": {head}, "order_by": {"created_at"}, "sort": {"asc"}}
 	if base != "" {
 		query.Set("target_branch", base)
@@ -176,10 +201,10 @@ func (c *Client) Pulls(ctx context.Context, repo, head, base string) ([]forge.Pu
 	var found []forge.Pull
 	for _, r := range all {
 		var srcID *int64
-		if r.SourceBranch == "" || r.TargetBranch == "" || r.TargetProjectID == nil || *r.TargetProjectID <= 0 || json.Unmarshal(r.SourceProjectID, &srcID) != nil {
+		if r.SourceBranch == "" || r.TargetBranch == "" || r.TargetProjectID == nil || *r.TargetProjectID != pid || json.Unmarshal(r.SourceProjectID, &srcID) != nil {
 			return nil, invalid
 		}
-		if srcID == nil || *srcID != *r.TargetProjectID || r.SourceBranch != head || base != "" && r.TargetBranch != base {
+		if srcID == nil || *srcID != pid || r.SourceBranch != head || base != "" && r.TargetBranch != base {
 			continue
 		}
 		pull, err := parseListedMR(what, r)
@@ -209,6 +234,10 @@ func (c *Client) PullsInto(ctx context.Context, repo, base string) ([]forge.Pull
 	if CheckRepository(repo) != nil || base == "" {
 		return nil, errors.New("read " + what + ": bad repository name or branch")
 	}
+	pid, err := c.projectID(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
 	query := url.Values{"state": {"opened"}, "target_branch": {base}, "per_page": {strconv.Itoa(pageSize)}, "page": {"1"}}.Encode()
 	var rows *[]*mrRow
 	header, err := c.get(ctx, what, c.apiURL("projects", repo, "merge_requests"), query, &rows)
@@ -227,7 +256,7 @@ func (c *Client) PullsInto(ctx context.Context, repo, base string) ([]forge.Pull
 	}
 	var found []forge.Pull
 	for _, r := range *rows {
-		if r == nil || r.IID <= 0 || r.TargetBranch == "" {
+		if r == nil || r.IID <= 0 || r.TargetBranch == "" || r.TargetProjectID == nil || *r.TargetProjectID != pid {
 			return nil, invalid
 		}
 		if r.TargetBranch != base {
