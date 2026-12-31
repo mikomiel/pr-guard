@@ -80,7 +80,7 @@ func plan(ctx context.Context, cfg *config.Config, repository config.Repository,
 		return false, err
 	}
 	clone := workspace.Clone(cfg.StateDir, repository.Alias)
-	remote := workspace.Remote{Alias: repository.Alias, URL: workspace.CloneURL(cfg.Forge.URL, repository.Repository),
+	remote := workspace.Remote{Alias: repository.Alias, URL: cloneURLCtx(ctx, cfg.Forge.URL, repository.Repository),
 		Branch: repository.TargetBranch, Token: token}
 	clones, err := store.Open(cfg.StateDir, "clones")
 	if err != nil {

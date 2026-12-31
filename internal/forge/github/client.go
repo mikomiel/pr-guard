@@ -80,6 +80,11 @@ func NewLoopback(address, secret string) (*Client, error) {
 	return newClient(u, secret), nil
 }
 
+// rateLimited tells a rate limit from a missing permission. Both are HTTP 403.
+func rateLimited(h http.Header) bool {
+	return h.Get("X-RateLimit-Remaining") == "0" || h.Get("Retry-After") != ""
+}
+
 func newClient(base *url.URL, secret string) *Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil // The token goes only to this server.
@@ -313,7 +318,7 @@ func (c *Client) getWith(ctx context.Context, what string, target *url.URL, quer
 			class = forge.ErrUnauthorized
 		case code == http.StatusForbidden:
 			c.cache.delete(key)
-			if resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != "" {
+			if rateLimited(resp.Header) {
 				class = forge.ErrRateLimited
 			} else {
 				class = forge.ErrNotPermitted
