@@ -2,7 +2,7 @@
 
 Status: experimental. The backend reads pull requests and checks with a read token,
 and creates, lists, claims, previews, retires and cleans up
-([`cleanup`](../workspaces.md#clean-up-landed-workspaces)) workspaces of a Forgejo repository. A
+([`cleanup`](../workspaces.md#clean-up-landed-workspaces)) workspaces of a Forgejo or GitHub repository. A
 preview reads one branch with that token. It publishes from a workspace, refreshes and
 resolves it, and places and releases [holds](../workspaces.md#holds) with the write token;
 [`run`](../workspaces.md#run-a-program-in-a-workspace) runs an operator program under a workspace
