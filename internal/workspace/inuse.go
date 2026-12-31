@@ -132,7 +132,8 @@ func (l *look) lsofPrograms(output []byte, skip int) (int, error) {
 			name, err := strconv.Unquote(`"` + strings.ReplaceAll(value, `"`, `\"`) + `"`)
 			used = used || err == nil && l.below(name)
 		}
-		if used && pid != os.Getpid() && pid != skip {
+		if used && pid != os.Getpid() && pid != skip && !found[pid] {
+			callInUseBy(l.ctx, pid)
 			found[pid] = true
 		}
 	}

@@ -60,6 +60,7 @@ func (l *look) programs() (int, error) {
 		}
 		switch {
 		case used:
+			callInUseBy(l.ctx, pid)
 			count++
 		case err != nil: // It names the entry of /proc.
 			unknown = fmt.Errorf("%w: %w", errUseUnknown, err)
