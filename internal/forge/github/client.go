@@ -223,7 +223,7 @@ func (c *Client) Pull(ctx context.Context, repo string, number int64) (forge.Pul
 		} `json:"base"`
 	}
 	target := c.path(repo, "pulls", strconv.FormatInt(number, 10))
-	if _, err := c.getWith(ctx, what, target, "", &reply, func() bool { return reply.Mergeable != nil }); err != nil {
+	if _, err := c.getWith(ctx, what, target, "", &reply, func(http.Header) bool { return reply.Mergeable != nil }); err != nil {
 		return forge.Pull{}, err
 	}
 	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
@@ -262,7 +262,7 @@ func (c *Client) get(ctx context.Context, what string, target *url.URL, query st
 	return c.getWith(ctx, what, target, query, out, nil)
 }
 
-func (c *Client) getWith(ctx context.Context, what string, target *url.URL, query string, out any, shouldCache func() bool) (http.Header, error) {
+func (c *Client) getWith(ctx context.Context, what string, target *url.URL, query string, out any, shouldCache func(http.Header) bool) (http.Header, error) {
 	fail := func(class error) (http.Header, error) {
 		if ctx.Err() != nil {
 			class = ctx.Err()
@@ -338,7 +338,7 @@ func (c *Client) getWith(ctx context.Context, what string, target *url.URL, quer
 		return fail(forge.ErrInvalid)
 	}
 	etag := resp.Header.Get("ETag")
-	if (shouldCache == nil || shouldCache()) && validETag(etag) && len(body) <= c.cache.maxBytes {
+	if (shouldCache == nil || shouldCache(resp.Header)) && validETag(etag) && len(body) <= c.cache.maxBytes {
 		c.cache.put(key, cachedReply{etag: etag, link: resp.Header.Get("Link"), body: body})
 	} else {
 		c.cache.delete(key)

@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -104,7 +105,7 @@ func (c *Client) requests(ctx context.Context, target *url.URL) ([]forge.Review,
 		return nil, err
 	}
 	invalid := fmt.Errorf("read %s: %w", what, forge.ErrInvalid)
-	if reply.Users == nil || reply.Teams == nil || strings.Contains(header.Get("Link"), `rel="next"`) {
+	if reply.Users == nil || reply.Teams == nil || hasNext(header) {
 		return nil, invalid
 	}
 	var rows []forge.Review
@@ -119,6 +120,8 @@ func (c *Client) requests(ctx context.Context, target *url.URL) ([]forge.Review,
 	}
 	return rows, nil
 }
+
+func hasNext(h http.Header) bool { return strings.Contains(h.Get("Link"), `rel="next"`) }
 
 // readPages reads all pages of a list that GitHub sends without a total. A row
 // that goes away moves the rows after it, so one of them can be lost between two
@@ -136,12 +139,16 @@ next:
 			query.Set("per_page", strconv.Itoa(pageSize))
 			query.Set("page", strconv.Itoa(n))
 			var rows *[]T
-			header, err := c.get(ctx, what, target, query.Encode(), &rows)
+			// The ETag of GitHub does not cover the Link header, and a 304 has none.
+			// A full last page can therefore not say that a page came after it.
+			header, err := c.getWith(ctx, what, target, query.Encode(), &rows, func(h http.Header) bool {
+				return rows != nil && (len(*rows) < pageSize || hasNext(h))
+			})
 			if err != nil {
 				return nil, err
 			}
 			// The link is not followed: the token goes only to our address.
-			more := strings.Contains(header.Get("Link"), `rel="next"`)
+			more := hasNext(header)
 			if rows == nil || more && len(*rows) == 0 {
 				return nil, invalid
 			}

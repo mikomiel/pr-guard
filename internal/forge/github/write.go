@@ -70,7 +70,7 @@ func (p pullReply) shows(title, body string) bool {
 
 func (w *Writer) confirmPull(ctx context.Context, what, repo string, number int64, title, body, head, base string) error {
 	var got pullReply
-	_, err := w.client.getWith(ctx, what, w.client.path(repo, "pulls", strconv.FormatInt(number, 10)), "", &got, func() bool { return false })
+	_, err := w.client.getWith(ctx, what, w.client.path(repo, "pulls", strconv.FormatInt(number, 10)), "", &got, func(http.Header) bool { return false })
 	if title == "" && got.Title != nil {
 		title = *got.Title
 	}
@@ -150,7 +150,7 @@ func (w *Writer) checkPull(ctx context.Context, what, repo string, number int64,
 		return "", errors.New(what + ": bad repository name, number or argument")
 	}
 	n := strconv.FormatInt(number, 10)
-	_, err := w.client.getWith(ctx, what, w.client.path(repo, "pulls", n), "", &pullReply{}, func() bool { return false })
+	_, err := w.client.getWith(ctx, what, w.client.path(repo, "pulls", n), "", &pullReply{}, func(http.Header) bool { return false })
 	return n, err
 }
 
