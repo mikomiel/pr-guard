@@ -41,24 +41,17 @@ func CheckRepository(kind, name string) error {
 }
 
 // LoopbackReader creates a reader targeting a loopback HTTP address for local
-// tests. It sends no request.
+// tests. It sends no request. Only GitHub needs it: for Forgejo,
+// Reader takes a loopback address too.
 func LoopbackReader(kind, address, token string) (forge.Reader, error) {
-	switch kind {
-	case forge.GitHub:
-		client, err := github.NewLoopback(address, token)
-		if err != nil {
-			return nil, err
-		}
-		return client, nil
-	case forge.Forgejo:
-		client, err := newClient(kind, address, token)
-		if err != nil {
-			return nil, err
-		}
-		return client, nil
-	default:
-		return nil, fmt.Errorf("the forge kind %w", forge.CheckKind(kind))
+	if kind != forge.GitHub {
+		return nil, errors.New("the forge kind has no loopback reader")
 	}
+	client, err := github.NewLoopback(address, token)
+	if err != nil {
+		return nil, err // Not client: a nil pointer is not a nil Reader.
+	}
+	return client, nil
 }
 
 // WriterFrom builds a writer sharing reader's client and cache. It sends no

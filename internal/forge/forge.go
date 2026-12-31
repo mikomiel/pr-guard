@@ -25,8 +25,8 @@ var (
 	// ErrUnknown means that the change can be made or not. Look before you
 	// write again.
 	ErrUnknown = errors.New("the result of the write is not known")
-	// ErrRateLimited is an ErrUnavailable of a read. A forge can also answer a
-	// rate limit as ErrNotPermitted.
+	// ErrRateLimited is an ErrUnavailable. From a write it means that nothing was
+	// changed. A forge can also answer a rate limit as ErrNotPermitted.
 	ErrRateLimited = fmt.Errorf("rate limit: %w", ErrUnavailable)
 )
 

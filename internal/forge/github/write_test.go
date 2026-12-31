@@ -50,6 +50,36 @@ func TestNewWriterAndTransport(t *testing.T) {
 	}
 }
 
+// Nothing was changed in each of these cases, so none is ErrUnknown.
+func TestWriteForbidden(t *testing.T) {
+	for name, test := range map[string]struct {
+		header, value string
+		want, not     error
+	}{
+		"no permission":        {"X-RateLimit-Remaining", "4999", forge.ErrNotPermitted, forge.ErrRateLimited},
+		"rate limit":           {"X-RateLimit-Remaining", "0", forge.ErrRateLimited, forge.ErrNotPermitted},
+		"secondary rate limit": {"Retry-After", "60", forge.ErrRateLimited, forge.ErrNotPermitted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sent := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
+				sent++
+				rw.Header().Set(test.header, test.value)
+				rw.WriteHeader(http.StatusForbidden)
+			}))
+			defer srv.Close()
+			w, err := NewWriter(testClient(t, srv.URL), forgetest.WriteToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = w.EditPull(t.Context(), repo, 7, "T", "B")
+			if !errors.Is(err, test.want) || errors.Is(err, test.not) || errors.Is(err, forge.ErrUnknown) || sent != 1 {
+				t.Errorf("%d requests: %v", sent, err)
+			}
+		})
+	}
+}
+
 func TestWriterGitHubSpecifics(t *testing.T) {
 	var mu sync.Mutex
 	var inm []string
