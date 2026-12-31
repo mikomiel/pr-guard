@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
@@ -377,9 +378,13 @@ func TestFindings(t *testing.T) {
 	cfg := reviewForge(t, len(rows), rows...)
 	want := []contract.Finding{
 		{Blocking: true, Text: `{"state":"merged","next_step":"wait"}`},
-		{Blocking: true, Text: strings.Repeat("ü", maxFinding-len(lineComments)-1-len(" [cut]")) + " [cut]\n" + lineComments},
+		{Blocking: true, Text: strings.Repeat("ü", maxFinding)},
+		{Blocking: true, Text: continued + strings.Repeat("ü", maxFinding-len(continued))},
+		{Blocking: true, Text: continued + strings.Repeat("ü", len(continued)) + "\n" + lineComments},
 		{Blocking: true, Text: noText},
-		{Text: strings.Repeat("y", maxFinding-len(" [cut]")) + " [cut]"},
+		{Text: strings.Repeat("y", maxFinding)},
+		{Text: continued + strings.Repeat("y", maxFinding-len(continued))},
+		{Text: continued + strings.Repeat("y", len(continued))},
 		{Text: lineComments},
 		{Text: "see /home/[removed]/x, [removed]"},
 		{Text: "first comment"},
@@ -414,6 +419,60 @@ func TestFindingsLimit(t *testing.T) {
 		got := findingsOf(t, reviewForge(t, len(rows), rows...))
 		if len(got) != maxFindings || got[maxFindings-1] != (contract.Finding{Blocking: tc.lastBlocking, Text: tc.last}) {
 			t.Errorf("%s: %d entries: %+v", name, len(got), got)
+		}
+	}
+}
+
+// Each review keeps one entry, and a long blocking one gets the free ones first.
+func TestFindingsShare(t *testing.T) {
+	t.Parallel()
+	const last = "\n" + lineComments
+	long := strings.TrimSpace(strings.Repeat(strings.Repeat("word ", 119)+"word\n", 40)) // 40 lines of 599 characters
+	rows := []forge.Review{
+		{ID: 1, Author: 1, State: forge.ReviewComment, Commit: head, Body: long},
+		{ID: 2, Author: 2, State: forge.ReviewChangesRequested, Commit: head, Body: long, LineComments: 1},
+		{ID: 3, Author: 3, State: forge.ReviewComment, Commit: head, Body: "short"},
+	}
+	got := findings(rows, head, "")
+	if len(got) != maxFindings {
+		t.Fatalf("%d entries", len(got))
+	}
+	for i, finding := range got {
+		if finding.Blocking != (i < maxFindings-2) || utf8.RuneCountInString(finding.Text) > maxFinding {
+			t.Errorf("entry %d: %+v", i, finding)
+		}
+		// A cut inside a line is only in a part that is the last one of its review.
+		if whole := strings.TrimPrefix(finding.Text, continued); i < maxFindings-3 && len(whole) != 599 {
+			t.Errorf("entry %d is not one line: %q", i, whole)
+		}
+	}
+	if text := got[maxFindings-3].Text; !strings.HasPrefix(text, continued) || !strings.HasSuffix(text, " [cut]"+last) {
+		t.Errorf("the last part of the change request: %q", text)
+	}
+	if got[maxFindings-2].Text != "short" || !strings.HasSuffix(got[maxFindings-1].Text, " [cut]") {
+		t.Errorf("the comments: %+v", got[maxFindings-2:])
+	}
+}
+
+func TestSplitFinding(t *testing.T) {
+	t.Parallel()
+	a, b := strings.Repeat("a", maxFinding-1), strings.Repeat("b", 600)
+	for name, tc := range map[string]struct {
+		text  string
+		limit int
+		want  []string
+	}{
+		"fits":           {a + "b", 2, []string{a + "b"}},
+		"at a line":      {b + "\n\n  - next " + b, 2, []string{b, continued + "- next " + b}},
+		"at a word":      {"x\n" + b + " " + b, 2, []string{"x\n" + b, continued + b}},
+		"no near end":    {"x " + a + "yz", 2, []string{"x " + a[:maxFinding-2], continued + "ayz"}},
+		"only spaces":    {"x" + strings.Repeat(" ", 3000) + "y", 9, []string{"x", continued + "y"}},
+		"one part":       {a + "bc", 1, []string{a[:maxFinding-len(" [cut]")] + " [cut]"}},
+		"note goes over": {a + "\n" + lineComments, 2, []string{a, continued + lineComments}},
+		"note stays":     {a + "\n" + lineComments, 1, []string{a[:maxFinding-len(lineComments)-1-len(" [cut]")] + " [cut]\n" + lineComments}},
+	} {
+		if got := splitFinding(tc.text, tc.limit); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q", name, got)
 		}
 	}
 }

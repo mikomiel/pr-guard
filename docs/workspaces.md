@@ -747,6 +747,10 @@ reviews of the current head that are submitted and not dismissed:
 - Comments on lines are not shown. The entry says so. A comment on the pull request
   that is not a review is not included.
 - Blocking entries come first, and then the newest ones.
+- A review text of more than 1000 characters continues in the next entries, which start
+  with `[continued]`. Each review has one entry first. Then the long texts use what is
+  left of the 20 entries, in the order of the list. A text that still does not fit ends
+  with `[cut]`.
 
 pr-guard removes control characters, invisible characters, the read token, tokens of
 some large services, private key blocks, `Authorization` values, credentials in URLs
