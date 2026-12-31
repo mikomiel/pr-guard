@@ -9,8 +9,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mikomiel/pr-guard/internal/config"
+	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/forge"
+	"github.com/mikomiel/pr-guard/internal/nextstep"
 )
 
 func TestReviewsOrderStatesAndNotes(t *testing.T) {
@@ -23,22 +27,24 @@ func TestReviewsOrderStatesAndNotes(t *testing.T) {
 	diffHead := strings.Repeat("b", 40)
 	mrOK := fmt.Sprintf(`{"iid":7,"sha":"%s","target_project_id":%d,"detailed_merge_status":"requested_changes"}`, head, pid)
 
+	// Match GitLab /reviewers payload shape: only state, created_at (assignment
+	// time, earlier than every note below), and user.id — no updated_at field.
 	reviewerPages := []pageReply{
 		{
 			body: `[
-				{"state":"requested_changes","created_at":"2026-12-03T11:00:00Z","user":{"id":20}},
-				{"state":"unreviewed","created_at":"2026-12-01T10:00:00Z","user":{"id":30}},
-				{"state":"review_started","created_at":"2026-12-01T10:00:00Z","user":{"id":31}},
-				{"state":"unapproved","created_at":"2026-12-01T10:00:00Z","user":{"id":32}}
+				{"state":"requested_changes","created_at":"2026-12-01T08:00:00Z","user":{"id":20}},
+				{"state":"review_started","created_at":"2026-12-01T08:01:00Z","user":{"id":31}},
+				{"state":"unapproved","created_at":"2026-12-01T08:02:00Z","user":{"id":32}},
+				{"state":"unreviewed","created_at":"2026-12-01T08:03:00Z","user":{"id":30}}
 			]`,
 			header: map[string]string{"X-Total": "8", "X-Next-Page": "2"},
 		},
 		{
 			body: `[
-				{"state":"approved","created_at":"2026-12-02T10:00:00Z","updated_at":"2026-12-02T11:00:00Z","user":{"id":10}},
-				{"state":"reviewed","created_at":"2026-12-01T09:00:00Z","user":{"id":15}},
-				{"state":"approved","created_at":"2026-12-02T09:00:00Z","updated_at":"2026-12-03T10:00:00Z","user":{"id":25}},
-				{"state":"review_failed","created_at":"2026-12-01T08:00:00Z","user":{"id":99}}
+				{"state":"approved","created_at":"2026-12-01T08:04:00Z","user":{"id":25}},
+				{"state":"reviewed","created_at":"2026-12-01T08:05:00Z","user":{"id":15}},
+				{"state":"approved","created_at":"2026-12-01T08:06:00Z","user":{"id":10}},
+				{"state":"review_failed","created_at":"2026-12-01T08:07:00Z","user":{"id":99}}
 			]`,
 			header: map[string]string{"X-Total": "8"},
 		},
@@ -47,7 +53,7 @@ func TestReviewsOrderStatesAndNotes(t *testing.T) {
 		{
 			body: `[
 				{"id":5,"body":"assigned","system":true,"author":{"id":1}},
-				{"id":10,"body":"general","system":false,"created_at":"2026-12-01T10:00:00Z","author":{"id":15},"position":null}
+				{"id":10,"body":"general","system":false,"created_at":"2026-12-02T10:00:00Z","author":{"id":15},"position":null}
 			]`,
 			header: map[string]string{"X-Total": "5", "X-Next-Page": "2"},
 		},
@@ -55,7 +61,7 @@ func TestReviewsOrderStatesAndNotes(t *testing.T) {
 			body: fmt.Sprintf(`[
 				{"id":20,"body":"inline","system":false,"created_at":"2026-12-02T12:00:00Z","author":null,"position":{"head_sha":"%s"}},
 				{"id":22,"body":"null-sha","system":false,"created_at":"2026-12-03T10:00:00Z","author":null,"position":{"head_sha":null}},
-				{"id":25,"body":"bare","system":false,"created_at":"2026-12-03T12:00:00Z"}
+				{"id":25,"body":"bare","system":false,"created_at":"2026-12-02T10:00:00Z"}
 			]`, diffHead),
 			header: map[string]string{"X-Total": "5"},
 		},
@@ -108,15 +114,19 @@ func TestReviewsOrderStatesAndNotes(t *testing.T) {
 		t.Fatalf("order = %q, want %q", order, wantOrder)
 	}
 	want := []forge.Review{
-		// Ordered by (timestamp, isReviewer, rawID) with sequential IDs 1..7.
-		// unapproved (32), reviewed (15), and review_failed (99) are skipped.
+		// Notes ordered by (created_at, rawID) with IDs 1..4.
 		{ID: 1, State: forge.ReviewComment, Author: 15, Body: "general"},
-		{ID: 2, State: forge.ReviewApproved, Commit: head, Author: 10}, // updated_at between note 10 and note 20
+		{ID: 2, State: forge.ReviewComment, Body: "bare"}, // ties note 10 on created_at; higher rawID sorts second
 		{ID: 3, State: forge.ReviewComment, Commit: diffHead, Body: "inline"},
-		{ID: 4, State: forge.ReviewComment, Body: "null-sha"},          // tie at 10:00: note before reviewer
-		{ID: 5, State: forge.ReviewApproved, Commit: head, Author: 25}, // earlier created_at than 10, later updated_at
+		{ID: 4, State: forge.ReviewComment, Body: "null-sha"},
+		// Active verdicts and dismissed unapproved ordered by author with IDs 5..8,
+		// strictly newer than every note even though created_at is earlier.
+		// reviewed (15) and review_failed (99) are skipped.
+		{ID: 5, State: forge.ReviewApproved, Commit: head, Author: 10},
 		{ID: 6, State: forge.ReviewChangesRequested, Commit: head, Author: 20},
-		{ID: 7, State: forge.ReviewComment, Body: "bare"},
+		{ID: 7, State: forge.ReviewApproved, Commit: head, Author: 25},
+		{ID: 8, State: forge.ReviewApproved, Commit: head, Author: 32, Dismissed: true},
+		// Pending requests ordered by author with ID 0.
 		{State: forge.ReviewRequested, Author: 30},
 		{State: forge.ReviewRequested, Author: 31},
 	}
@@ -142,6 +152,12 @@ func TestReviewsDetailedMergeStatus(t *testing.T) {
 			want:      []forge.Review{{ID: 1, State: forge.ReviewChangesRequested, Commit: head, Author: 20}},
 		},
 		{
+			name:      "requested_changes while mergeable",
+			reviewers: `[{"state":"requested_changes","created_at":"2026-12-01T10:00:00Z","user":{"id":20}}]`,
+			status:    "mergeable",
+			want:      []forge.Review{{ID: 1, State: forge.ReviewChangesRequested, Commit: head, Author: 20}},
+		},
+		{
 			name:      "disagrees while reviewer cleared",
 			reviewers: `[{"state":"reviewed","created_at":"2026-12-01T10:00:00Z","user":{"id":20}}]`,
 			status:    "requested_changes",
@@ -158,6 +174,12 @@ func TestReviewsDetailedMergeStatus(t *testing.T) {
 			reviewers: `[{"state":"approved","created_at":"2026-12-01T10:00:00Z","user":{"id":20}}]`,
 			status:    "mergeable",
 			want:      []forge.Review{{ID: 1, State: forge.ReviewApproved, Commit: head, Author: 20}},
+		},
+		{
+			name:      "unapproved while mergeable",
+			reviewers: `[{"state":"unapproved","created_at":"2026-12-01T10:00:00Z","user":{"id":20}}]`,
+			status:    "mergeable",
+			want:      []forge.Review{{ID: 1, State: forge.ReviewApproved, Commit: head, Author: 20, Dismissed: true}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -183,6 +205,89 @@ func TestReviewsDetailedMergeStatus(t *testing.T) {
 			}
 			if err != nil || !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("got (%+v, %v), want (%+v, nil)", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestReviewsNextStep(t *testing.T) {
+	const projOK = `{"id":42,"path_with_namespace":"group/subgroup/project"}`
+	head := strings.Repeat("e", 40)
+	pull := forge.Pull{Number: 7, Head: head, Base: "main", State: contract.StateOpen, Conflict: forge.ConflictNone}
+	statuses := []forge.Status{{ID: 1, Name: "ci", Conclusion: contract.ConclusionSuccess}}
+	cfg := config.Repository{RequiredChecks: []string{"ci"}}
+
+	for _, tc := range []struct {
+		name      string
+		reviewers string
+		status    string
+		notes     string
+		want      []forge.Review
+		wantStep  string
+	}{
+		{
+			name:      "requested_changes while mergeable",
+			reviewers: `[{"state":"requested_changes","created_at":"2026-12-01T10:00:00Z","user":{"id":20}}]`,
+			status:    "mergeable",
+			notes:     `[]`,
+			want:      []forge.Review{{ID: 1, State: forge.ReviewChangesRequested, Commit: head, Author: 20}},
+			wantStep:  contract.NextAddressReview,
+		},
+		{
+			name:      "unapproved",
+			reviewers: `[{"state":"unapproved","created_at":"2026-12-01T10:00:00Z","user":{"id":20}}]`,
+			status:    "mergeable",
+			notes:     `[]`,
+			want:      []forge.Review{{ID: 1, State: forge.ReviewApproved, Commit: head, Author: 20, Dismissed: true}},
+			wantStep:  contract.NextAskMaintainer,
+		},
+		{
+			name:      "review_started",
+			reviewers: `[{"state":"review_started","created_at":"2026-12-01T10:00:00Z","user":{"id":20}}]`,
+			status:    "mergeable",
+			notes:     `[]`,
+			want:      []forge.Review{{State: forge.ReviewRequested, Author: 20}},
+			wantStep:  contract.NextWait,
+		},
+		{
+			name:      "unreviewed",
+			reviewers: `[{"state":"unreviewed","created_at":"2026-12-01T10:00:00Z","user":{"id":20}}]`,
+			status:    "mergeable",
+			notes:     `[]`,
+			want:      []forge.Review{{State: forge.ReviewRequested, Author: 20}},
+			wantStep:  contract.NextWait,
+		},
+		{
+			name:      "reviewed after notes",
+			reviewers: `[{"state":"reviewed","created_at":"2026-12-01T10:00:00Z","user":{"id":20}}]`,
+			status:    "mergeable",
+			notes:     `[{"id":11,"body":"note","system":false,"created_at":"2026-12-02T10:00:00Z","author":{"id":20}}]`,
+			want:      []forge.Review{{ID: 1, State: forge.ReviewComment, Author: 20, Body: "note"}},
+			wantStep:  contract.NextAskMaintainer,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestClient(t, "", func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.EscapedPath(), "/reviewers"):
+					fmt.Fprint(w, tc.reviewers)
+				case strings.HasSuffix(r.URL.EscapedPath(), "/notes"):
+					fmt.Fprint(w, tc.notes)
+				case strings.Contains(r.URL.EscapedPath(), "/merge_requests/"):
+					fmt.Fprintf(w, `{"iid":7,"sha":"%s","target_project_id":42,"detailed_merge_status":%q}`, head, tc.status)
+				default:
+					fmt.Fprint(w, projOK)
+				}
+			})
+			got, err := c.Reviews(t.Context(), repo, 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("reviews = %+v, want %+v", got, tc.want)
+			}
+			if step := nextstep.Decide(pull, statuses, got, false, cfg, time.Time{}); step != tc.wantStep {
+				t.Fatalf("nextstep.Decide = %q, want %q", step, tc.wantStep)
 			}
 		})
 	}
@@ -231,8 +336,6 @@ func TestReviewsErrors(t *testing.T) {
 		{"reviewers missing user", ok(projOK), ok(`[{"state":"approved","created_at":"2026-12-01T00:00:00Z"}]`), ok(mrOK), empty, forge.ErrInvalid},
 		{"reviewers bad user id", ok(projOK), ok(`[{"state":"approved","created_at":"2026-12-01T00:00:00Z","user":{"id":0}}]`), ok(mrOK), empty, forge.ErrInvalid},
 		{"reviewers unknown state", ok(projOK), ok(`[{"state":"mystery","created_at":"2026-12-01T00:00:00Z","user":{"id":1}}]`), ok(fmt.Sprintf(`{"iid":7,"sha":"%s","target_project_id":42,"detailed_merge_status":"requested_changes"}`, head)), empty, forge.ErrInvalid},
-		{"reviewers missing timestamps", ok(projOK), ok(`[{"state":"approved","user":{"id":1}}]`), ok(mrOK), empty, forge.ErrInvalid},
-		{"reviewers zero timestamps", ok(projOK), ok(`[{"state":"requested_changes","created_at":"0001-01-01T00:00:00Z","updated_at":"0001-01-01T00:00:00Z","user":{"id":1}}]`), ok(mrOK), empty, forge.ErrInvalid},
 		{"reviewers 403", ok(projOK), pageReply{code: 403, body: leak}, ok(mrOK), empty, forge.ErrNotPermitted},
 		{"mr iid mismatch", ok(projOK), empty, ok(fmt.Sprintf(`{"iid":8,"sha":"%s","target_project_id":42}`, head)), empty, forge.ErrInvalid},
 		{"mr project mismatch", ok(projOK), empty, ok(fmt.Sprintf(`{"iid":7,"sha":"%s","target_project_id":99}`, head)), empty, forge.ErrInvalid},

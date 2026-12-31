@@ -128,7 +128,9 @@ type Reader interface {
 	Statuses(ctx context.Context, repo, commit string) ([]Status, error)
 	// Reviews returns every submitted review of a pull request and every request
 	// for one that has no answer. A review that is not submitted never leaves
-	// the driver.
+	// the driver. A forge that stores only each reviewer's current state without
+	// a reliable verdict history returns each active verdict, any dismissed
+	// revocation it exposes, unanswered requests, and standalone review comments.
 	Reviews(ctx context.Context, repo string, number int64) ([]Review, error)
 }
 

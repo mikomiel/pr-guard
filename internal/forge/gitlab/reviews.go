@@ -16,31 +16,33 @@ import (
 	"github.com/mikomiel/pr-guard/internal/forge"
 )
 
+var _ forge.Reader = (*Client)(nil)
+
 // reviewerStates maps GitLab merge request reviewer states to forge review
-// states. GitLab's /reviewers endpoint holds each reviewer's current state only:
-// REST v4 exposes no structured historical verdict log, and submitting
-// "reviewed" or "approved" replaces "requested_changes" in GitLab. An empty
-// value skips a state without emitting a synthetic review or pending request.
+// states. GitLab's /reviewers endpoint holds each reviewer's current state only
+// (with no updated_at and no reliable verdict history), and submitting
+// "reviewed" replaces "requested_changes". System notes cannot safely
+// reconstruct historical verdicts because approval notes can arrive after a
+// subsequent change request. An empty value skips a state without emitting a
+// synthetic review or pending request.
 var reviewerStates = map[string]string{
 	"unreviewed":        forge.ReviewRequested,
 	"review_started":    forge.ReviewRequested,
 	"requested_changes": forge.ReviewChangesRequested,
 	"approved":          forge.ReviewApproved,
-	"reviewed":          "", // replaces requested_changes; comments come from /notes
-	"unapproved":        "", // revoked approval is not an unanswered review request
-	"review_failed":     "", // documented bot-failure state
+	"unapproved":        forge.ReviewApproved, // revoked approval; emitted with Dismissed: true
+	"reviewed":          "",                   // replaces requested_changes; comments come from /notes
+	"review_failed":     "",                   // documented bot-failure state
 }
 
 type reviewerRow struct {
-	State     string     `json:"state"`
-	CreatedAt *time.Time `json:"created_at"`
-	UpdatedAt *time.Time `json:"updated_at"`
-	User      *struct {
+	State string `json:"state"`
+	User  *struct {
 		ID int64 `json:"id"`
 	} `json:"user"`
 }
 
-type noteRow struct {
+type reviewNoteRow struct {
 	ID        int64          `json:"id"`
 	Body      *string        `json:"body"`
 	System    *bool          `json:"system"`
@@ -49,10 +51,10 @@ type noteRow struct {
 	Position  jsontext.Value `json:"position"` // optional or null
 }
 
-// Reviews returns non-system merge request notes, submitted reviewer verdicts
-// on the merge request head, and pending review requests ordered by validated
-// timestamps. Reviewers are read before the head and notes so a reviewer who
-// answers between reads is not lost.
+// Reviews returns non-system merge request notes ordered by creation time and
+// note ID, followed by each reviewer's current verdict ordered by user ID, and
+// then pending review requests ordered by user ID. Reviewers are read before
+// the head and notes so a reviewer who answers between reads is not lost.
 func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forge.Review, error) {
 	if CheckRepository(repo) != nil || number <= 0 {
 		return nil, errors.New("read reviews: bad repository name or number")
@@ -85,13 +87,7 @@ func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forg
 		return nil, invalid
 	}
 
-	type orderedReview struct {
-		ts         time.Time
-		isReviewer bool
-		rawID      int64
-		review     forge.Review
-	}
-	var submitted []orderedReview
+	var verdicts []forge.Review
 	var requests []forge.Review
 	hasChangesRequested := false
 	for _, r := range reviewers {
@@ -107,20 +103,11 @@ func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forg
 		case forge.ReviewRequested:
 			requests = append(requests, forge.Review{State: forge.ReviewRequested, Author: r.User.ID})
 		default:
-			var ts time.Time
-			switch {
-			case r.UpdatedAt != nil && !r.UpdatedAt.IsZero():
-				ts = *r.UpdatedAt
-			case r.CreatedAt != nil && !r.CreatedAt.IsZero():
-				ts = *r.CreatedAt
-			default:
-				return nil, invalid
-			}
-			submitted = append(submitted, orderedReview{
-				ts:         ts,
-				isReviewer: true,
-				rawID:      r.User.ID,
-				review:     forge.Review{State: state, Commit: mr.SHA, Author: r.User.ID},
+			verdicts = append(verdicts, forge.Review{
+				State:     state,
+				Commit:    mr.SHA,
+				Author:    r.User.ID,
+				Dismissed: r.State == "unapproved",
 			})
 		}
 	}
@@ -128,10 +115,16 @@ func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forg
 		return nil, fmt.Errorf("read reviews: reviewer state disagrees with merge request: %w", forge.ErrUnavailable)
 	}
 
-	notes, err := readPages(ctx, c, "review notes", c.apiURL("projects", repo, "merge_requests", mrNum, "notes"), url.Values{"order_by": {"created_at"}, "sort": {"asc"}}, func(n noteRow) int64 { return n.ID })
+	notes, err := readPages(ctx, c, "review notes", c.apiURL("projects", repo, "merge_requests", mrNum, "notes"), url.Values{"order_by": {"created_at"}, "sort": {"asc"}}, func(n reviewNoteRow) int64 { return n.ID })
 	if err != nil {
 		return nil, err
 	}
+	type orderedNote struct {
+		ts     time.Time
+		rawID  int64
+		review forge.Review
+	}
+	var commentRows []orderedNote
 	for _, n := range notes {
 		if n.Body == nil || n.System == nil {
 			return nil, invalid
@@ -169,29 +162,37 @@ func (c *Client) Reviews(ctx context.Context, repo string, number int64) ([]forg
 				commit = pos.HeadSHA
 			}
 		}
-		submitted = append(submitted, orderedReview{
+		commentRows = append(commentRows, orderedNote{
 			ts:     *n.CreatedAt,
 			rawID:  n.ID,
 			review: forge.Review{State: forge.ReviewComment, Commit: commit, Author: author, Body: *n.Body},
 		})
 	}
 
-	slices.SortFunc(submitted, func(a, b orderedReview) int {
+	slices.SortFunc(commentRows, func(a, b orderedNote) int {
 		if c := a.ts.Compare(b.ts); c != 0 {
 			return c
 		}
-		if a.isReviewer != b.isReviewer {
-			if !a.isReviewer {
-				return -1
-			}
-			return 1
-		}
 		return cmp.Compare(a.rawID, b.rawID)
 	})
-	rows := make([]forge.Review, 0, len(submitted)+len(requests))
-	for i, item := range submitted {
-		item.review.ID = int64(i + 1)
+	slices.SortFunc(verdicts, func(a, b forge.Review) int {
+		return cmp.Compare(a.Author, b.Author)
+	})
+	slices.SortFunc(requests, func(a, b forge.Review) int {
+		return cmp.Compare(a.Author, b.Author)
+	})
+
+	rows := make([]forge.Review, 0, len(commentRows)+len(verdicts)+len(requests))
+	var id int64
+	for _, item := range commentRows {
+		id++
+		item.review.ID = id
 		rows = append(rows, item.review)
+	}
+	for _, v := range verdicts {
+		id++
+		v.ID = id
+		rows = append(rows, v)
 	}
 	return append(rows, requests...), nil
 }
