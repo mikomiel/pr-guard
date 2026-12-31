@@ -22,7 +22,7 @@ jobs:
       version: ${{ steps.verify.outputs.version }}
     steps:
       - id: verify
-        uses: mikomiel/merge-guard/actions/release-verify@96261e998ba27040ed259fe26b9905816675f151  # v0.26.3
+        uses: mikomiel/merge-guard/actions/release-verify@765b84ae785263d404d046fd8b6e38fdf235023b  # v0.26.4
 
   binaries:
     needs: verify
@@ -42,7 +42,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Build the archives
-        uses: mikomiel/merge-guard/actions/release-go@96261e998ba27040ed259fe26b9905816675f151  # v0.26.3
+        uses: mikomiel/merge-guard/actions/release-go@765b84ae785263d404d046fd8b6e38fdf235023b  # v0.26.4
         with:
           version: ${{ needs.verify.outputs.version }}
           packages: ./cmd/pr-guard
@@ -163,7 +163,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: mikomiel/merge-guard/actions/release-finalize@96261e998ba27040ed259fe26b9905816675f151  # v0.26.3
+      - uses: mikomiel/merge-guard/actions/release-finalize@765b84ae785263d404d046fd8b6e38fdf235023b  # v0.26.4
         with:
           pypi-project: mm-pr-guard
 
