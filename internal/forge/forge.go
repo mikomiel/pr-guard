@@ -58,8 +58,7 @@ type Writer interface {
 	Comment(ctx context.Context, repo string, number int64, body string) error
 }
 
-// BaseReader reads the pull requests into a branch. Only the Reader of Forgejo is
-// also one.
+// BaseReader reads the pull requests into a branch.
 type BaseReader interface {
 	// PullsInto returns every open pull request that has the branch base of the
 	// repository as its base, from any head, or an error. It is also an error if
