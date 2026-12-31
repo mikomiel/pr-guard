@@ -106,6 +106,10 @@ on the protected default branch reads the current state from GitHub after a
 relay or CI run completes and on a schedule. A historical green status alone
 cannot authorize a merge.
 
+After each merge, `merge-guard-advance.yml` updates one approved pull request of
+this repository that is behind `main`, so that its checks run again. It never
+merges.
+
 Only paths explicitly listed in [.github/merge-guard.toml](.github/merge-guard.toml)
 are eligible for automatic merge. The list covers the guides, the contract, the
 examples and the test helpers in `internal/sandbox`. It does not cover the code that starts,
