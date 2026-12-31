@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -148,8 +149,10 @@ func TestInUse(t *testing.T) {
 				t.Fatalf("used: %d, %v", count, err)
 			}
 			only(pid)
-			if count, err := inUse(context.Background(), dir, info); count != 1 || err != nil {
-				t.Fatalf("used: %d, %v", count, err)
+			var by []int
+			ctx := withHooks(context.Background(), hooks{inUseBy: func(pid int) { by = append(by, pid) }})
+			if count, err := inUse(ctx, dir, info); count != 1 || err != nil || !slices.Equal(by, []int{pid}) {
+				t.Fatalf("used: %d by %v, want %d, %v", count, by, pid, err)
 			}
 			end()
 			wantFree(t, dir, info)
