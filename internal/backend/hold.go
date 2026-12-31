@@ -130,7 +130,7 @@ func changeHold(ctx context.Context, cfg *config.Config, session, handle, head s
 	if err != nil {
 		return refuseCtx(ctx, "cannot read the token or use the forge")
 	}
-	remote := workspace.Remote{Alias: repository.Alias, URL: workspace.CloneURL(cfg.Forge.URL, repository.Repository),
+	remote := workspace.Remote{Alias: repository.Alias, URL: cloneURLCtx(ctx, cfg.Forge.URL, repository.Repository),
 		Branch: repository.TargetBranch, Token: token}
 	branch := workspace.Branch(view.Handle)
 	tip, _, err := remote.Tip(ctx, git, view.Clone, branch, config.ReadLimit)
@@ -155,7 +155,7 @@ func changeHold(ctx context.Context, cfg *config.Config, session, handle, head s
 	case len(found) == 0:
 		return contract.Response{Outcome: contract.Refused, Reason: contract.NotFound, Field: "handle"}
 	}
-	writer, _, err := openWriter(ctx, cfg, token)
+	writer, _, err := openWriter(ctx, cfg, reader)
 	if err != nil {
 		return refuseCtx(ctx, err.Error())
 	}

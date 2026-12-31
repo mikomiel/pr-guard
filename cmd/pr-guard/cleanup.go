@@ -66,7 +66,7 @@ func cleanWorkspaces(ctx context.Context, args []string) (any, contract.Outcome,
 		return refused(err)
 	}
 	if cfg.Forge == nil || !forge.CanWrite(cfg.Forge.Kind) || cfg.StateDir == "" || !cfg.HasWorkspaceDir() || cfg.Principal == "" {
-		return refused(errors.New("cleanup needs [forge] with kind forgejo, state_dir, workspace_dir and principal"))
+		return refused(errors.New("cleanup needs a forge that pr-guard can write to, state_dir, workspace_dir and principal"))
 	}
 	path, err := exec.LookPath("git")
 	if err != nil {

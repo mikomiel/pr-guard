@@ -70,7 +70,7 @@ func (p pullReply) shows(title, body string) bool {
 
 func (w *Writer) confirmPull(ctx context.Context, what, repo string, number int64, title, body, head, base string) error {
 	var got pullReply
-	_, err := w.client.getWith(ctx, what, w.client.path(repo, "pulls", strconv.FormatInt(number, 10)), "", &got, func() bool { return false })
+	_, err := w.client.getWith(ctx, what, w.client.path(repo, "pulls", strconv.FormatInt(number, 10)), "", &got, func(http.Header) bool { return false })
 	if title == "" && got.Title != nil {
 		title = *got.Title
 	}
@@ -150,8 +150,12 @@ func (w *Writer) checkPull(ctx context.Context, what, repo string, number int64,
 		return "", errors.New(what + ": bad repository name, number or argument")
 	}
 	n := strconv.FormatInt(number, 10)
-	_, err := w.client.getWith(ctx, what, w.client.path(repo, "pulls", n), "", &pullReply{}, func() bool { return false })
+	_, err := w.client.getWith(ctx, what, w.client.path(repo, "pulls", n), "", &pullReply{}, func(http.Header) bool { return false })
 	return n, err
+}
+
+func removable(name string) bool {
+	return !strings.ContainsAny(name, "%/") && name != "." && name != ".."
 }
 
 func (w *Writer) editLabel(ctx context.Context, what, repo string, number int64, name string, add bool) error {
@@ -166,7 +170,7 @@ func (w *Writer) editLabel(ctx context.Context, what, repo string, number int64,
 	target := w.client.path(repo, "issues", n, "labels")
 	if add {
 		err = w.send(ctx, what, http.MethodPost, target, map[string][]string{"labels": {name}}, nil, http.StatusOK)
-	} else if strings.ContainsAny(name, "%/") || name == "." || name == ".." {
+	} else if !removable(name) {
 		err = fmt.Errorf("%s: the name cannot be part of a path: %w", what, forge.ErrRefused)
 	} else {
 		err = w.send(ctx, what, http.MethodDelete, target.JoinPath(url.PathEscape(name)), nil, nil, http.StatusOK, http.StatusNoContent)

@@ -40,21 +40,59 @@ func CheckRepository(kind, name string) error {
 	return errors.New("of an unknown forge kind")
 }
 
+// LoopbackReader creates a reader targeting a loopback HTTP address for local
+// tests. It sends no request.
+func LoopbackReader(kind, address, token string) (forge.Reader, error) {
+	switch kind {
+	case forge.GitHub:
+		client, err := github.NewLoopback(address, token)
+		if err != nil {
+			return nil, err
+		}
+		return client, nil
+	case forge.Forgejo:
+		client, err := newClient(kind, address, token)
+		if err != nil {
+			return nil, err
+		}
+		return client, nil
+	default:
+		return nil, fmt.Errorf("the forge kind %w", forge.CheckKind(kind))
+	}
+}
+
+// WriterFrom builds a writer sharing reader's client and cache. It sends no
+// request.
+func WriterFrom(reader forge.Reader, writeToken string) (forge.Writer, error) {
+	switch c := reader.(type) {
+	case *forgejo.Client:
+		if c == nil {
+			return nil, errors.New("unknown forge reader")
+		}
+		writer, err := forgejo.NewWriter(c, writeToken)
+		if err != nil {
+			return nil, err
+		}
+		return writer, nil
+	case *github.Client:
+		writer, err := github.NewWriter(c, writeToken)
+		if err != nil {
+			return nil, err
+		}
+		return writer, nil
+	default:
+		return nil, errors.New("unknown forge reader")
+	}
+}
+
 // Writer also needs the write token, which must not be the read token. It sends
 // no request.
 func Writer(kind, address, token, writeToken string) (forge.Writer, error) {
-	if kind == forge.GitHub {
-		return nil, errors.New("pr-guard cannot write to GitHub yet")
-	}
-	client, err := newClient(kind, address, token)
+	reader, err := Reader(kind, address, token)
 	if err != nil {
 		return nil, err
 	}
-	writer, err := forgejo.NewWriter(client, writeToken)
-	if err != nil {
-		return nil, err
-	}
-	return writer, nil
+	return WriterFrom(reader, writeToken)
 }
 
 func newClient(kind, address, token string) (*forgejo.Client, error) {

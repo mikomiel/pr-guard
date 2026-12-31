@@ -86,7 +86,7 @@ func prepare(ctx context.Context, cfg *config.Config, req request) (contract.Res
 	setup := workspace.Setup{
 		StateDir: cfg.StateDir, WorkspaceDir: workDir, Principal: cfg.Principal,
 		MaxWorkspaces: repository.MaxWorkspaces,
-		Remote: workspace.Remote{Alias: repository.Alias, URL: workspace.CloneURL(cfg.Forge.URL, repository.Repository),
+		Remote: workspace.Remote{Alias: repository.Alias, URL: cloneURLCtx(ctx, cfg.Forge.URL, repository.Repository),
 			Branch: repository.TargetBranch, Token: token},
 	}
 	created, err := workspace.Create(ctx, git, setup, req.Session, args.Base)

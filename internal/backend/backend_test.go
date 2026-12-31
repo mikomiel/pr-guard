@@ -174,7 +174,9 @@ func TestWorkspaceOperations(t *testing.T) {
 		want []contract.Operation
 	}{
 		"nil":             {nil, nil},
-		"github":          {&config.Config{Forge: &config.Forge{Kind: "github", HoldLabel: "hold"}, Repositories: []config.Repository{{SecretScan: "off"}}}, nil},
+		"unsupported":     {&config.Config{Forge: &config.Forge{Kind: "other", HoldLabel: "hold"}, Repositories: []config.Repository{{SecretScan: "off"}}}, nil},
+		"github":          {&config.Config{Forge: &config.Forge{Kind: "github", HoldLabel: "hold"}, Repositories: []config.Repository{{SecretScan: "off"}}}, all},
+		"github no hold":  {&config.Config{Forge: &config.Forge{Kind: "github"}, Repositories: []config.Repository{{SecretScan: "off"}}}, withPush},
 		"no scan or hold": {&config.Config{Forge: &config.Forge{Kind: "forgejo"}}, base},
 		"hold only":       {&config.Config{Forge: &config.Forge{Kind: "forgejo", HoldLabel: "hold"}}, withHold},
 		"scan only":       {&config.Config{Forge: &config.Forge{Kind: "forgejo"}, Repositories: []config.Repository{{SecretScan: "off"}}}, withPush},

@@ -40,7 +40,7 @@ alias = "sample"
 | `repositories.checks` | Only with `[forge]`. Names from `[[checks]]`, each once, in the order in which they run. It can be absent. |
 | `repositories.secret_scan` | Only with `[forge]`. The [choice about the secret scan](#checks): one of the names in this entry's `checks`, or `"off"`. It can be absent. |
 | `repositories.recreatable` | Only with `[forge]`. 1 to 50 different names or relative paths of [ignored files that can be created again](workspaces.md#files-that-can-be-created-again), so `retire` may delete them. Each has at most 255 bytes, no `*`, `?`, `[`, `\` or control character, no `/` at the start or end, and no `.`, `..` or `.git` part. It can be absent. |
-| `repositories.delete_landed_branch` | Only with `[forge]`. `true` lets `retire` and `cleanup` [delete the remote branch](workspaces.md#delete-the-remote-branch) of landed work. It needs `kind = "forgejo"` and `forge.write_token`. The default is `false`. |
+| `repositories.delete_landed_branch` | Only with `[forge]`. `true` lets `retire` and `cleanup` [delete the remote branch](workspaces.md#delete-the-remote-branch) of landed work on Forgejo or GitHub. It needs `forge.write_token`. The default is `false`. |
 | `repositories.text` | Only with `[forge]`. The name of the [text command](#text-command) in `[[checks]]`. It can be absent. |
 | `repositories.target_branch` | Only with `[forge]`. The branch that changes are for, as a Git branch name without `refs/heads/`. The default is `main`. |
 | `repositories.max_workspaces` | Only with `[forge]`. How many workspaces the repository may have, from 1 to 1000. The default is 20. |
@@ -106,7 +106,7 @@ With `[forge]`, `kind`, `url` and `token` are required.
 | `forge.token.command` | A list of arguments that prints the token. The first one is the absolute path of the program. No shell runs it. |
 | `forge.token.timeout_seconds` | Only with `command`. The time limit, from 1 to 30. The default is 10. |
 | `forge.write_token` | It can be absent. A second token, for changes on the forge, with the same keys as `forge.token`. It must not be the same file or the same command, and it must not give the same token. |
-| `forge.hold_label` | It can be absent. Only with `kind = "forgejo"`. The name of the label of a [hold](workspaces.md#holds), without space at the start or end, and without `%` or a `.` or `..` path segment. Without it, `mcp --config` hides `hold` and `release_hold` and direct backend calls refuse them. |
+| `forge.hold_label` | It can be absent. The name of the label of a [hold](workspaces.md#holds), without space at the start or end, and without `%` or a `.` or `..` path segment. On GitHub, it must also not contain `/` because removal uses the label as a URL path segment. Without it, `mcp --config` hides `hold` and `release_hold` and direct backend calls refuse them. |
 
 To use a command instead of a file:
 
@@ -155,15 +155,19 @@ pr-guard reads check runs with GitHub's Checks API. A fine-grained personal acce
 it has no "Checks" permission. GitHub documents that public results can be read without
 that permission.
 
-| Repository | Token |
-| --- | --- |
-| Public | A fine-grained token with read access to the repository, or a classic token. |
-| Private | A classic token with the scope `repo`, or a GitHub App installation token with read access to "Pull requests", "Checks", "Commit statuses" and "Actions". |
+Writes (`publish`, `refresh`, `resolve`, `hold`, `release_hold`, and
+`delete_landed_branch`) use `forge.write_token`, which must be distinct from
+`forge.token` (different file or command, and a different token value).
 
-A classic token with `repo` can also write, so protect it. If a token cannot read one of
-the lists, GitHub answers with an error and pr-guard refuses the read. This was not
-measured with a fine-grained token on a private repository. pr-guard never takes such an
-error for an empty list.
+| Token type | Read token (`forge.token`) | Write token (`forge.write_token`) |
+| --- | --- | --- |
+| Classic PAT | Public: read access (no extra scope needed). Private: `repo` scope (also grants write, so protect it). | Public: `public_repo` scope. Private: `repo` scope. |
+| Fine-grained PAT | Public: read access to the repository. Private: cannot call the Checks API (see limitation above). | `Contents` (read and write) and `Pull requests` (read and write), plus `Issues` (read and write) if `forge.hold_label` is configured. |
+| GitHub App installation token | Read access to `Pull requests`, `Checks`, `Commit statuses`, and `Actions`; plus `Contents` for workspaces, and `Issues` if `forge.hold_label` is configured. | Read and write access to `Contents` and `Pull requests`, plus `Issues` if `forge.hold_label` is configured. |
+
+If a token cannot read one of the lists, GitHub answers with an error and pr-guard
+refuses the read. This was not measured with a fine-grained token on a private
+repository. pr-guard never takes such an error for an empty list.
 
 ### Checks
 

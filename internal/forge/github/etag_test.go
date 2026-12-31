@@ -1,14 +1,17 @@
 package github
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mikomiel/pr-guard/internal/forge"
@@ -131,6 +134,56 @@ func TestETagLinkPreservation(t *testing.T) {
 	}
 	if counts[reviewList+"?page=1&per_page=100"] < 2 || counts[reviewList+"?page=2&per_page=100"] < 2 {
 		t.Fatalf("counts=%v", counts)
+	}
+}
+
+// GitHub gives equal bodies equal ETags, also if only one of them has a next page,
+// and its 304 has no Link header.
+func TestETagFullPageGrows(t *testing.T) {
+	var total, unchanged atomic.Int64
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := "[]"
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		last := int(total.Load())
+		switch r.URL.Path {
+		case requestList:
+			body = noRequests
+		case reviewList:
+			var rows []string
+			for id := (page-1)*pageSize + 1; id <= min(page*pageSize, last); id++ {
+				rows = append(rows, reviewRow(id, "COMMENTED", ""))
+			}
+			body = rowsOf(rows...)
+		}
+		etag := fmt.Sprintf(`"%x"`, sha256.Sum256([]byte(body)))
+		if r.Header.Get("If-None-Match") == etag {
+			unchanged.Add(1)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		if r.URL.Path == reviewList && page*pageSize < last {
+			w.Header().Set("Link", `<https://elsewhere.invalid/>; rel="next"`)
+		}
+		reply(w, etag, body)
+	}))
+	t.Cleanup(s.Close)
+	c := testClient(t, s.URL)
+	for _, n := range []int{pageSize - 1, pageSize, pageSize + 1, 2 * pageSize, 2*pageSize + 1, pageSize, pageSize - 1} {
+		total.Store(int64(n))
+		if got, err := c.Reviews(t.Context(), repo, 7); err != nil || len(got) != n {
+			t.Fatalf("%d reviews: got %d, %v", n, len(got), err)
+		}
+	}
+	// The first of two pages still comes from the cache.
+	total.Store(pageSize + 1)
+	for range 2 {
+		unchanged.Store(0)
+		if _, err := c.Reviews(t.Context(), repo, 7); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := unchanged.Load(); got != 6 { // two lists without rows or requests, and two reads of two pages
+		t.Errorf("%d replies came from the cache, want 6", got)
 	}
 }
 

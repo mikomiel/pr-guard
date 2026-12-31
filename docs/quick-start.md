@@ -139,7 +139,7 @@ checks of your pull request with the pr-guard `ci_status` tool.
 On GitHub, `wait_event` works only with `"until":"settled"`, see
 [waiting](workspaces.md#waiting).
 
-With this configuration the backend only reads. For a Forgejo repository it can also make
+With this configuration the backend only reads. For Forgejo and GitHub repositories it can also make
 separate working directories for agents, see [workspaces](workspaces.md#workspaces),
 [publish](workspaces.md#publish) from them, [hold](workspaces.md#holds) their pull requests and
 [retire](workspaces.md#retire) them. That needs more settings, and to publish and to hold also a
