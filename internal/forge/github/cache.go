@@ -81,6 +81,13 @@ func (c *etagCache) deleteLocked(key string) {
 	}
 }
 
+func (c *etagCache) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clear(c.items)
+	c.items, c.totalBytes = nil, 0
+}
+
 func validETag(s string) bool {
 	if s == "" || len(s) > maxETagBytes {
 		return false
