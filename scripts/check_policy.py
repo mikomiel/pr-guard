@@ -273,7 +273,8 @@ pr = {"number": 1, "title": "docs: say more", "body": "Why.",
       "base": {"ref": "main", "repo": {"full_name": rules.repository}, "sha": base},
       "head": {"sha": head, "repo": {"full_name": rules.repository}},
       "mergeable": True, "mergeable_state": "clean", "changed_files": 1,
-      "reviews": reviews(bot), "head_committed_at": stamp, "base_changed_at": None}
+      "reviews": reviews(bot), "head_committed_at": stamp, "base_changed_at": None,
+      "final_approvers": None}
 runs = [{"id": n, "name": name, "app": {"id": policy.ACTIONS_APP_ID}, "head_sha": head,
          "status": "completed", "conclusion": "success"}
         for n, name in enumerate(rules.required_checks, 1)]
