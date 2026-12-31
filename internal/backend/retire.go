@@ -12,7 +12,6 @@ import (
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/forge"
-	"github.com/mikomiel/pr-guard/internal/forge/open"
 	"github.com/mikomiel/pr-guard/internal/gitcmd"
 	"github.com/mikomiel/pr-guard/internal/hook"
 	"github.com/mikomiel/pr-guard/internal/publish"
@@ -158,7 +157,7 @@ func retireRequest(ctx context.Context, cfg *config.Config, session string, r co
 			if err != nil {
 				return none, retireRefusal{refuseCtx(ctx, "cannot read the token")}
 			}
-			reader, err := open.Reader(cfg.Forge.Kind, cfg.Forge.URL, token.Reveal())
+			reader, err := openReaderCtx(ctx, cfg.Forge.Kind, cfg.Forge.URL, token.Reveal())
 			if err != nil {
 				return none, retireRefusal{refuseCtx(ctx, "cannot use the forge")}
 			}
@@ -171,7 +170,7 @@ func retireRequest(ctx context.Context, cfg *config.Config, session string, r co
 				ArchiveLimit: cfg.ArchiveLimit, Recreatable: repository.Recreatable,
 				Remote: workspace.Remote{
 					Alias:  repository.Alias,
-					URL:    workspace.CloneURL(cfg.Forge.URL, repository.Repository),
+					URL:    cloneURLCtx(ctx, cfg.Forge.URL, repository.Repository),
 					Branch: repository.TargetBranch,
 					Token:  token,
 				},
@@ -200,7 +199,7 @@ func retireRequest(ctx context.Context, cfg *config.Config, session string, r co
 					return branchUsed(ctx, reader, repository.Repository, branch)
 				}
 				g.Delete = func(ctx context.Context, tip string, lock *os.File) (string, error) {
-					_, write, err := openWriter(ctx, cfg, token)
+					_, write, err := openWriter(ctx, cfg, reader)
 					if err != nil {
 						return "", err
 					}

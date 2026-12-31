@@ -181,11 +181,11 @@ func (p *publisher) settle(ctx context.Context) (settled, *contract.Response) {
 	if err != nil {
 		return stop(refuseCtx(ctx, "cannot read the token"))
 	}
-	p.reader, err = open.Reader(p.cfg.Forge.Kind, p.cfg.Forge.URL, token.Reveal())
+	p.reader, err = openReaderCtx(ctx, p.cfg.Forge.Kind, p.cfg.Forge.URL, token.Reveal())
 	if err != nil {
 		return stop(refuseCtx(ctx, "cannot use the forge"))
 	}
-	remote := workspace.Remote{Alias: repository.Alias, URL: workspace.CloneURL(p.cfg.Forge.URL, repository.Repository),
+	remote := workspace.Remote{Alias: repository.Alias, URL: cloneURLCtx(ctx, p.cfg.Forge.URL, repository.Repository),
 		Branch: repository.TargetBranch, Token: token}
 	_, target, err := workspace.FetchTarget(ctx, git, p.cfg.StateDir, remote)
 	if err != nil {
@@ -448,21 +448,21 @@ func (p *publisher) writer(ctx context.Context) (forge.Writer, error) {
 	case p.cfg.Forge.WriteToken == nil:
 		return nil, errors.New("there is no forge.write_token")
 	}
-	writer, token, err := openWriter(ctx, p.cfg, p.delivery.Remote.Token)
+	writer, token, err := openWriter(ctx, p.cfg, p.reader)
 	if err == nil {
 		p.delivery.Remote.Token, p.forge = token, writer
 	}
 	return writer, err
 }
 
-// openWriter reads the write token and makes the writer of the forge. read is
-// the read token. Its errors hold nothing private.
-func openWriter(ctx context.Context, cfg *config.Config, read secret.Token) (forge.Writer, secret.Token, error) {
+// openWriter reads the write token and makes a writer sharing reader's client.
+// Its errors hold nothing private.
+func openWriter(ctx context.Context, cfg *config.Config, reader forge.Reader) (forge.Writer, secret.Token, error) {
 	token, err := secret.Read(ctx, *cfg.Forge.WriteToken)
 	if err != nil {
 		return nil, token, errors.New("cannot read the write token")
 	}
-	writer, err := open.Writer(cfg.Forge.Kind, cfg.Forge.URL, read.Reveal(), token.Reveal())
+	writer, err := open.WriterFrom(reader, token.Reveal())
 	if err != nil {
 		return nil, token, errors.New("cannot use the write token")
 	}

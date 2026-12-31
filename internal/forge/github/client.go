@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -60,13 +61,33 @@ func New(address, secret string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	return newClient(base, secret), nil
+}
+
+// NewLoopback creates a client targeting an http loopback IP literal for local
+// tests. It rejects hostnames such as localhost and sends no request.
+func NewLoopback(address, secret string) (*Client, error) {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("the forge loopback address is not permitted")
+	}
+	if addr, err := netip.ParseAddr(u.Hostname()); err != nil || !addr.IsLoopback() {
+		return nil, errors.New("the forge loopback address is not a loopback IP")
+	}
+	if !token.MatchString(secret) {
+		return nil, errors.New("the forge token is empty or has a character that is not permitted")
+	}
+	return newClient(u, secret), nil
+}
+
+func newClient(base *url.URL, secret string) *Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil // The token goes only to this server.
 	return &Client{base: base, token: secret, http: &http.Client{
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Timeout:       requestLimit,
-	}, cache: newETagCache(maxCacheEntries, maxCacheBytes)}, nil
+	}, cache: newETagCache(maxCacheEntries, maxCacheBytes)}
 }
 
 // ownerName permits "_": GitHub puts it into the names of Enterprise Managed Users.
