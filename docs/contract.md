@@ -211,8 +211,9 @@ An absent field means "not available", not "nothing found". An empty `findings`
 list means that no review of `head` so far has a finding. A review can still be due.
 
 The text is not empty. A backend removes control characters that are not allowed,
-such as terminal colors, and shortens text that is too long. It puts blocking
-findings first. If it leaves some out, the last entry says so and is blocking if one
+such as terminal colors, and shortens text that is too long. It can also split such a
+text: the next entries then have the other parts, and each starts with `[continued]`. It
+puts blocking findings first. If it leaves some out, the last entry says so and is blocking if one
 of those is. It never returns text that the caller may not see, and removes secrets
 as far as it can recognize them.
 

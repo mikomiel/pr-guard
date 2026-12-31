@@ -255,11 +255,13 @@ const (
 	noText       = "A review requests changes without a text."
 	lineComments = "This review has comments on lines that are not shown here."
 	leftOut      = "%d more findings are not shown."
+	continued    = "[continued] "
 )
 
 // findings has the reviews of head that say something: blocking ones first, and
 // then the newest first. A change request that its author answered on head is
-// not there. It is not nil.
+// not there. A long text has more than one entry if the list has room. It is not
+// nil.
 func findings(reviews []forge.Review, head, token string) []contract.Finding {
 	reviews = slices.Clone(reviews)
 	slices.SortFunc(reviews, func(a, b forge.Review) int { return cmp.Compare(b.ID, a.ID) })
@@ -274,13 +276,8 @@ func findings(reviews []forge.Review, head, token string) []contract.Finding {
 		if text == "" && blocking {
 			text = noText
 		}
-		switch {
-		case review.LineComments == 0:
-			text = redact.Shorten(text, maxFinding)
-		case text == "":
-			text = lineComments
-		default: // The note must survive the cut.
-			text = redact.Shorten(text, maxFinding-len(lineComments)-1) + "\n" + lineComments
+		if review.LineComments != 0 {
+			text = strings.TrimSpace(text + "\n" + lineComments)
 		}
 		switch {
 		case text == "":
@@ -291,13 +288,66 @@ func findings(reviews []forge.Review, head, token string) []contract.Finding {
 		}
 	}
 	list := append(append([]contract.Finding{}, blockers...), others...)
-	if len(list) <= maxFindings {
-		return list
+	var last []contract.Finding
+	if len(list) > maxFindings {
+		rest := list[maxFindings-1:]
+		// The blocking entries are first, so the first one left out tells for all.
+		last = []contract.Finding{{Blocking: rest[0].Blocking, Text: fmt.Sprintf(leftOut, len(rest))}}
+		list = list[:maxFindings-1]
 	}
-	rest := list[maxFindings-1:]
-	// The blocking entries are first, so the first one left out tells for all.
-	last := contract.Finding{Blocking: rest[0].Blocking, Text: fmt.Sprintf(leftOut, len(rest))}
-	return append(list[:maxFindings-1], last)
+	// Each review has one entry before a long one gets more.
+	spare := maxFindings - len(list) - len(last)
+	split := []contract.Finding{}
+	for _, finding := range list {
+		parts := splitFinding(finding.Text, 1+spare)
+		spare -= len(parts) - 1
+		for _, part := range parts {
+			split = append(split, contract.Finding{Blocking: finding.Blocking, Text: part})
+		}
+	}
+	return append(split, last...)
+}
+
+// splitFinding cuts text, which is not blank, into at most limit parts that each
+// fit in a finding. It cuts at the end of a line or a word if one is near. The
+// last part says so if text has more, and keeps the note about line comments.
+func splitFinding(text string, limit int) []string {
+	var parts []string
+	prefix := ""
+	for {
+		room := maxFinding - len(prefix)
+		runes := []rune(text)
+		if len(runes) <= room {
+			return append(parts, prefix+text)
+		}
+		if len(parts) == limit-1 {
+			note := ""
+			if body, found := strings.CutSuffix(text, "\n"+lineComments); found {
+				text, note = body, "\n"+lineComments
+			}
+			return append(parts, prefix+redact.Shorten(text, room-len(note))+note)
+		}
+		end := room
+		for _, mark := range []rune{'\n', ' '} {
+			if i := lastRune(runes[:room], mark); i >= room/2 {
+				end = i
+				break
+			}
+		}
+		parts = append(parts, prefix+strings.TrimSpace(string(runes[:end])))
+		text = strings.TrimSpace(string(runes[end:]))
+		prefix = continued
+	}
+}
+
+// lastRune is the index of the last r in runes, or -1.
+func lastRune(runes []rune, r rune) int {
+	for i, c := range slices.Backward(runes) {
+		if c == r {
+			return i
+		}
+	}
+	return -1
 }
 
 func requirements(_ context.Context, _ *config.Config, _ forge.Reader, repository config.Repository, _ forge.Pull, rev contract.Revision, _ secret.Token, _ jsontext.Value) (contract.Payload, error) {
