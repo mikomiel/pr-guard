@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/mikomiel/pr-guard/internal/contract"
+	"github.com/mikomiel/pr-guard/internal/forge"
+	"github.com/mikomiel/pr-guard/internal/forge/open"
 	"github.com/mikomiel/pr-guard/internal/store"
 	"github.com/mikomiel/pr-guard/internal/workspace"
 )
@@ -19,6 +21,8 @@ type hooks struct {
 	diagnostics  io.Writer
 	publishStep  func(string)
 	afterCommit  func(context.Context) context.Context
+	openReader   func(kind, address, token string) (forge.Reader, error)
+	cloneURL     func(forgeURL, repository string) string
 	tipLimit     time.Duration
 	readLimit    time.Duration
 	runLimit     time.Duration
@@ -39,6 +43,12 @@ func withHooks(ctx context.Context, h hooks) context.Context {
 	}
 	if h.afterCommit != nil {
 		merged.afterCommit = h.afterCommit
+	}
+	if h.openReader != nil {
+		merged.openReader = h.openReader
+	}
+	if h.cloneURL != nil {
+		merged.cloneURL = h.cloneURL
 	}
 	if h.tipLimit != 0 {
 		merged.tipLimit = h.tipLimit
@@ -124,6 +134,20 @@ func callAfterCommit(ctx context.Context) context.Context {
 		return fn(ctx)
 	}
 	return afterCommit(ctx)
+}
+
+func openReaderCtx(ctx context.Context, kind, address, token string) (forge.Reader, error) {
+	if fn := ctxHooks(ctx).openReader; fn != nil {
+		return fn(kind, address, token)
+	}
+	return open.Reader(kind, address, token)
+}
+
+func cloneURLCtx(ctx context.Context, forgeURL, repository string) string {
+	if fn := ctxHooks(ctx).cloneURL; fn != nil {
+		return fn(forgeURL, repository)
+	}
+	return workspace.CloneURL(forgeURL, repository)
 }
 
 func getTipLimit(ctx context.Context) time.Duration {

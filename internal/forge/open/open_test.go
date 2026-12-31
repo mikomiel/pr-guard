@@ -1,6 +1,7 @@
 package open
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -76,6 +77,90 @@ func TestCheckRepository(t *testing.T) {
 	}
 	if CheckRepository("other", "owner/name") == nil {
 		t.Error("an unknown kind")
+	}
+}
+
+func TestWriterFrom(t *testing.T) {
+	for kind, url := range map[string]string{forge.Forgejo: "https://forge.example", forge.GitHub: "https://github.com"} {
+		reader, err := Reader(kind, url, "read")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if writer, err := WriterFrom(reader, "write"); err != nil || writer == nil {
+			t.Errorf("%s valid: %v, %v", kind, writer, err)
+		}
+		if writer, err := WriterFrom(reader, "read"); err == nil || writer != nil {
+			t.Errorf("%s same token: %v, %v", kind, writer, err)
+		}
+	}
+	for _, reader := range []forge.Reader{nil, stubReader{}} {
+		if writer, err := WriterFrom(reader, "write"); err == nil || writer != nil {
+			t.Errorf("%T: %v, %v", reader, writer, err)
+		}
+	}
+}
+
+type stubReader struct{ forge.Reader }
+
+func TestLoopbackReader(t *testing.T) {
+	for _, addr := range []string{"http://127.0.0.1:12345", "http://[::1]:12345"} {
+		if reader, err := LoopbackReader(forge.GitHub, addr, "read"); err != nil || reader == nil {
+			t.Errorf("github %q: %v, %v", addr, reader, err)
+		}
+	}
+	if reader, err := LoopbackReader(forge.Forgejo, "http://127.0.0.1:12345", "read"); err != nil || reader == nil {
+		t.Errorf("forgejo loopback: %v, %v", reader, err)
+	}
+	for _, args := range [][3]string{
+		{forge.GitHub, "https://api.github.com", "read"},
+		{forge.GitHub, "http://example.com", "read"},
+		{forge.GitHub, "http://localhost:12345", "read"},
+		{forge.GitHub, "http://user:pass@127.0.0.1:12345", "read"},
+		{forge.GitHub, "http://127.0.0.1:12345?x=1", "read"},
+		{forge.GitHub, "http://127.0.0.1:12345#frag", "read"},
+		{forge.GitHub, "http://127.0.0.1:12345", ""},
+		{"other", "http://127.0.0.1:12345", "read"},
+	} {
+		if reader, err := LoopbackReader(args[0], args[1], args[2]); err == nil || reader != nil {
+			t.Errorf("%q: %v, %v", args, reader, err)
+		}
+	}
+}
+
+func TestLoopbackTestOnly(t *testing.T) {
+	const root = "../../.."
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() && path != root && strings.HasPrefix(entry.Name(), ".") {
+			return fs.SkipDir
+		}
+		if entry.IsDir() || filepath.Ext(path) != ".go" || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		name := filepath.ToSlash(rel)
+		if strings.HasPrefix(name, "internal/forge/open/") || strings.HasPrefix(name, "internal/forge/github/") {
+			return nil
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && (id.Name == "LoopbackReader" || id.Name == "NewLoopback") {
+				t.Errorf("%s references %s outside test code", name, id.Name)
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 

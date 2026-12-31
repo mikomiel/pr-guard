@@ -15,7 +15,6 @@ import (
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/forge"
-	"github.com/mikomiel/pr-guard/internal/forge/open"
 	"github.com/mikomiel/pr-guard/internal/nextstep"
 	"github.com/mikomiel/pr-guard/internal/redact"
 	"github.com/mikomiel/pr-guard/internal/secret"
@@ -84,7 +83,7 @@ func connect(ctx context.Context, cfg *config.Config) (forge.Reader, secret.Toke
 	if err != nil {
 		return nil, token, err
 	}
-	reader, err := open.Reader(cfg.Forge.Kind, cfg.Forge.URL, token.Reveal())
+	reader, err := openReaderCtx(ctx, cfg.Forge.Kind, cfg.Forge.URL, token.Reveal())
 	return reader, token, err
 }
 
