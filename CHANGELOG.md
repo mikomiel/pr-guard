@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.14.0](https://github.com/mikomiel/pr-guard/compare/v0.13.2...v0.14.0) (2026-12-31)
+
+
+### Features
+
+* **github:** add bounded ETag conditional polling and conflict-unknown wait test ([#412](https://github.com/mikomiel/pr-guard/issues/412)) ([96a81b2](https://github.com/mikomiel/pr-guard/commit/96a81b20831dafbe7aa2e77f712481b963bb5102))
+* **github:** implement BaseReader PullsInto ([#417](https://github.com/mikomiel/pr-guard/issues/417)) ([d7398b4](https://github.com/mikomiel/pr-guard/commit/d7398b4cdafb0c0fe1b334d960e27eeb014123f1))
+* **github:** implement HistoryReader and enable GitHub writes ([#420](https://github.com/mikomiel/pr-guard/issues/420)) ([58f8020](https://github.com/mikomiel/pr-guard/commit/58f80208fb973a5fb9655006045749956203d02d))
+* **github:** implement JobReader with safe 302 Actions log download ([#414](https://github.com/mikomiel/pr-guard/issues/414)) ([5300e64](https://github.com/mikomiel/pr-guard/commit/5300e64fa10ac41df8dfdad2161406e528414158))
+* **github:** implement Writer and wire shared writer suite ([#419](https://github.com/mikomiel/pr-guard/issues/419)) ([49b7e6d](https://github.com/mikomiel/pr-guard/commit/49b7e6d2e4e37a97c3045eef69ce10c1409e3e49))
+
+
+### Bug Fixes
+
+* **github:** see the page that follows a full last page ([#424](https://github.com/mikomiel/pr-guard/issues/424)) ([cf6116b](https://github.com/mikomiel/pr-guard/commit/cf6116bb837ee3a78572edfcb530d3c12fea6fee))
+
 ## [0.13.2](https://github.com/mikomiel/pr-guard/compare/v0.13.1...v0.13.2) (2026-12-30)
 
 
