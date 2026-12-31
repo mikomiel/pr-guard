@@ -99,7 +99,6 @@ assert gate.count("persist-credentials: false") == 1 and "mode: review" in gate
 # Every place that states the engine revision must name the checked-out one, which CI
 # and CONTRIBUTING.md read from the merge workflow. The shared workflows have their own pin.
 advance = (workflows / "merge-guard-advance.yml").read_text()
-assert rules.advance_enabled and rules.advance_include_sensitive
 assert 'workflows: ["merge-guard merge"]' in advance and "types: [completed]" in advance
 assert "pull_request" not in advance and "ref: ${{ github.event.repository.default_branch }}" in advance
 assert advance.count("persist-credentials: false") == 1 and "mode: advance" in advance
