@@ -15,9 +15,9 @@ makes a connection the holder of one, `preview` [reports its changes](#preview-t
 [brings in the target branch](#refresh), `resolve` [ends a held conflict](#resolve) and
 `retire` [removes it](#retire).
 
-- `prepare` needs [`[forge]`](configuration.md#forge) with `kind = "forgejo"`, `state_dir`,
-  `workspace_dir` and `principal`. With GitHub, `mcp --config` hides all 9 workspace
-  tools and direct backend calls refuse them. It fetches with the read token.
+- `prepare` needs [`[forge]`](configuration.md#forge) with `kind = "forgejo"` or
+  `kind = "github"`, `state_dir`, `workspace_dir` and `principal`. It fetches with the
+  read token (see [GitHub](configuration.md#github) for GitHub token permissions).
   With `mcp`, `git` must be in `/usr/local/bin`, `/usr/bin` or `/bin`.
 - `claim` and `lanes` need `state_dir` and `principal`. Without `state_dir`, `lanes`
   lists no workspace. With `state_dir` and no `principal`, `lanes` and therefore
@@ -52,7 +52,7 @@ Each workspace counts against `max_workspaces`, also an `unresolved` one, which 
 failed `prepare` can leave. At the limit, [retire](#retire) a workspace or raise the
 value. `retire` does not end an unfinished preparation.
 
-With `kind = "forgejo"`, when `prepare` or `claim` answers `backend_unavailable` or an
+With `kind = "forgejo"` or `kind = "github"`, when `prepare` or `claim` answers `backend_unavailable` or an
 uncertain result, the backend writes a line that starts with `pr-guard: backend:` to its
 stderr, without paths, addresses or tokens. `mcp` and `read` discard it. `doctor` shows
 it for `lanes`, but does not send `prepare`. To see the line for `prepare`, send the
@@ -109,7 +109,9 @@ read it too.
 
 On Forgejo, `write_token` needs the scope `write:repository` for `publish`. Reads,
 `prepare` and `preview` need `read:repository` for `token`. This is tested with Forgejo
-17.0.5. A complete configuration for writes, where `secrets` is a command like the
+17.0.5. For GitHub read and write token permissions (with a distinct `write_token`),
+see [GitHub](configuration.md#github). A complete configuration for writes, where
+`secrets` is a command like the
 [example check](configuration.md#checks):
 
 ```toml
@@ -262,14 +264,16 @@ branch, and the text command.
 
 #### Holds
 
-[`hold` and `release_hold`](contract.md#holds) work on Forgejo with
+[`hold` and `release_hold`](contract.md#holds) work on Forgejo and GitHub with
 [`forge.hold_label`](configuration.md#forge). They need what `preview` needs and a
 [`forge.write_token`](configuration.md#forge). Without one of these they are refused with
-`backend_unavailable`. So are they with GitHub.
+`backend_unavailable`.
 
 - All holds of a pull request share this one label. Create it in each repository first.
   A label whose name has a `%` or a `.` or `..` part, or an exclusive label with a `/`,
-  is refused.
+  is refused. On GitHub, any label name containing `/` (or `%`, or equal to `.` or `..`)
+  is refused because removal uses the label as a URL path segment. See
+  [GitHub](configuration.md#github) for the required `Issues` token permissions.
 - pr-guard records each hold, with its owner and an ID that it never uses again, below
   [`state_dir`](configuration.md#state-directory). Every installation that writes with one account of
   the forge must share this directory. Otherwise one of them can remove a label that
@@ -508,7 +512,7 @@ pr-guard cleanup --config /etc/pr-guard/config.toml [--unstarted-max-age-seconds
 ```
 
 The command is for the operator. It is not an MCP tool, and no client can run it
-through pr-guard. It needs `[forge]` with `kind = "forgejo"`, the read token,
+through pr-guard. It needs `[forge]` with `kind = "forgejo"` or `kind = "github"`, the read token,
 `state_dir`, `workspace_dir` and `principal`, Linux or macOS, and the account of
 the MCP server. There is no force or discard option. When `delete_landed_branch = true`
 and `forge.write_token` is set, `cleanup` lazily reads `write_token` on the first
@@ -697,9 +701,10 @@ backend process, and the cursor is all that the next one needs.
   reports the current result of each check name, the oldest first. A check without
   `run` and `attempt` there gives no event. Neither does a result that a newer one
   replaced before a read saw it, for example after a rerun.
-- On GitHub, a wait without `until` is refused with `backend_unavailable`: the backend
-  cannot read runs and attempts there. With `until`, it gives no cursor, so `after`
-  above 0 is refused with `unknown_cursor`.
+- On GitHub, a wait without `until` is refused with `backend_unavailable`: GitHub status
+  IDs are not ordered by completion time, so stateless `ci_completed` cursors are not
+  supported there. With `until: "settled"`, it gives no cursor, so `after` above 0 is
+  refused with `unknown_cursor`.
 - Forgejo writes no new entry if a check ends again with the same state and text as
   before, for example skipped twice. Such a job gives no event.
 - A job that ends late writes a new status entry, so it comes after every cursor that
@@ -803,8 +808,9 @@ permission to merge.
 - A hold of another owner changes nothing here: with nothing else running, the step is
   `ask_maintainer`. If pr-guard cannot read the label of the own hold and its history,
   only `refresh`, `fix_checks` and `address_review` still appear.
-- On GitHub, `release_hold` does not occur. `workflow_status` reads no holds and no
-  labels there, so a pull request with a label that holds it can get `ask_maintainer`.
+- On GitHub, `release_hold` occurs when `forge.hold_label` is configured. Without it,
+  `workflow_status` reads no holds and no labels, so a pull request with a label that
+  holds it can get `ask_maintainer`.
 
 `next_step` is absent for a closed or merged pull request, and if pr-guard cannot read all
 reviews and checks. On GitHub, it is also absent while GitHub computes whether there is a
@@ -873,9 +879,10 @@ commit statuses. For GitHub, also read [its rules](#results-on-github).
 
 ### Runs and log excerpts
 
-On Forgejo, `ci_status` also reads the runs behind the results. `run` is the ID of the
-run in the API of Forgejo, not the number in its web address. `attempt` counts the
-tries of one job. A check has both only if all of this holds, and neither otherwise:
+Both Forgejo Actions and GitHub Actions provide `run`, `attempt`, and `excerpt` in
+`ci_status`. On Forgejo, `run` is the ID of the run in the API of Forgejo, not the
+number in its web address. `attempt` counts the tries of one job. A check on Forgejo
+has both only if all of this holds, and neither otherwise:
 
 - Forgejo Actions wrote the result, and the result names the run and the job.
 - The run is of this pull request and this head.
@@ -884,10 +891,14 @@ tries of one job. A check has both only if all of this holds, and neither otherw
   `failure` commit status even if its description text differs from "Has been
   cancelled" (keeping `conclusion` as `failure`). Attempt 2 or later stays strict.
 
-So a result from another program or from a `push` run has no `run`. A run that a
-closing started under `pull_request_target` has none either. Forgejo writes no new
-result for a run that ends like the last one, for example skipped again. `run` then
+So on Forgejo a result from another program or from a `push` run has no `run`. A run
+that a closing started under `pull_request_target` has none either. Forgejo writes no
+new result for a run that ends like the last one, for example skipped again. `run` then
 names the earlier run.
+
+On GitHub, `ci_status` reads the workflow run and attempt jobs for the matching run
+and downloads logs via a bounded `302` redirect without forwarding API authorization
+headers.
 
 An `excerpt` is the end of the log of that attempt, for a check with a `run` and the
 `conclusion` `failure` or `canceled`. At most 5 logs are read: required names first, and
@@ -897,7 +908,7 @@ than 1 MiB has no excerpt. A note replaces a log with terminal codes other than 
 
 All of these reads together have at most one minute. A read that fails leaves the
 fields out and changes no `conclusion`. The token needs no more than it needs for the
-results. GitHub gives none of the three fields yet.
+results.
 
 ### Results on GitHub
 

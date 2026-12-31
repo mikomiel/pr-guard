@@ -14,7 +14,7 @@ you write, the backend, does the work and decides what is allowed.
 for Forgejo (version 17 or later) and GitHub, and an
 [example for GitHub](https://github.com/mikomiel/pr-guard/blob/main/examples/gh-backend/README.md).
 They only read, except that the built-in one can work in its own workspaces, publish from
-them to Forgejo, bring in the target branch and put its pull requests on hold. Nothing that is included merges a pull
+them, bring in the target branch and put its pull requests on hold on Forgejo and GitHub. Nothing that is included merges a pull
 request. Without a backend, every answer is example data.
 
 ## Do you need it?
@@ -39,7 +39,7 @@ the client, or the agent can go around pr-guard.
   repeats a write. If a result is uncertain, the client decides what to do.
 - **Experimental:** a
   [built-in backend](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md#built-in-backend)
-  reads pull requests and checks from Forgejo or GitHub. For Forgejo repositories it
+  reads pull requests and checks from Forgejo or GitHub. For Forgejo and GitHub repositories it
   also creates, lists, claims, previews, retires and cleans up landed workspaces,
   publishes from them, refreshes them and holds their pull requests. It keeps a merge
   conflict in the workspace until you complete or abort the merge. See the
@@ -54,10 +54,10 @@ gets an independent AI review and the required checks.
 
 | Group | Tools | Availability |
 | --- | --- | --- |
-| Read (6) | `lanes`, `status`, `publish_requirements`, `workflow_status`, `ci_status`, `wait_event` | Always (synthetic example without `--backend` or `--config`). `lanes` supports `holder`/`compact`; `ci_status` supports `compact`/`include_excerpts`. |
-| Workspace (4) | `prepare`, `claim`, `preview`, `retire` | External `--backend`, or Forgejo `--config`. |
-| Push (3) | `publish`, `refresh`, `resolve` | External `--backend`, or Forgejo `--config` when at least one repository sets `secret_scan`. |
-| Hold (2) | `hold`, `release_hold` | External `--backend`, or Forgejo `--config` when `forge.hold_label` is configured. |
+| Read (6) | `lanes`, `status`, `publish_requirements`, `workflow_status`, `ci_status`, `wait_event` | Always (synthetic example without `--backend` or `--config`). `lanes` supports `holder`/`compact`; `ci_status` supports `compact`/`include_excerpts`; on GitHub, `wait_event` supports `until: "settled"` only. |
+| Workspace (4) | `prepare`, `claim`, `preview`, `retire` | External `--backend`, or Forgejo/GitHub `--config`. |
+| Push (3) | `publish`, `refresh`, `resolve` | External `--backend`, or Forgejo/GitHub `--config` when at least one repository sets `secret_scan` (requires `write_token`). |
+| Hold (2) | `hold`, `release_hold` | External `--backend`, or Forgejo/GitHub `--config` when `forge.hold_label` is configured (requires `write_token`). |
 
 ## Install
 
