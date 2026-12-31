@@ -100,7 +100,7 @@ func remoteTip(ctx context.Context, cfg *config.Config, repository config.Reposi
 		tellCtx(ctx, "cannot read the token")
 		return "", none
 	}
-	remote := workspace.Remote{Alias: repository.Alias, URL: workspace.CloneURL(cfg.Forge.URL, repository.Repository),
+	remote := workspace.Remote{Alias: repository.Alias, URL: cloneURLCtx(ctx, cfg.Forge.URL, repository.Repository),
 		Branch: repository.TargetBranch, Token: token}
 	tip, _, err := remote.Tip(ctx, git, view.Clone, workspace.Branch(view.Handle), limit)
 	if err != nil {
