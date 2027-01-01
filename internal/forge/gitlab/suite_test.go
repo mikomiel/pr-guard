@@ -6,8 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 
 func TestSuite(t *testing.T) {
 	forgetest.TestReader(t, suiteReader)
+	forgetest.TestWriter(t, suiteWriter)
 }
 
 var mrStates = map[string]string{
@@ -158,4 +161,158 @@ func suiteReader(t *testing.T, c forgetest.Case) (forge.Reader, forgetest.Server
 		t.Fatal(err)
 	}
 	return client, forgetest.Server{Address: server.URL, FlatReviews: true}
+}
+
+func suiteWriter(t *testing.T, c forgetest.Case) (forge.Writer, forgetest.Server) {
+	const root = "/api/v4/projects/o%2Fr"
+	names := []string{forgetest.KeepLabel, forgetest.OldLabel, forgetest.NewLabel, forgetest.LateLabel}
+	var mu sync.Mutex
+	on, writes, title, body, bad := []int{1, 2}, 0, "old", "", false
+	var comments []string
+	pullJSON := func(ti, b string, lblIDs []int) string {
+		raw, _ := json.Marshal(b)
+		lbls := make([]string, len(lblIDs))
+		for i, id := range lblIDs {
+			lbls[i] = names[id-1]
+		}
+		lblJSON, _ := json.Marshal(lbls)
+		return fmt.Sprintf(`{"iid":7,"draft":false,"source_branch":%q,"target_branch":%q,"source_project_id":42,"target_project_id":42,"title":%q,"description":%s,"labels":%s}`,
+			forgetest.Head, forgetest.Base, ti, raw, lblJSON)
+	}
+	page := func(rw http.ResponseWriter, r *http.Request, ids []int) {
+		n, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		rows := make([]string, len(ids))
+		for i, id := range ids {
+			rows[i] = fmt.Sprintf(`{"id":%d,"name":%q}`, id, names[id-1])
+		}
+		rw.Header().Set("X-Total", strconv.Itoa(len(rows)))
+		if 2*n < len(rows) {
+			rw.Header().Set("X-Next-Page", strconv.Itoa(n+1))
+		}
+		io.WriteString(rw, "["+strings.Join(rows[min(2*(n-1), len(rows)):min(2*n, len(rows))], ",")+"]")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		want := map[bool]string{true: forgetest.ReadToken, false: forgetest.WriteToken}[r.Method == http.MethodGet]
+		if r.Header.Get("PRIVATE-TOKEN") != want || r.Header.Get("Accept") != "application/json" || r.Header.Get("User-Agent") != "pr-guard" {
+			t.Errorf("%s %s: unexpected headers", r.Method, r.URL.EscapedPath())
+		}
+		path := r.URL.EscapedPath()
+		if r.Method == http.MethodGet {
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case bad:
+				io.WriteString(rw, "{")
+			case path == root:
+				io.WriteString(rw, `{"id":42,"path_with_namespace":"o/r"}`)
+			case path == root+"/merge_requests/7":
+				io.WriteString(rw, pullJSON(title, body, on))
+			case path == root+"/labels":
+				page(rw, r, []int{1, 2, 3, 4})
+			case path == root+"/merge_requests/7/notes/9" && len(comments) > 0:
+				raw, _ := json.Marshal(comments[len(comments)-1])
+				fmt.Fprintf(rw, `{"id":9,"body":%s,"system":false}`, raw)
+			default:
+				rw.WriteHeader(http.StatusNotFound)
+			}
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		writes++
+		mu.Unlock()
+		if c.Stall != nil {
+			c.Stall()
+		}
+		if c.Fault == forgetest.LostRequest {
+			panic(http.ErrAbortHandler)
+		}
+		code, reply := http.StatusOK, pullJSON(forgetest.Title, forgetest.Body, on)
+		switch {
+		case r.Method == http.MethodPost && path == root+"/merge_requests":
+			code = http.StatusCreated
+		case r.Method == http.MethodPost && path == root+"/merge_requests/7/notes":
+			code, reply = http.StatusCreated, `{"id":9}`
+		}
+		mu.Lock()
+		if c.Fault != forgetest.Ignored {
+			switch {
+			case c.Fault == forgetest.Unreadable:
+				bad = true
+			case c.Fault == forgetest.TitleOnly:
+				title, body = forgetest.Title, "old"
+			case c.Fault == forgetest.BodyOnly:
+				title, body = "old", forgetest.Body
+			case path == root+"/merge_requests/7/notes":
+				var in struct {
+					Body string `json:"body"`
+				}
+				_ = json.Unmarshal(raw, &in)
+				comments = append(comments, in.Body)
+			case r.Method == http.MethodPut && path == root+"/merge_requests/7":
+				var in struct {
+					Title        *string `json:"title"`
+					Description  *string `json:"description"`
+					AddLabels    string  `json:"add_labels"`
+					RemoveLabels string  `json:"remove_labels"`
+				}
+				_ = json.Unmarshal(raw, &in)
+				if in.AddLabels != "" || in.RemoveLabels != "" {
+					if !slices.Contains(on, 4) {
+						on = append(on, 4)
+					}
+					if i := slices.Index(names, in.AddLabels); i >= 0 && !slices.Contains(on, i+1) {
+						on = append(on, i+1)
+					}
+					if in.RemoveLabels != "" {
+						on = slices.DeleteFunc(on, func(id int) bool { return names[id-1] == in.RemoveLabels })
+					}
+				} else {
+					if in.Title != nil {
+						title = *in.Title
+					}
+					if in.Description != nil {
+						body = *in.Description
+					}
+				}
+			default:
+				title, body = forgetest.Title, forgetest.Body
+			}
+		}
+		mu.Unlock()
+		if c.Fault == forgetest.LostReply {
+			panic(http.ErrAbortHandler)
+		}
+		if s := map[forgetest.Fault]int{forgetest.Missing: 404, forgetest.Denied: 403, forgetest.Refused: 422, forgetest.ServerError: 500, forgetest.Redirect: 307}[c.Fault]; s != 0 {
+			code, reply = s, forgetest.Text
+			if c.Fault == forgetest.Redirect {
+				rw.Header().Set("Location", c.Redirect)
+			}
+		}
+		rw.WriteHeader(code)
+		io.WriteString(rw, reply)
+	}))
+	t.Cleanup(srv.Close)
+	client, err := New(srv.URL, forgetest.ReadToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := NewWriter(client, forgetest.WriteToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w, forgetest.Server{
+		Address:  srv.URL,
+		Writes:   func() int { mu.Lock(); defer mu.Unlock(); return writes },
+		Comments: func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(comments) },
+		Labels: func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			out := make([]string, len(on))
+			for i, id := range on {
+				out[i] = names[id-1]
+			}
+			return out
+		},
+	}
 }
