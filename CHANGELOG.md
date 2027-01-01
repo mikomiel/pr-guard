@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.15.0](https://github.com/mikomiel/pr-guard/compare/v0.14.1...v0.15.0) (2027-01-01)
+
+
+### Features
+
+* **backend:** split a long review text into more findings ([#437](https://github.com/mikomiel/pr-guard/issues/437)) ([a800d8c](https://github.com/mikomiel/pr-guard/commit/a800d8c3d357459e5bdb7cf0904deafec2cef229))
+* **gitlab:** add GitLab client, nested path encoding, Probe, and pagination ([#431](https://github.com/mikomiel/pr-guard/issues/431)) ([76436b1](https://github.com/mikomiel/pr-guard/commit/76436b1368ee67454c8c7cff326f949cebe03796))
+* **gitlab:** add HistoryReader for merge request label history ([#438](https://github.com/mikomiel/pr-guard/issues/438)) ([6038d42](https://github.com/mikomiel/pr-guard/commit/6038d42a49dd61d05761fe7e9885ffdb041ffeb2))
+* **gitlab:** add Pull, Pulls, and PullsInto with stale-head guard ([#435](https://github.com/mikomiel/pr-guard/issues/435)) ([66544aa](https://github.com/mikomiel/pr-guard/commit/66544aa0bae96490004a208a4460257ac8a89fe4))
+* **gitlab:** add Reviews reader for reviewers and merge request notes ([#436](https://github.com/mikomiel/pr-guard/issues/436)) ([b34f2d7](https://github.com/mikomiel/pr-guard/commit/b34f2d7a7c742178bd4ea0f4c846776e130db6a3))
+* **gitlab:** add Statuses reader and allow_failure tests ([#434](https://github.com/mikomiel/pr-guard/issues/434)) ([e2eae83](https://github.com/mikomiel/pr-guard/commit/e2eae839cd8044526b729a766b3b59297c1ab428))
+* **gitlab:** add Writer and forgetest.TestWriter suite ([#444](https://github.com/mikomiel/pr-guard/issues/444)) ([b65b39a](https://github.com/mikomiel/pr-guard/commit/b65b39a017a80dcdac0338b42dd924dfdb75e3e9))
+* **gitlab:** enable writes in forge, open, config, and cli ([#447](https://github.com/mikomiel/pr-guard/issues/447)) ([dc5a05b](https://github.com/mikomiel/pr-guard/commit/dc5a05bd8537ece061946bb0f71d32913e69b571))
+* **gitlab:** register read-only gitlab forge kind in open, config, and cli ([#443](https://github.com/mikomiel/pr-guard/issues/443)) ([766df37](https://github.com/mikomiel/pr-guard/commit/766df375c1140c663d02575b96e98c658597f2cd))
+
+
+### Bug Fixes
+
+* **tls,wait:** forward CA env to backend/git and refresh token.file on 401 ([#450](https://github.com/mikomiel/pr-guard/issues/450)) ([6b65896](https://github.com/mikomiel/pr-guard/commit/6b65896a1d94d02c8fd95a8da7f0e1a0bc99af25)), refs [#439](https://github.com/mikomiel/pr-guard/issues/439)
+
 ## [0.14.1](https://github.com/mikomiel/pr-guard/compare/v0.14.0...v0.14.1) (2026-12-31)
 
 
