@@ -134,6 +134,11 @@ type Server struct {
 	// has no such total. The suite then skips that test. A fake of a reader sets
 	// it.
 	Whole bool
+	// FlatReviews says that the forge exposes per-reviewer current states and
+	// standalone comments rather than bundled historical reviews, line-comment
+	// counts, or team review requests. TestReader uses a flat review set and
+	// skips the bundled line-comments subtest.
+	FlatReviews bool
 }
 
 var entries = []forge.Status{
@@ -155,6 +160,21 @@ var reviews = []forge.Review{
 	{State: forge.ReviewComment, Body: "of no commit"},
 	{State: forge.ReviewRequested, Author: 5},
 	{State: forge.ReviewRequested},
+}
+
+// flatReviews has each kind of review for a forge with FlatReviews:
+// standalone comments (with and without a commit), one current verdict per
+// author (including a dismissed revocation), and user review requests. Both
+// comments and reviewers fill multiple pages of two.
+var flatReviews = []forge.Review{
+	{State: forge.ReviewComment, Commit: Commit, Author: 1, Body: "diff 1"},
+	{State: forge.ReviewComment, Author: 2, Body: "of no commit"},
+	{State: forge.ReviewComment, Commit: Commit, Author: 3, Body: "diff 2"},
+	{State: forge.ReviewChangesRequested, Commit: Commit, Author: 1},
+	{State: forge.ReviewApproved, Commit: Commit, Author: 2},
+	{State: forge.ReviewApproved, Commit: Commit, Author: 3, Dismissed: true},
+	{State: forge.ReviewRequested, Author: 4},
+	{State: forge.ReviewRequested, Author: 5},
 }
 
 // pulls fill several pages of two. A driver that keeps a repeated page gets the
@@ -241,6 +261,11 @@ func newest(entries []forge.Status) map[string]forge.Status {
 
 // TestReader tests the reader that open makes for a fake.
 func TestReader(t *testing.T, open func(*testing.T, Case) (forge.Reader, Server)) {
+	_, caps := open(t, Case{})
+	reviewFixture := reviews
+	if caps.FlatReviews {
+		reviewFixture = flatReviews
+	}
 	pull := func(ctx context.Context, r forge.Reader) (bool, error) {
 		got, err := r.Pull(ctx, Repo, Number)
 		return got == forge.Pull{}, err
@@ -268,7 +293,7 @@ func TestReader(t *testing.T, open func(*testing.T, Case) (forge.Reader, Server)
 	fails := func(t *testing.T, fault Fault, read func(context.Context, forge.Reader) (bool, error), want ...error) {
 		t.Helper()
 		redirect := elsewhere(t)
-		r, s := open(t, Case{Fault: fault, Entries: entries, Reviews: reviews, Pulls: pulls, Redirect: redirect})
+		r, s := open(t, Case{Fault: fault, Entries: entries, Reviews: reviewFixture, Pulls: pulls, Redirect: redirect})
 		empty, err := read(deadline(t), r)
 		if !empty {
 			t.Error("a part of an answer with an error")
@@ -390,7 +415,11 @@ func TestReader(t *testing.T, open func(*testing.T, Case) (forge.Reader, Server)
 			}
 		})
 	}
-	for name, sent := range map[string][]forge.Review{"no reviews": nil, "all kinds": reviews, "line comments": lines} {
+	reviewCases := map[string][]forge.Review{"no reviews": nil, "all kinds": reviewFixture}
+	if !caps.FlatReviews {
+		reviewCases["line comments"] = lines
+	}
+	for name, sent := range reviewCases {
 		t.Run("reviews/"+name, func(t *testing.T) {
 			r, _ := open(t, Case{Reviews: sent})
 			got, err := r.Reviews(t.Context(), Repo, Number)
@@ -400,14 +429,22 @@ func TestReader(t *testing.T, open func(*testing.T, Case) (forge.Reader, Server)
 		})
 	}
 	t.Run("reviews/unknown state", func(t *testing.T) {
-		r, s := open(t, Case{Reviews: append(slices.Clone(reviews), forge.Review{State: UnknownState, Commit: Commit})})
+		unknownReview := forge.Review{State: UnknownState, Commit: Commit}
+		if caps.FlatReviews {
+			unknownReview.Author = 9
+		}
+		r, s := open(t, Case{Reviews: append(slices.Clone(reviewFixture), unknownReview)})
 		got, err := r.Reviews(t.Context(), Repo, Number)
 		if got != nil {
 			t.Errorf("reviews %+v with an unknown one", got)
 		}
 		check(t, s, err, forge.ErrInvalid)
 	})
-	for name, sent := range map[string][]forge.Review{"reviews": reviews, "line comments": lines} {
+	reviewFaultCases := map[string][]forge.Review{"reviews": reviewFixture}
+	if !caps.FlatReviews {
+		reviewFaultCases["line comments"] = lines
+	}
+	for name, sent := range reviewFaultCases {
 		for _, fault := range []Fault{MissingPage, FailedPage, RepeatedPage, MovingTotal} {
 			t.Run(name+"/"+fault.String(), func(t *testing.T) {
 				r, s := open(t, Case{Fault: fault, Reviews: sent})
