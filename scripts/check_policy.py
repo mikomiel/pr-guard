@@ -106,7 +106,7 @@ assert advance.count("persist-credentials: false") == 1 and "mode: advance" in a
 assert "      name: exactmerge-advance\n" in advance
 assert "permissions:\n  contents: read\n\n" in advance and advance.count("permissions:") == 1
 
-# ci.yml uses the earlier repository name until the product repository is renamed. Both names are one commit.
+# Only the gate workflows use the new repository name until the product repository is renamed. Both names are one commit.
 revision = re.compile(r"mikomiel/(?:exactmerge|merge-guard)(?:/actions/[\w-]+)?@(\S+)")
 engine_head = Path(".policy-engine/.git/HEAD").read_text().strip()
 for name in ("ci.yml", "release.yml", "release-archives.yml", rules.review_workflow, rules.merge_workflow,
