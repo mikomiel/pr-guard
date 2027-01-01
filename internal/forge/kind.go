@@ -32,7 +32,7 @@ func CheckKind(kind string) error {
 
 // CanWrite reports whether pr-guard can change something on a forge of this
 // kind. The Git clone and push code is made only for such a forge.
-func CanWrite(kind string) bool { return kind == Forgejo || kind == GitHub }
+func CanWrite(kind string) bool { return kind == Forgejo || kind == GitHub || kind == GitLab }
 
 // CheckAddress returns nil if address can be the web address of a forge of this
 // kind. Its error completes a sentence, and does not repeat address.

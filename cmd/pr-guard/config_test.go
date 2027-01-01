@@ -105,6 +105,16 @@ alias = "sample"
 repository = "owner/name"
 secret_scan = "off"
 `
+	const gitlab = `version = 1
+[forge]
+kind = "gitlab"
+url = "https://gitlab.example"
+token = { file = "/etc/pr-guard/token" }
+[[repositories]]
+alias = "sample"
+repository = "group/subgroup/project"
+secret_scan = "off"
+`
 	for name, tc := range map[string]struct {
 		content string
 		pushes  int
@@ -117,6 +127,8 @@ secret_scan = "off"
 		"hold label":       {strings.Replace(head, "[[repositories]]", "hold_label = \"hold\"\n[[repositories]]", 1), 0, 1, true},
 		"github":           {github, 1, 0, true},
 		"github with hold": {strings.Replace(github, "[[repositories]]", "hold_label = \"hold\"\n[[repositories]]", 1), 1, 1, true},
+		"gitlab":           {gitlab, 1, 0, true},
+		"gitlab with hold": {strings.Replace(gitlab, "[[repositories]]", "hold_label = \"hold\"\n[[repositories]]", 1), 1, 1, true},
 	} {
 		path := configFile(t)
 		if err := os.WriteFile(path, []byte(tc.content), 0o600); err != nil {
@@ -154,25 +166,27 @@ secret_scan = "off"
 	if code != 3 || out.Len() != 0 || !strings.HasPrefix(diag.String(), "pr-guard: ") || strings.Contains(diag.String(), helpHint) {
 		t.Errorf("mcp unusable: exit %d, stdout %q, stderr %q", code, out.String(), diag.String())
 	}
-	// mcp --config with github (secret_scan = "off", no hold_label) advertises reads plus workspace and push tools.
-	ghPath := configFile(t)
-	if err := os.WriteFile(ghPath, []byte(github), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "mcp", "--config", ghPath)
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "example", Version: "1"}, nil).Connect(t.Context(), &mcp.CommandTransport{Command: cmd}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cs.Close()
-	list, err := cs.ListTools(t.Context(), nil)
-	if err != nil || len(list.Tools) != len(cases)+7 {
-		t.Fatalf("github mcp tools: %+v, %v", list, err)
-	}
-	for _, tool := range list.Tools {
-		if !knownRead(contract.Operation(tool.Name)) &&
-			!slices.Contains([]string{"prepare", "claim", "preview", "retire", "publish", "refresh", "resolve"}, tool.Name) {
-			t.Errorf("unexpected github tool %s", tool.Name)
+	// mcp --config with github or gitlab (secret_scan = "off", no hold_label) advertises reads plus workspace and push tools.
+	for forgeName, content := range map[string]string{"github": github, "gitlab": gitlab} {
+		cfgPath := configFile(t)
+		if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "mcp", "--config", cfgPath)
+		cs, err := mcp.NewClient(&mcp.Implementation{Name: "example", Version: "1"}, nil).Connect(t.Context(), &mcp.CommandTransport{Command: cmd}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, err := cs.ListTools(t.Context(), nil)
+		cs.Close()
+		if err != nil || len(list.Tools) != len(cases)+7 {
+			t.Fatalf("%s mcp tools: %+v, %v", forgeName, list, err)
+		}
+		for _, tool := range list.Tools {
+			if !knownRead(contract.Operation(tool.Name)) &&
+				!slices.Contains([]string{"prepare", "claim", "preview", "retire", "publish", "refresh", "resolve"}, tool.Name) {
+				t.Errorf("unexpected %s tool %s", forgeName, tool.Name)
+			}
 		}
 	}
 	// Hold label path/percent checks through config check and doctor.
