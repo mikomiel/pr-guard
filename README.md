@@ -7,14 +7,14 @@ pr-guard is an MCP server and command line tool that stands between a coding age
 and your pull requests. The agent gets a fixed set of typed tools. A program that
 you write, the backend, does the work and decides what is allowed.
 
-**[Quick start](https://github.com/mikomiel/pr-guard/blob/main/docs/quick-start.md):** read your own Forgejo or GitHub pull requests in a few minutes.
+**[Quick start](https://github.com/mikomiel/pr-guard/blob/main/docs/quick-start.md):** read your own Forgejo, GitHub, or GitLab pull/merge requests in a few minutes.
 
 **Preview.** Two included backends read a real forge: an experimental
 [built-in one](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md#built-in-backend)
-for Forgejo (version 17 or later) and GitHub, and an
+for Forgejo (version 17 or later), GitHub, and GitLab, and an
 [example for GitHub](https://github.com/mikomiel/pr-guard/blob/main/examples/gh-backend/README.md).
 They only read, except that the built-in one can work in its own workspaces, publish from
-them, bring in the target branch and put its pull requests on hold on Forgejo and GitHub. Nothing that is included merges a pull
+them, bring in the target branch and put its pull/merge requests on hold on Forgejo, GitHub, and GitLab. Nothing that is included merges a pull
 request. Without a backend, every answer is example data.
 
 ## Do you need it?
@@ -39,9 +39,9 @@ the client, or the agent can go around pr-guard.
   repeats a write. If a result is uncertain, the client decides what to do.
 - **Experimental:** a
   [built-in backend](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md#built-in-backend)
-  reads pull requests and checks from Forgejo or GitHub. For Forgejo and GitHub repositories it
+  reads pull/merge requests and checks from Forgejo, GitHub, or GitLab. For Forgejo, GitHub, and GitLab repositories it
   also creates, lists, claims, previews, retires and cleans up landed workspaces,
-  publishes from them, refreshes them and holds their pull requests. It keeps a merge
+  publishes from them, refreshes them and holds their pull/merge requests. It keeps a merge
   conflict in the workspace until you complete or abort the merge. See the
   [known limits](https://github.com/mikomiel/pr-guard/blob/main/docs/cli.md#built-in-backend)
   and [what it protects and what it does not](https://github.com/mikomiel/pr-guard/blob/main/docs/design/built-in-backend-trust.md)
@@ -54,10 +54,10 @@ gets an independent AI review and the required checks.
 
 | Group | Tools | Availability |
 | --- | --- | --- |
-| Read (6) | `lanes`, `status`, `publish_requirements`, `workflow_status`, `ci_status`, `wait_event` | Always (synthetic example without `--backend` or `--config`). `lanes` supports `holder`/`compact`; `ci_status` supports `compact`/`include_excerpts`; on GitHub, `wait_event` supports `until: "settled"` only. |
-| Workspace (4) | `prepare`, `claim`, `preview`, `retire` | External `--backend`, or Forgejo/GitHub `--config`. |
-| Push (3) | `publish`, `refresh`, `resolve` | External `--backend`, or Forgejo/GitHub `--config` when at least one repository sets `secret_scan` (requires `write_token`). |
-| Hold (2) | `hold`, `release_hold` | External `--backend`, or Forgejo/GitHub `--config` when `forge.hold_label` is configured (requires `write_token`). |
+| Read (6) | `lanes`, `status`, `publish_requirements`, `workflow_status`, `ci_status`, `wait_event` | Always (synthetic example without `--backend` or `--config`). `lanes` supports `holder`/`compact`; `ci_status` supports `compact`/`include_excerpts`; on GitHub and GitLab, `wait_event` supports `until: "settled"` only. |
+| Workspace (4) | `prepare`, `claim`, `preview`, `retire` | External `--backend`, or Forgejo/GitHub/GitLab `--config`. |
+| Push (3) | `publish`, `refresh`, `resolve` | External `--backend`, or Forgejo/GitHub/GitLab `--config` when at least one repository sets `secret_scan` (requires `write_token`). |
+| Hold (2) | `hold`, `release_hold` | External `--backend`, or Forgejo/GitHub/GitLab `--config` when `forge.hold_label` is configured (requires `write_token`). |
 
 ## Install
 

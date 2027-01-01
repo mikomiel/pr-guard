@@ -1,7 +1,7 @@
 # Quick start
 
 In a few minutes your coding agent reads the state and the check results of your real
-pull requests, on Forgejo 17 or later or on github.com. It needs Linux or macOS. The
+pull or merge requests, on Forgejo 17 or later, on github.com, or on GitLab. It needs Linux or macOS. The
 built-in backend that does this is experimental.
 
 **Before you give it a token:** an agent that runs as your account can read the token
@@ -10,7 +10,9 @@ file and go around pr-guard. Read
 
 ## 1. Install
 
-You need pr-guard 0.13.0 or later. With `uv` (no Go toolchain needed):
+For Forgejo and GitHub you need pr-guard 0.13.0 or later. GitLab support is not yet in
+a published release (the latest release in `CHANGELOG.md` is `0.14.1`), so build from
+`main` until the next release is published. With `uv` (no Go toolchain needed):
 
 ```sh
 uv tool install mm-pr-guard
@@ -35,6 +37,10 @@ and where Go puts the binary.
   to public repositories.
 - **GitHub, private repository:** a classic token with the scope `repo`. It can also
   write, so protect it. [Why not a fine-grained one](configuration.md#github).
+- **GitLab:** a Personal, Project, or Group Access Token with the scopes `read_api` and
+  `read_repository`, and Reporter role or higher (on GitLab CE 19.6.4 `read_api`
+  already grants `:download_code`, while `read_repository` keeps Git-over-HTTP fetch
+  working across versions and policies). See [GitLab](configuration.md#gitlab).
 
 Make a private file for it:
 
@@ -75,6 +81,10 @@ For GitHub, change these two lines of the file:
 kind = "github"
 url = "https://github.com"
 ```
+
+For GitLab, set `kind = "gitlab"`, set `url` to your GitLab server address (for example
+`https://gitlab.example`, including any subpath prefix), and set `repository` to the
+project path (including nested groups such as `group/subgroup/project`).
 
 Check the file:
 
@@ -136,12 +146,12 @@ checks of your pull request with the pr-guard `ci_status` tool.
 
 ## What does not work yet
 
-On GitHub, `wait_event` works only with `"until":"settled"`, see
+On GitHub and GitLab, `wait_event` works only with `"until":"settled"`, see
 [waiting](workspaces.md#waiting).
 
-With this configuration the backend only reads. For Forgejo and GitHub repositories it can also make
+With this configuration the backend only reads. For Forgejo, GitHub, and GitLab repositories it can also make
 separate working directories for agents, see [workspaces](workspaces.md#workspaces),
-[publish](workspaces.md#publish) from them, [hold](workspaces.md#holds) their pull requests and
+[publish](workspaces.md#publish) from them, [hold](workspaces.md#holds) their pull/merge requests and
 [retire](workspaces.md#retire) them. That needs more settings, and to publish and to hold also a
 second token with write access: see the
 [complete example](workspaces.md#publish).

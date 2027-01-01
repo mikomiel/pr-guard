@@ -15,9 +15,9 @@ makes a connection the holder of one, `preview` [reports its changes](#preview-t
 [brings in the target branch](#refresh), `resolve` [ends a held conflict](#resolve) and
 `retire` [removes it](#retire).
 
-- `prepare` needs [`[forge]`](configuration.md#forge) with `kind = "forgejo"` or
-  `kind = "github"`, `state_dir`, `workspace_dir` and `principal`. It fetches with the
-  read token (see [GitHub](configuration.md#github) for GitHub token permissions).
+- `prepare` needs [`[forge]`](configuration.md#forge) with `kind = "forgejo"`,
+  `kind = "github"`, or `kind = "gitlab"`, `state_dir`, `workspace_dir` and `principal`. It fetches with the
+  read token (see [GitHub](configuration.md#github) and [GitLab](configuration.md#gitlab) for token permissions).
   With `mcp`, `git` must be in `/usr/local/bin`, `/usr/bin` or `/bin`.
 - `claim` and `lanes` need `state_dir` and `principal`. Without `state_dir`, `lanes`
   lists no workspace. With `state_dir` and no `principal`, `lanes` and therefore
@@ -52,7 +52,7 @@ Each workspace counts against `max_workspaces`, also an `unresolved` one, which 
 failed `prepare` can leave. At the limit, [retire](#retire) a workspace or raise the
 value. `retire` does not end an unfinished preparation.
 
-With `kind = "forgejo"` or `kind = "github"`, when `prepare` or `claim` answers `backend_unavailable` or an
+With `kind = "forgejo"`, `kind = "github"`, or `kind = "gitlab"`, when `prepare` or `claim` answers `backend_unavailable` or an
 uncertain result, the backend writes a line that starts with `pr-guard: backend:` to its
 stderr, without paths, addresses or tokens. `mcp` and `read` discard it. `doctor` shows
 it for `lanes`, but does not send `prepare`. To see the line for `prepare`, send the
@@ -264,7 +264,7 @@ branch, and the text command.
 
 #### Holds
 
-[`hold` and `release_hold`](contract.md#holds) work on Forgejo and GitHub with
+[`hold` and `release_hold`](contract.md#holds) work on Forgejo, GitHub, and GitLab with
 [`forge.hold_label`](configuration.md#forge). They need what `preview` needs and a
 [`forge.write_token`](configuration.md#forge). Without one of these they are refused with
 `backend_unavailable`.
@@ -273,7 +273,10 @@ branch, and the text command.
   A label whose name has a `%` or a `.` or `..` part, or an exclusive label with a `/`,
   is refused. On GitHub, any label name containing `/` (or `%`, or equal to `.` or `..`)
   is refused because removal uses the label as a URL path segment. See
-  [GitHub](configuration.md#github) for the required `Issues` token permissions.
+  [GitHub](configuration.md#github) for the required `Issues` token permissions. On
+  GitLab, project and ancestor-group labels are read (`include_ancestor_groups=true`),
+  and label names containing `,` or `::` are refused fail-closed at runtime (see
+  [GitLab](configuration.md#gitlab)).
 - pr-guard records each hold, with its owner and an ID that it never uses again, below
   [`state_dir`](configuration.md#state-directory). Every installation that writes with one account of
   the forge must share this directory. Otherwise one of them can remove a label that
@@ -512,7 +515,7 @@ pr-guard cleanup --config /etc/pr-guard/config.toml [--unstarted-max-age-seconds
 ```
 
 The command is for the operator. It is not an MCP tool, and no client can run it
-through pr-guard. It needs `[forge]` with `kind = "forgejo"` or `kind = "github"`, the read token,
+through pr-guard. It needs `[forge]` with `kind = "forgejo"`, `kind = "github"`, or `kind = "gitlab"`, the read token,
 `state_dir`, `workspace_dir` and `principal`, Linux or macOS, and the account of
 the MCP server. There is no force or discard option. When `delete_landed_branch = true`
 and `forge.write_token` is set, `cleanup` lazily reads `write_token` on the first
@@ -701,10 +704,10 @@ backend process, and the cursor is all that the next one needs.
   reports the current result of each check name, the oldest first. A check without
   `run` and `attempt` there gives no event. Neither does a result that a newer one
   replaced before a read saw it, for example after a rerun.
-- On GitHub, a wait without `until` is refused with `backend_unavailable`: GitHub status
-  IDs are not ordered by completion time, so stateless `ci_completed` cursors are not
-  supported there. With `until: "settled"`, it gives no cursor, so `after` above 0 is
-  refused with `unknown_cursor`.
+- On GitHub and GitLab, a wait without `until` is refused with `backend_unavailable`:
+  status IDs are not ordered by completion time, so stateless `ci_completed` cursors are
+  not supported there. With `until: "settled"`, they give no cursor, so `after` above 0
+  is refused with `unknown_cursor`.
 - Forgejo writes no new entry if a check ends again with the same state and text as
   before, for example skipped twice. Such a job gives no event.
 - A job that ends late writes a new status entry, so it comes after every cursor that
@@ -764,6 +767,13 @@ GitHub can name the current head for an approval of an earlier one, if only the 
 branch was merged since. It does not say what a dismissed review was. GitHub dismisses
 no comment review, so pr-guard takes it for an approval or a change request.
 
+On GitLab, `/reviewers` returns each reviewer's current state only (without timestamps
+or verdict history), so `reviews` pairs current verdicts with the merge request `sha`
+and reads non-system `/notes` for comment entries. Submitting `reviewed` replaces
+`requested_changes`; `unreviewed` and `review_started` count as pending review requests,
+and `unapproved` counts as a dismissed approval. If `detailed_merge_status` reports
+`requested_changes` while `/reviewers` does not, reading reviews fails closed.
+
 `findings` is absent if pr-guard cannot read all reviews. On Forgejo, this is also so
 while another user has a review that is not submitted: Forgejo counts it but does not
 send it.
@@ -775,7 +785,7 @@ permission to merge.
 
 | `next_step` | When |
 | --- | --- |
-| `refresh` | A workspace of the `principal` for the pull request [holds a merge](#refresh): `refresh` returns it, and [`resolve`](#resolve) ends it. Or the pull request has a conflict: on GitHub `mergeable` is `false`, on Forgejo pr-guard [found it itself](#conflicts-on-forgejo). |
+| `refresh` | A workspace of the `principal` for the pull request [holds a merge](#refresh): `refresh` returns it, and [`resolve`](#resolve) ends it. Or the pull request has a conflict: on GitHub `mergeable` is `false`, on GitLab `detailed_merge_status` is `conflict` or (once `detailed_merge_status` is not empty or one of `unchecked`, `checking`, `approvals_syncing`, `broken_status`, `preparing`) `has_conflicts` is `true` — even if `detailed_merge_status` is otherwise unrecognized — and on Forgejo pr-guard [found it itself](#conflicts-on-forgejo). |
 | `fix_checks` | A required check failed. |
 | `address_review` | A review asks for changes, is not dismissed, and its author did not approve or ask for changes later, also not in a review that is dismissed now. A comment does not replace it. A review of the current head is answered only by a review of that head. After a push without a new review request, it waits while required checks or `waiting_checks` are running on the current head, then returns `address_review` once those checks finish (unless a required check failed). |
 | `release_hold` | Nothing above, and the `principal` has a [hold](#holds) on the pull request. |
@@ -818,7 +828,12 @@ permission to merge.
 
 `next_step` is absent for a closed or merged pull request, and if pr-guard cannot read all
 reviews and checks. On GitHub, it is also absent while GitHub computes whether there is a
-conflict. On Forgejo, it is absent while Forgejo does not say that the pull request can be
+conflict. On GitLab, it is absent with `next_step_reason: "conflict_unknown"` when
+`detailed_merge_status` is empty, `unchecked`, `checking`, `approvals_syncing`,
+`broken_status`, or `preparing` (checked before `has_conflicts`), when `has_conflicts`
+is missing (unless `detailed_merge_status` is `conflict`), when
+`detailed_merge_status` is unrecognized and `has_conflicts` is `false`, or when the
+live source branch tip has moved past the merge request `sha` (stale head). On Forgejo, it is absent while Forgejo does not say that the pull request can be
 merged without a conflict, unless a workspace holds the merge or pr-guard
 [found the conflict](#conflicts-on-forgejo). That is so while Forgejo still looks for a
 conflict and for **every draft**. With the same two exceptions, it is also absent while the ref
@@ -848,8 +863,14 @@ clone in `state_dir` if absent) when no local workspace exists on this host. **W
 ### Required checks
 
 `status` and `ci_status` read the results of the head. The first and the last rule
-below hold for both forges. The others are about Forgejo, where the results are the
-commit statuses. For GitHub, also read [its rules](#results-on-github).
+below hold for all forges. The others are about Forgejo, where the results are the
+commit statuses. For GitHub, also read [its rules](#results-on-github). On GitLab,
+results are commit statuses where `allow_failure` does not bypass a required check (a
+failed entry stays `failure`), `running` and `canceling` are started `pending`,
+`pending`/`created`/`waiting_for_resource`/`preparing` are unstarted `pending`,
+`manual` and `scheduled` are unknown unstarted `pending`, `failed` is `failure`,
+`canceled` is `canceled`, `skipped` is `skipped`, and any unknown state fails closed as
+`failure`.
 
 - Only the required checks decide `status`. Each one matches by its exact name, and
   its newest entry counts (for GitHub, see below). A required name without an entry is `pending`. Without any

@@ -32,7 +32,7 @@ alias = "sample"
 | `repositories` | A list of tables, one for each repository. It can be absent. |
 | `repositories.alias` | Required. An [alias](contract.md#repositories) that no other entry has. |
 | `repositories.workspace_dir` | Optional per-repository workspace directory, with the same path and trust rules as `workspace_dir`. It must not be equal to, inside or around `state_dir`, and must not be strictly inside or around `workspace_dir` or another repository's `workspace_dir` (exact equality is allowed to share a directory). |
-| `repositories.repository` | Required with `[forge]`, otherwise an error. `owner/name` on the forge: each part has letters, digits, `.`, `_` or `-` and is not `.` or `..`. A GitHub owner has no `.` and starts with a letter or digit. No two entries can have the same one, also in another case. |
+| `repositories.repository` | Required with `[forge]`, otherwise an error. `owner/name` on the forge (or a nested group path such as `group/subgroup/project` on GitLab, with two or more slash-separated parts): each part has letters, digits, `.`, `_` or `-` and is not `.` or `..`. A GitHub owner has no `.` and starts with a letter or digit. No two entries can have the same one, also in another case. |
 | `repositories.required_checks` | Only with `[forge]`. It can be absent. 1 to 50 different check names, not empty, without space at the start or end. |
 | `repositories.waiting_checks` | Only with `[forge]`. 1 to 50 names as in `required_checks`, whose `pending` means that somebody else is at work, for example a merge queue. Used by [`next_step`](workspaces.md#next-step). It can be absent. |
 | `repositories.start_limit_seconds` | Only with `[forge]`. From 1 to 604800. After this time without a change of the pull request, a required check without an entry, or one that has not started, no longer counts as running. Used by [`next_step`](workspaces.md#next-step). It can be absent. |
@@ -40,7 +40,7 @@ alias = "sample"
 | `repositories.checks` | Only with `[forge]`. Names from `[[checks]]`, each once, in the order in which they run. It can be absent. |
 | `repositories.secret_scan` | Only with `[forge]`. The [choice about the secret scan](#checks): one of the names in this entry's `checks`, or `"off"`. It can be absent. |
 | `repositories.recreatable` | Only with `[forge]`. 1 to 50 different names or relative paths of [ignored files that can be created again](workspaces.md#files-that-can-be-created-again), so `retire` may delete them. Each has at most 255 bytes, no `*`, `?`, `[`, `\` or control character, no `/` at the start or end, and no `.`, `..` or `.git` part. It can be absent. |
-| `repositories.delete_landed_branch` | Only with `[forge]`. `true` lets `retire` and `cleanup` [delete the remote branch](workspaces.md#delete-the-remote-branch) of landed work on Forgejo or GitHub. It needs `forge.write_token`. The default is `false`. |
+| `repositories.delete_landed_branch` | Only with `[forge]`. `true` lets `retire` and `cleanup` [delete the remote branch](workspaces.md#delete-the-remote-branch) of landed work on Forgejo, GitHub, or GitLab. It needs `forge.write_token`. The default is `false`. |
 | `repositories.text` | Only with `[forge]`. The name of the [text command](#text-command) in `[[checks]]`. It can be absent. |
 | `repositories.target_branch` | Only with `[forge]`. The branch that changes are for, as a Git branch name without `refs/heads/`. The default is `main`. |
 | `repositories.max_workspaces` | Only with `[forge]`. How many workspaces the repository may have, from 1 to 1000. The default is 20. |
@@ -74,8 +74,8 @@ and the permissions are not checked at all.
 ### Forge
 
 The built-in backend reads the forge of this table. The token must be able to
-read the configured repositories and their pull requests. On Forgejo, the tested scope
-is `read:repository`, and [holds](workspaces.md#holds) need more. For GitHub, see [below](#github).
+read the configured repositories and their pull/merge requests. On Forgejo, the tested scope
+is `read:repository`, and [holds](workspaces.md#holds) need more. For GitHub, see [below](#github). For GitLab, see [below](#gitlab).
 Only [`publish`](workspaces.md#publish), [`refresh`](workspaces.md#refresh), [`hold` and `release_hold`](workspaces.md#holds) and,
 if you allow it, [`retire`](workspaces.md#delete-the-remote-branch) write, with `write_token`. On
 Forgejo, all but the holds need the scope `write:repository` for it.
@@ -99,14 +99,14 @@ With `[forge]`, `kind`, `url` and `token` are required.
 
 | Key | Meaning |
 | --- | --- |
-| `forge.kind` | `"forgejo"` or `"github"`. One file has one forge. |
+| `forge.kind` | `"forgejo"`, `"github"`, or `"gitlab"`. One file has one forge. |
 | `forge.url` | The web address: an `https` URL without user, query or fragment. `http` is accepted only for `localhost` or a loopback address. For `"github"` it must be `https://github.com`. |
 | `forge.token` | Where the token is, with exactly one of `file` and `command`. The configuration file never holds the token. |
 | `forge.token.file` | The absolute path of a file with the token. Your account or root must own it, and its group and others must have no access (`chmod go= FILE`). |
 | `forge.token.command` | A list of arguments that prints the token. The first one is the absolute path of the program. No shell runs it. |
 | `forge.token.timeout_seconds` | Only with `command`. The time limit, from 1 to 30. The default is 10. |
 | `forge.write_token` | It can be absent. A second token, for changes on the forge, with the same keys as `forge.token`. It must not be the same file or the same command, and it must not give the same token. |
-| `forge.hold_label` | It can be absent. The name of the label of a [hold](workspaces.md#holds), without space at the start or end, and without `%` or a `.` or `..` path segment. On GitHub, it must also not contain `/` because removal uses the label as a URL path segment. Without it, `mcp --config` hides `hold` and `release_hold` and direct backend calls refuse them. |
+| `forge.hold_label` | It can be absent. The name of the label of a [hold](workspaces.md#holds), without space at the start or end, and without `%` or a `.` or `..` path segment. On GitHub, it must also not contain `/` because removal uses the label as a URL path segment. On GitLab, names containing `,` or `::` are refused fail-closed at runtime because GitLab toggles labels via comma-delimited parameters and treats `::` as scoped labels. Without it, `mcp --config` hides `hold` and `release_hold` and direct backend calls refuse them. |
 
 To use a command instead of a file:
 
@@ -168,6 +168,46 @@ Writes (`publish`, `refresh`, `resolve`, `hold`, `release_hold`, and
 If a token cannot read one of the lists, GitHub answers with an error and pr-guard
 refuses the read. This was not measured with a fine-grained token on a private
 repository. pr-guard never takes such an error for an empty list.
+
+#### GitLab
+
+```toml
+version = 1
+
+[forge]
+kind = "gitlab"
+url = "https://gitlab.example"
+token = { file = "/etc/pr-guard/gitlab-token" }
+
+[[repositories]]
+alias = "sample"
+repository = "group/subgroup/project"
+required_checks = ["ci"]
+```
+
+`forge.url` accepts self-hosted GitLab instances including subpath prefixes such as
+`https://gitlab.example/gitlab`. `repositories.repository` accepts nested group paths
+with two or more slash-separated segments (such as `group/subgroup/project`).
+
+pr-guard authenticates to the GitLab REST API v4 with `PRIVATE-TOKEN` and to Git HTTP
+with `x-access-token`. Personal, Project, and Group Access Tokens are supported:
+
+| Token | Minimum scope and role | Used for |
+| --- | --- | --- |
+| Read token (`forge.token`) | `read_api` and `read_repository` scopes, Reporter role or higher (on GitLab CE 19.6.4 `read_api` itself already grants `:download_code`; `read_repository` keeps Git-over-HTTP fetch working across versions and policies) | API reads (merge requests, reviewers, notes, labels, commit statuses) and Git HTTP fetch. |
+| Write token (`forge.write_token`) | `api` scope, Developer role or higher (must be distinct from `forge.token`) | Creating and editing merge requests, toggling labels, posting notes, Git HTTP push, and deleting non-protected landed branches. |
+
+GitLab-specific limits and guards:
+
+- **Quick actions:** any line starting with `/command` (with an optional leading BOM) in
+  a merge request description or note is refused before the API write is sent. Note that
+  `publish` pushes the branch before `CreatePull` refuses a quick-action description, so
+  that refusal returns `uncertain` without opening a merge request.
+- **Hold labels:** label names containing `,` or `::` are refused fail-closed at
+  runtime because GitLab toggles labels with comma-delimited `add_labels`/`remove_labels`
+  parameters and treats `::` as scoped labels.
+- **Commit statuses only:** `ci_status` reads commit statuses only and does not provide
+  CI job `run`, `attempt`, or log `excerpt` values.
 
 ### Checks
 
