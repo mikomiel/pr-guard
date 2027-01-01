@@ -89,6 +89,42 @@ func TestConfigInit(t *testing.T) {
 		}
 	})
 
+	t.Run("gitlab minimal", func(t *testing.T) {
+		glPath := filepath.Join(dir, "gl.toml")
+		var out, diag bytes.Buffer
+		code := runCLI(t.Context(), []string{
+			"config", "init", "--out", glPath, "--forge", "gitlab", "--url", "https://gitlab.example",
+			"--alias", "gl-app", "--repo", "group/subgroup/project",
+		}, nil, &out, &diag, nil)
+		if code != 0 || diag.Len() != 0 || !strings.Contains(out.String(), `"forge":"gitlab"`) {
+			t.Fatalf("gitlab: exit %d stdout=%q stderr=%q", code, out.String(), diag.String())
+		}
+		info, err := os.Stat(glPath)
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("gitlab stat: info=%v err=%v", info, err)
+		}
+		cfg, err := config.Load(glPath)
+		if err != nil || cfg.Forge == nil || cfg.Forge.Kind != "gitlab" || cfg.Forge.URL != "https://gitlab.example" ||
+			len(cfg.Repositories) != 1 || cfg.Repositories[0].Alias != "gl-app" ||
+			cfg.Repositories[0].Repository != "group/subgroup/project" {
+			t.Fatalf("Load(gl): cfg=%+v err=%v", cfg, err)
+		}
+	})
+
+	t.Run("gitlab missing url invalid without writing", func(t *testing.T) {
+		noURLPath := filepath.Join(dir, "gl-no-url.toml")
+		var out, diag bytes.Buffer
+		code := runCLI(t.Context(), []string{
+			"config", "init", "--out", noURLPath, "--forge", "gitlab", "--alias", "a", "--repo", "group/subgroup/project",
+		}, nil, &out, &diag, nil)
+		if code != 2 || !strings.Contains(out.String(), `"outcome":"invalid_request"`) || !strings.Contains(diag.String(), "--url is required for gitlab") {
+			t.Fatalf("gitlab missing url: exit %d stdout=%q stderr=%q", code, out.String(), diag.String())
+		}
+		if _, err := os.Lstat(noURLPath); !os.IsNotExist(err) {
+			t.Fatalf("file should not exist: %v", err)
+		}
+	})
+
 	t.Run("existing file refused", func(t *testing.T) {
 		existing := filepath.Join(dir, "existing.toml")
 		if err := os.WriteFile(existing, []byte("keep"), 0o600); err != nil {

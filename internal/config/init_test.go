@@ -108,6 +108,47 @@ func TestStarterTemplateAndWrite(t *testing.T) {
 		}
 	})
 
+	t.Run("gitlab minimal round trip", func(t *testing.T) {
+		path := filepath.Join(dir, "gitlab-min.toml")
+		opts := InitOptions{
+			ForgeKind:  "gitlab",
+			ForgeURL:   "https://gitlab.example",
+			Alias:      "gl-app",
+			Repository: "group/subgroup/project",
+		}
+		if err := WriteStarter(path, opts); err != nil {
+			t.Fatalf("WriteStarter: %v", err)
+		}
+		if runtime.GOOS != "windows" {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode := info.Mode().Perm(); mode != 0o600 {
+				t.Errorf("mode = %o, want 0600", mode)
+			}
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "# hold_label") {
+			t.Errorf("unexpected GitLab hold_label comment:\n%s", raw)
+		}
+		if strings.Contains(string(raw), "# secret_scan") {
+			t.Errorf("unexpected GitLab secret_scan comment:\n%s", raw)
+		}
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.Forge == nil || cfg.Forge.Kind != "gitlab" || cfg.Forge.URL != "https://gitlab.example" ||
+			len(cfg.Repositories) != 1 || cfg.Repositories[0].Alias != "gl-app" ||
+			cfg.Repositories[0].Repository != "group/subgroup/project" {
+			t.Fatalf("unexpected cfg: %+v", cfg)
+		}
+	})
+
 	t.Run("refuses overwrite and symlink target", func(t *testing.T) {
 		existing := filepath.Join(dir, "existing.toml")
 		if err := os.WriteFile(existing, []byte("keep"), 0o600); err != nil {

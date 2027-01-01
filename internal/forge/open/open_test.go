@@ -16,15 +16,30 @@ import (
 // An error must give a nil interface, not one with a nil pointer.
 func TestOpen(t *testing.T) {
 	const address = "https://forge.example"
-	// Only a forge that pr-guard writes to can say what happened to a label.
-	for kind, url := range map[string]string{forge.Forgejo: address, forge.GitHub: "https://github.com"} {
+	// Every forge that pr-guard writes to can say what happened to a label.
+	for kind, url := range map[string]string{forge.Forgejo: address, forge.GitHub: "https://github.com", forge.GitLab: address} {
 		reader, err := Reader(kind, url, "read")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := reader.(forge.HistoryReader); ok != forge.CanWrite(kind) {
-			t.Errorf("%s: history reader %v", kind, ok)
+		if forge.CanWrite(kind) {
+			if _, ok := reader.(forge.HistoryReader); !ok {
+				t.Errorf("%s: writable forge lacks history reader", kind)
+			}
 		}
+	}
+	for _, url := range []string{address, "https://forge.example/gitlab", "http://127.0.0.1:8080"} {
+		gitlabReader, err := Reader(forge.GitLab, url, "read")
+		if err != nil || gitlabReader == nil {
+			t.Errorf("gitlab %s: %v, %v", url, gitlabReader, err)
+			continue
+		}
+		if writer, err := WriterFrom(gitlabReader, "write"); err == nil || writer != nil {
+			t.Errorf("gitlab WriterFrom %s: %v, %v", url, writer, err)
+		}
+	}
+	if writer, err := Writer(forge.GitLab, address, "read", "write"); err == nil || writer != nil {
+		t.Errorf("gitlab Writer: %v, %v", writer, err)
 	}
 	if reader, err := Reader(forge.Forgejo, address, "read"); err != nil || reader == nil {
 		t.Errorf("%v, %v", reader, err)
@@ -59,7 +74,7 @@ func TestOpen(t *testing.T) {
 	}
 }
 
-// Both forges have two parts, so a name of a nested group is refused.
+// Forgejo and GitHub have two parts, so a name of a nested group is refused.
 func TestCheckRepository(t *testing.T) {
 	for _, kind := range []string{forge.Forgejo, forge.GitHub} {
 		for name, valid := range map[string]bool{
@@ -70,6 +85,15 @@ func TestCheckRepository(t *testing.T) {
 			if err := CheckRepository(kind, name); (err == nil) != valid {
 				t.Errorf("%s %q: %v", kind, name, err)
 			}
+		}
+	}
+	for name, valid := range map[string]bool{
+		"owner/name": true, "o.o/name": true, "group/subgroup/project": true, "a/b/c/d": true,
+		"": false, "owner": false, "/name": false, "owner/": false,
+		"group//project": false, "group/../project": false, "owner/na me": false,
+	} {
+		if err := CheckRepository(forge.GitLab, name); (err == nil) != valid {
+			t.Errorf("%s %q: %v", forge.GitLab, name, err)
 		}
 	}
 	if CheckRepository(forge.Forgejo, "o.o/name") != nil || CheckRepository(forge.GitHub, "o.o/name") == nil {
@@ -117,6 +141,7 @@ func TestLoopbackReader(t *testing.T) {
 		{forge.GitHub, "http://127.0.0.1:12345#frag", "read"},
 		{forge.GitHub, "http://127.0.0.1:12345", ""},
 		{forge.Forgejo, "http://127.0.0.1:12345", "read"},
+		{forge.GitLab, "http://127.0.0.1:12345", "read"},
 		{"other", "http://127.0.0.1:12345", "read"},
 	} {
 		if reader, err := LoopbackReader(args[0], args[1], args[2]); err == nil || reader != nil {

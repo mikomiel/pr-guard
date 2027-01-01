@@ -30,8 +30,8 @@ Usage:
   pr-guard read [--version N] NAME     Run one read with JSON arguments from stdin
   pr-guard mcp                         Serve MCP over stdio
   pr-guard config check --config FILE  Check the configuration file
-  pr-guard config init --out FILE (--forge forgejo --url URL | --forge github [--url URL]) --alias NAME --repo OWNER/NAME [--token-file FILE] [--state-dir DIR] [--workspace-dir DIR] [--principal NAME]
-                                       Write a starter 0600 configuration file (--url required for forgejo; defaults to https://github.com for github)
+  pr-guard config init --out FILE (--forge forgejo --url URL | --forge github [--url URL] | --forge gitlab --url URL) --alias NAME --repo OWNER/NAME [--token-file FILE] [--state-dir DIR] [--workspace-dir DIR] [--principal NAME]
+                                       Write a starter 0600 configuration file (--url required for forgejo and gitlab; defaults to https://github.com for github)
   pr-guard cleanup --config FILE [--unstarted-max-age-seconds N]
                                        Remove landed (and old unstarted) workspaces
   pr-guard run --config FILE HANDLE PROGRAM [ARG...]
@@ -49,7 +49,7 @@ With --backend, mcp also offers workspace tools. Most of them change things.
 
 The same commands accept --config FILE instead of --backend. It selects the
 built-in backend. It is experimental: it reads pull requests and checks from
-Forgejo or GitHub. For Forgejo it also creates, lists, claims, previews, refreshes,
+Forgejo, GitHub or GitLab. For Forgejo and GitHub it also creates, lists, claims, previews, refreshes,
 resolves and retires workspaces, publishes from them and holds pull requests. FILE is the
 absolute path of a TOML file that other users cannot write. pr-guard starts
 "backend" itself.

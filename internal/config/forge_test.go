@@ -70,6 +70,36 @@ func TestForgeGitHub(t *testing.T) {
 	}
 }
 
+func TestForgeGitLab(t *testing.T) {
+	const gitLab = head + "kind = \"gitlab\"\n"
+	const glURL = "url = \"https://gitlab.example/sub/path\"\n"
+	const nested = "repository = \"group/subgroup/project\"\n"
+	cfg, err := Load(write(t, gitLab+glURL+token+entry+nested))
+	if err != nil || cfg.Forge.Kind != "gitlab" || cfg.Forge.URL != "https://gitlab.example/sub/path" ||
+		cfg.Repositories[0].Repository != "group/subgroup/project" {
+		t.Fatalf("%+v, %v", cfg, err)
+	}
+	for name, tc := range map[string]struct{ content, want string }{
+		"duplicate nested repo": {
+			gitLab + glURL + token + entry + "repository = \"Group/Sub/Proj\"\n" +
+				"[[repositories]]\nalias = \"two\"\nrepository = \"group/sub/proj\"\n",
+			"key repository in entry 2 of repositories repeats an earlier repository",
+		},
+		"hold_label refused": {
+			gitLab + glURL + token + "hold_label = \"hold\"\n",
+			"key forge.hold_label needs a forge that pr-guard can write to",
+		},
+		"delete_landed_branch refused": {
+			gitLab + glURL + token + "write_token = { file = \"/synthetic/write\" }\n" + entry + nested + "delete_landed_branch = true\n",
+			"key delete_landed_branch in entry 1 of repositories needs a forge that pr-guard can write to",
+		},
+	} {
+		if cfg, err := Load(write(t, tc.content)); cfg != nil || err == nil || err.Error() != tc.want {
+			t.Errorf("%s: %+v, %v", name, cfg, err)
+		}
+	}
+}
+
 // checks returns a TOML list of n different names.
 func checks(n int) string {
 	var names []string
@@ -95,7 +125,7 @@ func TestForgeErrors(t *testing.T) {
 		head + at + token:                       "key forge.kind is missing",
 		head + kind + token:                     "key forge.url is missing",
 		head + kind + at:                        "key forge.token is missing",
-		head + "kind=\"marker\"\n" + at + token: `key forge.kind must be "forgejo" or "github"`,
+		head + "kind=\"marker\"\n" + at + token: `key forge.kind must be "forgejo", "github" or "gitlab"`,
 		head + kind + at + token + "marker = 1": "unknown key marker in forge",
 
 		"version=1\n" + entry + repo:                                                                           "key repository in entry 1 of repositories needs a [forge] table",
