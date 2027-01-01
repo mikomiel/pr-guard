@@ -27,10 +27,10 @@ jobs:
       - id: engine
         name: Read the ExactMerge release that merges here
         run: |
-          echo "sha=$(sed -nE 's/^ *ref: ([0-9a-f]{40}) .*/\1/p' .github/workflows/exactmerge-merge.yml)" >> "$GITHUB_OUTPUT"
+          echo "sha=$(sed -nE 's/.*uses: mikomiel\/exactmerge@([0-9a-f]{40}).*/\1/p' .github/workflows/exactmerge-merge.yml)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          repository: mikomiel/merge-guard
+          repository: mikomiel/exactmerge
           ref: ${{ steps.engine.outputs.sha }}
           path: .policy-engine
           persist-credentials: false
@@ -50,7 +50,7 @@ jobs:
           key: ${{ runner.os }}-go-${{ hashFiles('**/go.mod', '**/go.sum') }}
           restore-keys: ${{ runner.os }}-go-
       # README.md promises `go install` on every platform.
-      - uses: mikomiel/merge-guard/actions/go-check@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
+      - uses: mikomiel/exactmerge/actions/go-check@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
         with:
           targets: windows/amd64
           # cmd/pr-guard and internal/workspace run many subprocesses and need extra margin under -race.
@@ -99,7 +99,7 @@ jobs:
           git tag v0.0.1
       - name: Build the release archives
         if: steps.archive-filter.outputs.build_archives == 'true'
-        uses: mikomiel/merge-guard/actions/release-go@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
+        uses: mikomiel/exactmerge/actions/release-go@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
         with:
           version: 0.0.1
           packages: ./cmd/pr-guard
@@ -128,7 +128,7 @@ jobs:
   shared-scan:
     permissions:
       contents: read
-    uses: mikomiel/merge-guard/.github/workflows/reusable-public-content.yml@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
+    uses: mikomiel/exactmerge/.github/workflows/reusable-public-content.yml@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
     with:
       identifier-script: scripts/check_public.py
       blob-config: scripts/blob-scan.toml

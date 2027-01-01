@@ -94,32 +94,23 @@ assert relay.rstrip().endswith('- run: echo "Pull request or review event receiv
 assert "pull_request_target" not in gate and "github.event.pull_request" not in gate
 assert 'workflows: ["CI", "review relay"]' in gate and "types: [completed]" in gate
 assert "  schedule:" in gate and "ref: ${{ github.event.repository.default_branch }}" in gate
-assert gate.count("persist-credentials: false") == 2 and "mode: review" in gate
+assert gate.count("persist-credentials: false") == 1 and "mode: review" in gate
 
 # Every place that states the engine revision must name the checked-out one, which CI
 # and CONTRIBUTING.md read from the merge workflow. The shared workflows have their own pin.
 advance = (workflows / "exactmerge-advance.yml").read_text()
 assert 'workflows: ["exactmerge merge"]' in advance and "types: [completed]" in advance
 assert "pull_request" not in advance and "ref: ${{ github.event.repository.default_branch }}" in advance
-assert advance.count("persist-credentials: false") == 2 and "mode: advance" in advance
+assert advance.count("persist-credentials: false") == 1 and "mode: advance" in advance
 # The key is in an environment that only `main` can use; the token of the job only reads.
 assert "      name: exactmerge-advance\n" in advance
 assert "permissions:\n  contents: read\n\n" in advance and advance.count("permissions:") == 1
 
+revision = re.compile(r"mikomiel/exactmerge(?:/actions/[\w-]+)?@(\S+)")
 engine_head = Path(".policy-engine/.git/HEAD").read_text().strip()
-assert re.fullmatch(r"[0-9a-f]{40}", engine_head), engine_head
-for name in ("ci.yml", "release.yml", "release-archives.yml"):
-    found = set(re.findall(r"mikomiel/merge-guard(?:/actions/[\w-]+)?@(\S+)", (workflows / name).read_text()))
-    assert found == {engine_head}, (name, found, engine_head)
-# GitHub does not redirect `uses:` after a repository rename, but it redirects a checkout. So the gate checks out
-# the engine, and it works before and after the rename of the product repository.
-engine = re.compile(
-    r"          repository: mikomiel/merge-guard\n          ref: (\S+)  # \S+\n          path: \.exactmerge\n"
-    r"          persist-credentials: false\n      - (?:id: \w+\n        )?uses: \./\.exactmerge\n"
-)
-for name in (rules.review_workflow, rules.merge_workflow, "exactmerge-advance.yml"):
-    text = (workflows / name).read_text()
-    assert engine.findall(text) == [engine_head] and text.count("./.exactmerge") == 1, name
+for name in ("ci.yml", "release.yml", "release-archives.yml", rules.review_workflow, rules.merge_workflow,
+             "exactmerge-advance.yml"):
+    assert set(revision.findall((workflows / name).read_text())) == {engine_head}, name
 
 _JOB_ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
 _YAML_KEY = re.compile(r"^([A-Za-z0-9_-]+):(?:[ \t]+(.*)|)$")
