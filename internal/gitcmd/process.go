@@ -33,6 +33,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -138,10 +139,40 @@ var fixed = []string{
 	"diff.autoRefreshIndex=false",
 }
 
-// environment is all that Git gets. Nothing comes from this process. With this
-// HOME, Git and libcurl find no file of the user, such as .netrc. ssh takes the
-// home directory from the account instead.
+func hasControl(v string) bool {
+	for _, r := range v {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func validAbsPath(v string) bool {
+	return v != "" && filepath.IsAbs(v) && !hasControl(v)
+}
+
+func validAbsPathList(v string) bool {
+	if v == "" || hasControl(v) {
+		return false
+	}
+	for part := range strings.SplitSeq(v, string(os.PathListSeparator)) {
+		if !filepath.IsAbs(part) {
+			return false
+		}
+	}
+	return true
+}
+
+// environment is all that Git gets. Only validated TLS CA variables come from
+// this process, and only for transport commands. With this HOME, Git and
+// libcurl find no file of the user, such as .netrc. ssh takes the home
+// directory from the account instead.
 func environment(c Command) []string {
+	return environmentWith(c, os.LookupEnv)
+}
+
+func environmentWith(c Command, lookup func(string) (string, bool)) []string {
 	env := []string{
 		"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + os.DevNull, "XDG_CONFIG_HOME=" + os.DevNull, "LC_ALL=C",
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_ATTR_NOSYSTEM=1", "GIT_TEMPLATE_DIR=",
@@ -160,6 +191,19 @@ func environment(c Command) []string {
 	}
 	switch c.Args[0] {
 	case "fetch", "ls-remote", "push":
+		for _, spec := range []struct {
+			name  string
+			valid func(string) bool
+		}{
+			{"SSL_CERT_FILE", validAbsPath},
+			{"SSL_CERT_DIR", validAbsPathList},
+			{"GIT_SSL_CAINFO", validAbsPath},
+			{"GIT_SSL_CAPATH", validAbsPath},
+		} {
+			if v, ok := lookup(spec.name); ok && spec.valid(v) {
+				env = append(env, spec.name+"="+v)
+			}
+		}
 	default:
 		// No transport at all, also not for a lazy fetch. This wins over every
 		// configuration file. Some Git 2.41 and later ignore GIT_NO_LAZY_FETCH.

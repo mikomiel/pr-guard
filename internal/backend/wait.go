@@ -107,7 +107,7 @@ func await(ctx context.Context, cfg *config.Config, reader forge.Reader, reposit
 		}
 		if err == nil {
 			refreshedStreak = false
-		} else if errors.Is(err, forge.ErrUnauthorized) && len(cfg.Forge.Token.Command) > 0 && !refreshedStreak && refreshes < maxTokenRefreshes {
+		} else if errors.Is(err, forge.ErrUnauthorized) && (len(cfg.Forge.Token.Command) > 0 || cfg.Forge.Token.File != "") && !refreshedStreak && refreshes < maxTokenRefreshes {
 			freshReader, freshToken, cerr := connect(ctx, cfg)
 			if cerr != nil || freshToken.Reveal() == token.Reveal() {
 				return unavailable

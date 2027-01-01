@@ -146,7 +146,11 @@ the configuration of the MCP client.
 For each request, pr-guard starts its own executable as
 `pr-guard backend --config FILE`. The new process is a
 [backend program](contract.md#backend-programs): the same time limits, size limits,
-environment and process group stop apply. If you replace the executable file at the
+and process group stop apply. Unlike external `--backend` programs, the built-in
+backend forwards validated `GOMEMLIMIT` to `pr-guard backend` and validated
+`SSL_CERT_FILE`, `SSL_CERT_DIR`, `GIT_SSL_CAINFO`, and `GIT_SSL_CAPATH` to
+`pr-guard backend` and Git network commands, while keeping proxies and all other
+ambient environment variables stripped. If you replace the executable file at the
 same path, the next request starts the new one. Restart the MCP server after an
 upgrade that moves the executable or points a symlink to another file. You do not need
 to run `backend` yourself. It is listed here because you can see it among the

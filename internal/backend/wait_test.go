@@ -597,6 +597,238 @@ func TestWaitRefreshesCommandTokenOn401(t *testing.T) {
 	})
 }
 
+func writeTokenFileAtomic(t *testing.T, path, token string) {
+	t.Helper()
+	tmp, err := os.CreateTemp(filepath.Dir(path), "token-*")
+	if err != nil {
+		t.Errorf("create temp token file: %v", err)
+		return
+	}
+	tmpPath := tmp.Name()
+	if _, err := io.WriteString(tmp, token+"\n"); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		t.Errorf("write temp token file: %v", err)
+		return
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		t.Errorf("chmod temp token file: %v", err)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpPath)
+		t.Errorf("close temp token file: %v", err)
+		return
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		os.Remove(tmpPath)
+		t.Errorf("rename temp token file: %v", err)
+		return
+	}
+}
+
+func TestWaitRefreshesFileTokenOn401(t *testing.T) {
+	t.Parallel()
+	ctx := withHooks(t.Context(), hooks{pollInterval: time.Millisecond})
+	t.Run("rotates_three_times_then_settles", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		accepted := "tok-1"
+		expired := 0
+		var tokenFile string
+		f := &waitForge{head: head, state: "open", required: "pending", code: map[string]int{}}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			if r.Header.Get("Authorization") != "token "+accepted {
+				mu.Unlock()
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, "/pulls/7") {
+				expired++
+				switch expired {
+				case 2:
+					accepted = "tok-2"
+					writeTokenFileAtomic(t, tokenFile, accepted)
+					mu.Unlock()
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				case 4:
+					accepted = "tok-3"
+					writeTokenFileAtomic(t, tokenFile, accepted)
+					mu.Unlock()
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				case 6:
+					accepted = "tok-4"
+					writeTokenFileAtomic(t, tokenFile, accepted)
+					mu.Unlock()
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				case 7:
+					f.Lock()
+					f.required = "success"
+					f.Unlock()
+				}
+			}
+			mu.Unlock()
+			f.serve(w, r)
+		}))
+		t.Cleanup(server.Close)
+		var cfg *config.Config
+		cfg, tokenFile = load(t, strings.Replace(forgeFile(server.URL, "%TOKEN%"), `"test", "build"`, `"test"`, 1))
+		writeTokenFileAtomic(t, tokenFile, "tok-1")
+		if got := waitedCtx(t, ctx, cfg, settle); !strings.Contains(got, `"event":"settled"`) {
+			t.Fatalf("got %s, want settled", got)
+		}
+		mu.Lock()
+		gotAccepted, gotExpired := accepted, expired
+		mu.Unlock()
+		if gotAccepted != "tok-4" || gotExpired != 7 {
+			t.Fatalf("accepted=%s expired=%d, want tok-4 and 7", gotAccepted, gotExpired)
+		}
+	})
+	t.Run("fourth_expiry_refused", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		accepted := "tok-1"
+		polls := 0
+		var seenTok5 bool
+		var tokenFile string
+		f := &waitForge{head: head, state: "open", required: "pending", code: map[string]int{}}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			if r.Header.Get("Authorization") == "token tok-5" {
+				seenTok5 = true
+			}
+			if r.Header.Get("Authorization") != "token "+accepted {
+				mu.Unlock()
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, "/pulls/7") {
+				polls++
+				switch polls {
+				case 2, 4, 6, 8:
+					accepted = "tok-" + strconv.Itoa(polls/2+1)
+					writeTokenFileAtomic(t, tokenFile, accepted)
+					mu.Unlock()
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+			}
+			mu.Unlock()
+			f.serve(w, r)
+		}))
+		t.Cleanup(server.Close)
+		var cfg *config.Config
+		cfg, tokenFile = load(t, strings.Replace(forgeFile(server.URL, "%TOKEN%"), `"test", "build"`, `"test"`, 1))
+		writeTokenFileAtomic(t, tokenFile, "tok-1")
+		if got := waitedCtx(t, ctx, cfg, settle); got != refused {
+			t.Fatalf("got %s, want %s", got, refused)
+		}
+		mu.Lock()
+		gotPolls, gotSeenTok5 := polls, seenTok5
+		mu.Unlock()
+		if gotPolls != 8 || gotSeenTok5 {
+			t.Fatalf("polls=%d seenTok5=%v, want 8 and false", gotPolls, gotSeenTok5)
+		}
+	})
+	t.Run("unchanged_refused_single_poll", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		polls := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			polls++
+			mu.Unlock()
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		t.Cleanup(server.Close)
+		cfg, tokenFile := load(t, strings.Replace(forgeFile(server.URL, "%TOKEN%"), `"test", "build"`, `"test"`, 1))
+		writeTokenFileAtomic(t, tokenFile, "tok-1")
+		if got := waitedCtx(t, ctx, cfg, settle); got != refused {
+			t.Fatalf("got %s, want %s", got, refused)
+		}
+		mu.Lock()
+		gotPolls := polls
+		mu.Unlock()
+		if gotPolls != 1 {
+			t.Fatalf("polls=%d, want 1", gotPolls)
+		}
+	})
+	t.Run("consecutive_401_refused", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		polls := 0
+		var tokenFile string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			polls++
+			next := "tok-" + strconv.Itoa(polls+1)
+			writeTokenFileAtomic(t, tokenFile, next)
+			mu.Unlock()
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		t.Cleanup(server.Close)
+		var cfg *config.Config
+		cfg, tokenFile = load(t, strings.Replace(forgeFile(server.URL, "%TOKEN%"), `"test", "build"`, `"test"`, 1))
+		writeTokenFileAtomic(t, tokenFile, "tok-1")
+		if got := waitedCtx(t, ctx, cfg, settle); got != refused {
+			t.Fatalf("got %s, want %s", got, refused)
+		}
+		mu.Lock()
+		gotPolls := polls
+		mu.Unlock()
+		if gotPolls != 2 {
+			t.Fatalf("polls=%d, want 2", gotPolls)
+		}
+	})
+	for name, breakFile := range map[string]func(*testing.T, string){
+		"deleted": func(t *testing.T, path string) {
+			if err := os.Remove(path); err != nil {
+				t.Errorf("remove token file: %v", err)
+				return
+			}
+		},
+		"world_readable": func(t *testing.T, path string) {
+			if err := os.Chmod(path, 0o644); err != nil {
+				t.Errorf("chmod token file: %v", err)
+				return
+			}
+		},
+	} {
+		t.Run("unreadable_or_world_readable_refused/"+name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			polls := 0
+			var tokenFile string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				polls++
+				breakFile(t, tokenFile)
+				mu.Unlock()
+				w.WriteHeader(http.StatusUnauthorized)
+			}))
+			t.Cleanup(server.Close)
+			var cfg *config.Config
+			cfg, tokenFile = load(t, strings.Replace(forgeFile(server.URL, "%TOKEN%"), `"test", "build"`, `"test"`, 1))
+			writeTokenFileAtomic(t, tokenFile, "tok-1")
+			if got := waitedCtx(t, ctx, cfg, settle); got != refused {
+				t.Fatalf("got %s, want %s", got, refused)
+			}
+			mu.Lock()
+			gotPolls := polls
+			mu.Unlock()
+			if gotPolls != 1 {
+				t.Fatalf("polls=%d, want 1", gotPolls)
+			}
+		})
+	}
+}
+
 func TestWaitTokenRefreshSkipsForbiddenRateLimitAndStatic(t *testing.T) {
 	t.Parallel()
 	ctx := withHooks(t.Context(), hooks{pollInterval: time.Millisecond})
@@ -604,19 +836,26 @@ func TestWaitTokenRefreshSkipsForbiddenRateLimitAndStatic(t *testing.T) {
 		code       int
 		retryAfter string
 		static     bool
+		rotateFile bool
 	}{
 		"403_plain":       {code: http.StatusForbidden},
 		"403_retry_after": {code: http.StatusForbidden, retryAfter: "60"},
 		"429":             {code: http.StatusTooManyRequests},
 		"401_static":      {code: http.StatusUnauthorized, static: true},
+		"403_file":        {code: http.StatusForbidden, static: true, rotateFile: true},
+		"429_file":        {code: http.StatusTooManyRequests, static: true, rotateFile: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var mu sync.Mutex
 			polls := 0
+			var tokenFile string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				polls++
+				if tc.rotateFile && tokenFile != "" {
+					writeTokenFileAtomic(t, tokenFile, "tok-2")
+				}
 				mu.Unlock()
 				if tc.retryAfter != "" {
 					w.Header().Set("Retry-After", tc.retryAfter)
@@ -629,7 +868,11 @@ func TestWaitTokenRefreshSkipsForbiddenRateLimitAndStatic(t *testing.T) {
 			if !tc.static {
 				tok, calls = tokenCommand(t, "tok-1", "tok-2")
 			}
-			cfg, _ := load(t, strings.Replace(forgeFile(server.URL, tok), `"test", "build"`, `"test"`, 1))
+			var cfg *config.Config
+			cfg, tokenFile = load(t, strings.Replace(forgeFile(server.URL, tok), `"test", "build"`, `"test"`, 1))
+			if tc.rotateFile {
+				writeTokenFileAtomic(t, tokenFile, "tok-1")
+			}
 			if got := waitedCtx(t, ctx, cfg, settle); got != refused {
 				t.Fatalf("got %s, want %s", got, refused)
 			}

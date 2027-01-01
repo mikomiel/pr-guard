@@ -595,9 +595,55 @@ func TestChildEnvAndGoMemLimit(t *testing.T) {
 	}{
 		{"external strips valid", false, map[string]string{"GOMEMLIMIT": "64MiB", "SYNTHETIC_MARKER": "1"}, []string{basePath}},
 		{"external unset", false, map[string]string{"SYNTHETIC_MARKER": "1"}, []string{basePath}},
+		{"external strips tls and proxy vars", false, map[string]string{
+			"SSL_CERT_FILE":    "/etc/ssl/cert.pem",
+			"SSL_CERT_DIR":     "/etc/ssl/certs:/opt/certs",
+			"GIT_SSL_CAINFO":   "/etc/ssl/git.pem",
+			"GIT_SSL_CAPATH":   "/etc/ssl/git-certs",
+			"HTTP_PROXY":       "http://127.0.0.1:8080",
+			"HTTPS_PROXY":      "http://127.0.0.1:8080",
+			"ALL_PROXY":        "socks5://127.0.0.1:1080",
+			"SYNTHETIC_MARKER": "1",
+		}, []string{basePath}},
 		{"builtin forwards valid", true, map[string]string{"GOMEMLIMIT": "128MiB", "SYNTHETIC_MARKER": "1"}, []string{basePath, "GOMEMLIMIT=128MiB"}},
 		{"builtin default when unset", true, map[string]string{"SYNTHETIC_MARKER": "1"}, []string{basePath, "GOMEMLIMIT=256MiB"}},
 		{"builtin default when invalid", true, map[string]string{"GOMEMLIMIT": "64MB", "SYNTHETIC_MARKER": "1"}, []string{basePath, "GOMEMLIMIT=256MiB"}},
+		{"builtin forwards valid tls vars and strips proxies", true, map[string]string{
+			"SSL_CERT_FILE":    "/etc/ssl/cert.pem",
+			"SSL_CERT_DIR":     "/etc/ssl/certs:/usr/local/share/ca-certificates",
+			"GIT_SSL_CAINFO":   "/etc/ssl/git.pem",
+			"GIT_SSL_CAPATH":   "/etc/ssl/git-certs",
+			"HTTP_PROXY":       "http://127.0.0.1:8080",
+			"HTTPS_PROXY":      "http://127.0.0.1:8080",
+			"ALL_PROXY":        "socks5://127.0.0.1:1080",
+			"SYNTHETIC_MARKER": "1",
+		}, []string{
+			basePath,
+			"GOMEMLIMIT=256MiB",
+			"SSL_CERT_FILE=/etc/ssl/cert.pem",
+			"SSL_CERT_DIR=/etc/ssl/certs:/usr/local/share/ca-certificates",
+			"GIT_SSL_CAINFO=/etc/ssl/git.pem",
+			"GIT_SSL_CAPATH=/etc/ssl/git-certs",
+		}},
+		{"builtin drops empty and relative tls vars", true, map[string]string{
+			"SSL_CERT_FILE":  "",
+			"SSL_CERT_DIR":   "certs/relative",
+			"GIT_SSL_CAINFO": "ca.pem",
+			"GIT_SSL_CAPATH": "",
+		}, []string{basePath, "GOMEMLIMIT=256MiB"}},
+		{"builtin drops leading trailing empty list segments", true, map[string]string{
+			"SSL_CERT_DIR":   "/a:",
+			"GIT_SSL_CAINFO": "/etc/ssl/git.pem",
+		}, []string{basePath, "GOMEMLIMIT=256MiB", "GIT_SSL_CAINFO=/etc/ssl/git.pem"}},
+		{"builtin drops leading empty list segment", true, map[string]string{
+			"SSL_CERT_DIR": ":/a",
+		}, []string{basePath, "GOMEMLIMIT=256MiB"}},
+		{"builtin drops control char tls vars", true, map[string]string{
+			"SSL_CERT_FILE":  "/etc/ssl/cert.pem\x00",
+			"SSL_CERT_DIR":   "/etc/ssl/certs\n/other",
+			"GIT_SSL_CAINFO": "/etc/ssl/git.pem\t",
+			"GIT_SSL_CAPATH": "/etc/ssl/git-certs\x7f",
+		}, []string{basePath, "GOMEMLIMIT=256MiB"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lookup := func(k string) (string, bool) { v, ok := tc.vars[k]; return v, ok }
@@ -624,6 +670,33 @@ func TestChildEnvAndGoMemLimit(t *testing.T) {
 		t.Run("exec/"+tc.name, func(t *testing.T) {
 			t.Setenv("GOMEMLIMIT", tc.memLimit)
 			p, dir := testProgram(t, script)
+			p.builtIn = tc.builtIn
+			if r := p.Read(t.Context(), statusRequest); r.Outcome != contract.OK {
+				t.Fatalf("read: %+v", r)
+			}
+			got, err := os.ReadFile(filepath.Join(dir, "env"))
+			if err != nil || string(got) != tc.wantOutput {
+				t.Fatalf("env = %q (err=%v), want %q", got, err, tc.wantOutput)
+			}
+		})
+	}
+
+	tlsScript := `printf '%s|%s|%s|%s|%s\n' "${SSL_CERT_FILE-unset}" "${SSL_CERT_DIR-unset}" "${GIT_SSL_CAINFO-unset}" "${GIT_SSL_CAPATH-unset}" "${HTTPS_PROXY-unset}" > "$d/env"; echo '` + statusReply + `'`
+	for _, tc := range []struct {
+		name       string
+		builtIn    bool
+		wantOutput string
+	}{
+		{"tls external", false, "unset|unset|unset|unset|unset\n"},
+		{"tls builtin", true, "/etc/ssl/cert.pem|/etc/ssl/certs:/usr/local/share/ca-certificates|/etc/ssl/git.pem|/etc/ssl/git-certs|unset\n"},
+	} {
+		t.Run("exec/"+tc.name, func(t *testing.T) {
+			t.Setenv("SSL_CERT_FILE", "/etc/ssl/cert.pem")
+			t.Setenv("SSL_CERT_DIR", "/etc/ssl/certs:/usr/local/share/ca-certificates")
+			t.Setenv("GIT_SSL_CAINFO", "/etc/ssl/git.pem")
+			t.Setenv("GIT_SSL_CAPATH", "/etc/ssl/git-certs")
+			t.Setenv("HTTPS_PROXY", "http://127.0.0.1:8080")
+			p, dir := testProgram(t, tlsScript)
 			p.builtIn = tc.builtIn
 			if r := p.Read(t.Context(), statusRequest); r.Outcome != contract.OK {
 				t.Fatalf("read: %+v", r)
