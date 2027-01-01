@@ -785,7 +785,7 @@ permission to merge.
 
 | `next_step` | When |
 | --- | --- |
-| `refresh` | A workspace of the `principal` for the pull request [holds a merge](#refresh): `refresh` returns it, and [`resolve`](#resolve) ends it. Or the pull request has a conflict: on GitHub `mergeable` is `false`, on GitLab `detailed_merge_status` is `conflict` or `has_conflicts` is `true`, and on Forgejo pr-guard [found it itself](#conflicts-on-forgejo). |
+| `refresh` | A workspace of the `principal` for the pull request [holds a merge](#refresh): `refresh` returns it, and [`resolve`](#resolve) ends it. Or the pull request has a conflict: on GitHub `mergeable` is `false`, on GitLab `detailed_merge_status` is `conflict` or (once `detailed_merge_status` is not empty or one of `unchecked`, `checking`, `approvals_syncing`, `broken_status`, `preparing`) `has_conflicts` is `true` — even if `detailed_merge_status` is otherwise unrecognized — and on Forgejo pr-guard [found it itself](#conflicts-on-forgejo). |
 | `fix_checks` | A required check failed. |
 | `address_review` | A review asks for changes, is not dismissed, and its author did not approve or ask for changes later, also not in a review that is dismissed now. A comment does not replace it. A review of the current head is answered only by a review of that head. After a push without a new review request, it waits while required checks or `waiting_checks` are running on the current head, then returns `address_review` once those checks finish (unless a required check failed). |
 | `release_hold` | Nothing above, and the `principal` has a [hold](#holds) on the pull request. |
@@ -828,11 +828,12 @@ permission to merge.
 
 `next_step` is absent for a closed or merged pull request, and if pr-guard cannot read all
 reviews and checks. On GitHub, it is also absent while GitHub computes whether there is a
-conflict. On GitLab, it is absent with `next_step_reason: "conflict_unknown"` while
-GitLab reports an unsettled `detailed_merge_status` (such as `unchecked`, `checking`,
-`approvals_syncing`, `broken_status`, `preparing`, or an unknown value), when
-`has_conflicts` is missing (unless `detailed_merge_status` is `conflict`), or when the live source branch tip has moved past the merge
-request `sha` (stale head). On Forgejo, it is absent while Forgejo does not say that the pull request can be
+conflict. On GitLab, it is absent with `next_step_reason: "conflict_unknown"` when
+`detailed_merge_status` is empty, `unchecked`, `checking`, `approvals_syncing`,
+`broken_status`, or `preparing` (checked before `has_conflicts`), when `has_conflicts`
+is missing (unless `detailed_merge_status` is `conflict`), when
+`detailed_merge_status` is unrecognized and `has_conflicts` is `false`, or when the
+live source branch tip has moved past the merge request `sha` (stale head). On Forgejo, it is absent while Forgejo does not say that the pull request can be
 merged without a conflict, unless a workspace holds the merge or pr-guard
 [found the conflict](#conflicts-on-forgejo). That is so while Forgejo still looks for a
 conflict and for **every draft**. With the same two exceptions, it is also absent while the ref

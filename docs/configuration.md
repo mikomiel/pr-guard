@@ -194,7 +194,7 @@ with `x-access-token`. Personal, Project, and Group Access Tokens are supported:
 
 | Token | Minimum scope and role | Used for |
 | --- | --- | --- |
-| Read token (`forge.token`) | `read_api` scope, Reporter role or higher | API reads (merge requests, reviewers, notes, labels, commit statuses) and Git HTTP fetch. |
+| Read token (`forge.token`) | `read_api` and `read_repository` scopes, Reporter role or higher (on GitLab CE 19.6.4 `read_api` itself already grants `:download_code`; `read_repository` keeps Git-over-HTTP fetch working across versions and policies) | API reads (merge requests, reviewers, notes, labels, commit statuses) and Git HTTP fetch. |
 | Write token (`forge.write_token`) | `api` scope, Developer role or higher (must be distinct from `forge.token`) | Creating and editing merge requests, toggling labels, posting notes, Git HTTP push, and deleting non-protected landed branches. |
 
 GitLab-specific limits and guards:

@@ -10,7 +10,9 @@ file and go around pr-guard. Read
 
 ## 1. Install
 
-You need pr-guard 0.13.0 or later. With `uv` (no Go toolchain needed):
+For Forgejo and GitHub you need pr-guard 0.13.0 or later. GitLab support is not yet in
+a published release (the latest release in `CHANGELOG.md` is `0.14.1`), so build from
+`main` until the next release is published. With `uv` (no Go toolchain needed):
 
 ```sh
 uv tool install mm-pr-guard
@@ -35,8 +37,10 @@ and where Go puts the binary.
   to public repositories.
 - **GitHub, private repository:** a classic token with the scope `repo`. It can also
   write, so protect it. [Why not a fine-grained one](configuration.md#github).
-- **GitLab:** a Personal, Project, or Group Access Token with the scope `read_api` and
-  Reporter role or higher. See [GitLab](configuration.md#gitlab).
+- **GitLab:** a Personal, Project, or Group Access Token with the scopes `read_api` and
+  `read_repository`, and Reporter role or higher (on GitLab CE 19.6.4 `read_api`
+  already grants `:download_code`, while `read_repository` keeps Git-over-HTTP fetch
+  working across versions and policies). See [GitLab](configuration.md#gitlab).
 
 Make a private file for it:
 
