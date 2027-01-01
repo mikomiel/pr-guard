@@ -13,7 +13,7 @@ the workspace and the pull request. pr-guard does not merge or deploy.
 4. **CI**: your CI. pr-guard can only read its result.
 5. **Review**: a person or a review tool. pr-guard can only read review findings, if
    the backend returns them.
-6. **Merge decision**: a person, or [merge-guard](https://github.com/mikomiel/merge-guard), a separate project.
+6. **Merge decision**: a person, or [ExactMerge](https://github.com/mikomiel/exactmerge), a separate project.
 7. **Deployment**: outside pr-guard. Your deployment tool or a person does it.
 
 The picture is simplified. CI and review can run at the same time, and a change can

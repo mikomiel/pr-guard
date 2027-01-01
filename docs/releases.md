@@ -49,8 +49,8 @@ release-archive installs, `pr-guard update` verifies `SHA256SUMS` and runs
 
 The inputs of a release build are the tagged commit, the Go version, the modules in
 `go.mod` with their checksums in `go.sum`, the
-[`release-go` action](https://github.com/mikomiel/merge-guard/blob/main/docs/release-actions.md#go-programs)
-of merge-guard at the commit in [release.yml](../.github/workflows/release.yml),
+[`release-go` action](https://github.com/mikomiel/exactmerge/blob/main/docs/release-actions.md#go-programs)
+of ExactMerge at the commit in [release.yml](../.github/workflows/release.yml),
 and `scripts/build_wheels.py` for the PyPI wheels.
 
 The release workflow publishes the wheels to PyPI with trusted publishing and
@@ -99,7 +99,7 @@ line and each module with its checksum in a `dep` line. In the `build` lines,
 To rebuild, use Linux, the Go version that the program shows and default Go settings.
 `ACTION_COMMIT` is the 40-digit commit after `release-go@` in
 `.github/workflows/release.yml` of the tag. For `python3`, use the `python-version` in
-`actions/release-go/action.yml` of merge-guard at that commit, or Python 3.12 if that
+`actions/release-go/action.yml` of ExactMerge at that commit, or Python 3.12 if that
 file names none. If the tag has `scripts/build_release.sh`, run
 `bash scripts/build_release.sh X.Y.Z ../rebuilt` in place of the commands between
 `go mod verify` and `sha256sum`:
@@ -110,10 +110,10 @@ cd pr-guard-source
 git checkout vX.Y.Z
 go mod download
 go mod verify
-git clone https://github.com/mikomiel/merge-guard.git ../merge-guard
-git -C ../merge-guard checkout --detach ACTION_COMMIT
+git clone https://github.com/mikomiel/merge-guard.git ../exactmerge
+git -C ../exactmerge checkout --detach ACTION_COMMIT
 GO_VERSION=X.Y.Z GO_PACKAGES=./cmd/pr-guard GO_TARGETS=linux/amd64 GO_OUTPUT=../rebuilt \
-  python3 -I ../merge-guard/actions/release-go/release_go.py
+  python3 -I ../exactmerge/actions/release-go/release_go.py
 sha256sum ../rebuilt/pr-guard_*.tar.gz
 ```
 

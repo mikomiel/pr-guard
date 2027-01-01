@@ -1,4 +1,4 @@
-"""Offline consumer contract for the pinned merge-guard checkout."""
+"""Offline consumer contract for the pinned ExactMerge checkout."""
 
 import re
 import sys
@@ -6,10 +6,10 @@ from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".policy-engine"))
-from merge_guard import policy
-from merge_guard.cli import read_policy
+from exactmerge import policy
+from exactmerge.cli import read_policy
 
-rules = read_policy(".github/merge-guard.toml")
+rules = read_policy(".github/exactmerge.toml")
 assert rules.repository == "mikomiel/pr-guard" and rules.base_branch == "main"
 assert rules.require_app_approval and rules.require_reviewed_head and rules.allow_clean_refresh and not rules.carry_unchanged_diff
 assert rules.human_approval_below == "write"
@@ -32,7 +32,7 @@ for path in ("docs/agent-setup.md", "docs/benchmarks.md", "docs/change-path.md",
              "internal/contract/contract_test.go", "internal/sandbox/sandbox.go",
              "internal/sandbox/forge/forge.go", "internal/adapter/backend.go"):
     assert policy.ordinary(path, rules), path
-for path in (".github/workflows/ci.yml", ".github/merge-guard.toml", "scripts/review.py",
+for path in (".github/workflows/ci.yml", ".github/exactmerge.toml", "scripts/review.py",
              "scripts/check_policy.py", "go.mod", "go.sum", "AGENTS.md", "LICENSE", "SECURITY.md",
              "docs/security.md", "docs/usage/private/read-status.md", "docs/design/ownership-recovery.md",
              *(f"internal/adapter/{name}_test.go" for name in (
@@ -94,23 +94,32 @@ assert relay.rstrip().endswith('- run: echo "Pull request or review event receiv
 assert "pull_request_target" not in gate and "github.event.pull_request" not in gate
 assert 'workflows: ["CI", "review relay"]' in gate and "types: [completed]" in gate
 assert "  schedule:" in gate and "ref: ${{ github.event.repository.default_branch }}" in gate
-assert gate.count("persist-credentials: false") == 1 and "mode: review" in gate
+assert gate.count("persist-credentials: false") == 2 and "mode: review" in gate
 
 # Every place that states the engine revision must name the checked-out one, which CI
 # and CONTRIBUTING.md read from the merge workflow. The shared workflows have their own pin.
-advance = (workflows / "merge-guard-advance.yml").read_text()
-assert 'workflows: ["merge-guard merge"]' in advance and "types: [completed]" in advance
+advance = (workflows / "exactmerge-advance.yml").read_text()
+assert 'workflows: ["exactmerge merge"]' in advance and "types: [completed]" in advance
 assert "pull_request" not in advance and "ref: ${{ github.event.repository.default_branch }}" in advance
-assert advance.count("persist-credentials: false") == 1 and "mode: advance" in advance
+assert advance.count("persist-credentials: false") == 2 and "mode: advance" in advance
 # The key is in an environment that only `main` can use; the token of the job only reads.
-assert "      name: merge-guard-advance\n" in advance
+assert "      name: exactmerge-advance\n" in advance
 assert "permissions:\n  contents: read\n\n" in advance and advance.count("permissions:") == 1
 
-revision = re.compile(r"mikomiel/merge-guard(?:/actions/[\w-]+)?@(\S+)")
 engine_head = Path(".policy-engine/.git/HEAD").read_text().strip()
-for name in ("ci.yml", "release.yml", "release-archives.yml", rules.review_workflow, rules.merge_workflow,
-             "merge-guard-advance.yml"):
-    assert set(revision.findall((workflows / name).read_text())) == {engine_head}, name
+assert re.fullmatch(r"[0-9a-f]{40}", engine_head), engine_head
+for name in ("ci.yml", "release.yml", "release-archives.yml"):
+    found = set(re.findall(r"mikomiel/merge-guard(?:/actions/[\w-]+)?@(\S+)", (workflows / name).read_text()))
+    assert found == {engine_head}, (name, found, engine_head)
+# GitHub does not redirect `uses:` after a repository rename, but it redirects a checkout. So the gate checks out
+# the engine, and it works before and after the rename of the product repository.
+engine = re.compile(
+    r"          repository: mikomiel/merge-guard\n          ref: (\S+)  # \S+\n          path: \.exactmerge\n"
+    r"          persist-credentials: false\n      - (?:id: \w+\n        )?uses: \./\.exactmerge\n"
+)
+for name in (rules.review_workflow, rules.merge_workflow, "exactmerge-advance.yml"):
+    text = (workflows / name).read_text()
+    assert engine.findall(text) == [engine_head] and text.count("./.exactmerge") == 1, name
 
 _JOB_ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
 _YAML_KEY = re.compile(r"^([A-Za-z0-9_-]+):(?:[ \t]+(.*)|)$")
@@ -324,6 +333,6 @@ assert decision(checks=[dict(runs[0], conclusion="failure"), *runs[1:]]) == (
     False, "required_check_not_success")
 renamed = {"status": "renamed", "previous_filename": "scripts/review.py", "filename": "docs/benchmarks.md"}
 assert decision(diff=dict(comparison, files=[renamed])) == (False, "sensitive_paths")
-mixed = [*comparison["files"], {"status": "modified", "filename": ".github/merge-guard.toml"}]
+mixed = [*comparison["files"], {"status": "modified", "filename": ".github/exactmerge.toml"}]
 assert decision(dict(pr, changed_files=2), diff=dict(comparison, files=mixed)) == (False, "sensitive_paths")
 print("Review policy checks passed")

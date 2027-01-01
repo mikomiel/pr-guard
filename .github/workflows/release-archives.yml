@@ -37,7 +37,7 @@ jobs:
       # The tag exists only on this runner. Go reads the program version from it.
       - run: git tag v0.0.1
       - name: Build the release archives
-        uses: mikomiel/merge-guard/actions/release-go@765b84ae785263d404d046fd8b6e38fdf235023b  # v0.26.4
+        uses: mikomiel/merge-guard/actions/release-go@c92905601bb107239283df82f80e90e0147e2d93  # v0.27.0
         with:
           version: 0.0.1
           packages: ./cmd/pr-guard

@@ -16,7 +16,7 @@ fetch the public policy engine once, then run its consumer checks offline:
 
 ```sh
 git clone https://github.com/mikomiel/merge-guard.git .policy-engine
-git -C .policy-engine checkout --detach "$(sed -nE 's/.*uses: mikomiel\/merge-guard@([0-9a-f]{40}).*/\1/p' .github/workflows/merge-guard-merge.yml)"
+git -C .policy-engine checkout --detach "$(sed -nE 's/^ *ref: ([0-9a-f]{40}) .*/\1/p' .github/workflows/exactmerge-merge.yml)"
 python3 -I scripts/check_policy.py
 ```
 
@@ -63,7 +63,7 @@ settings and stops if the checkout has a root `.gitleaksignore` file. Never
 paste real configuration, credentials or unsanitized output into an issue, PR
 or test.
 
-The required `public-content` job checks the result of the pinned merge-guard
+The required `public-content` job checks the result of the pinned ExactMerge
 scan before running the local scanner. Both scans must pass. The shared scan
 uses the base branch's identifier checker and checksum exception on pull
 requests. The exception covers every version of one public Go module, so the
@@ -106,11 +106,11 @@ on the protected default branch reads the current state from GitHub after a
 relay or CI run completes and on a schedule. A historical green status alone
 cannot authorize a merge.
 
-After each merge, `merge-guard-advance.yml` updates one approved pull request of
+After each merge, `exactmerge-advance.yml` updates one approved pull request of
 this repository that is behind `main`, so that its checks run again. It never
 merges.
 
-Only paths explicitly listed in [.github/merge-guard.toml](.github/merge-guard.toml)
+Only paths explicitly listed in [.github/exactmerge.toml](.github/exactmerge.toml)
 are eligible for automatic merge. The list covers the guides, the contract, the
 examples and the test helpers in `internal/sandbox`. It does not cover the code that starts,
 selects and runs a backend, the MCP server and its tool inputs, or the tests of these
@@ -134,15 +134,15 @@ merging that pull request. No other merge publishes anything.
 
 The merge creates the tag and a draft release. The tag starts
 [release.yml](.github/workflows/release.yml), which checks the tag, builds the
-archives with the `release-go` action of merge-guard, attests them and publishes the draft
+archives with the `release-go` action of ExactMerge, attests them and publishes the draft
 with `SHA256SUMS`. A published release cannot change.
 
 To continue a failed release, run the failed jobs again or run
 `gh workflow run release.yml --ref vX.Y.Z`. If the code is wrong, release the
-next version. The [release actions](https://github.com/mikomiel/merge-guard/blob/main/docs/release-actions.md)
+next version. The [release actions](https://github.com/mikomiel/exactmerge/blob/main/docs/release-actions.md)
 describe the checks and their refusals. A failed `release-please` job is different:
 if a draft release exists already, do not run that job again. Follow
-[its section](https://github.com/mikomiel/merge-guard/blob/main/docs/release-actions.md#the-release-please-job-failed)
+[its section](https://github.com/mikomiel/exactmerge/blob/main/docs/release-actions.md#the-release-please-job-failed)
 of that document.
 
 ## License

@@ -138,7 +138,7 @@ write statuses and change workflows.
 
 pr-guard shows evidence. Nothing that it returns is permission to merge. It does
 not merge, approve, queue, deploy, tag or rerun CI. A person or a separate tool,
-such as [merge-guard](https://github.com/mikomiel/merge-guard), decides about the
+such as [ExactMerge](https://github.com/mikomiel/exactmerge), decides about the
 merge.
 
 ## Merging the code of this backend
@@ -152,5 +152,5 @@ merges `cmd/pr-guard`.
 Some existing code of the same executable stays on the list: `internal/contract`,
 which checks requests and replies, and `internal/adapter/backend.go`, the synthetic
 example. A change there can still merge automatically after the App approval and
-the required checks. The [merge policy](../../.github/merge-guard.toml) lists what
+the required checks. The [merge policy](../../.github/exactmerge.toml) lists what
 may merge automatically, and `scripts/check_policy.py` asserts this.
