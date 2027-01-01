@@ -39,7 +39,7 @@
 <path class="arrow" d="M200 405v18m-6-7l6 7 6-7"/>
 <rect class="box" x="20" y="426" width="360" height="60" rx="8"/>
 <text class="name" x="200" y="451">Merge decision</text>
-<text x="200" y="473">A person or merge-guard (separate project)</text>
+<text x="200" y="473">A person or ExactMerge (separate project)</text>
 <path class="arrow" d="M200 487v18m-6-7l6 7 6-7"/>
 <rect class="box" x="20" y="508" width="360" height="60" rx="8"/>
 <text class="name" x="200" y="533">Deployment</text>

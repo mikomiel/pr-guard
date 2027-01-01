@@ -216,7 +216,7 @@ For a backend program that reads real pull requests, see the
 - [Contributing](https://github.com/mikomiel/pr-guard/blob/main/CONTRIBUTING.md): local checks and review.
 - [Security](https://github.com/mikomiel/pr-guard/blob/main/SECURITY.md): private reporting.
 
-[merge-guard](https://github.com/mikomiel/merge-guard) checks reviews
+[ExactMerge](https://github.com/mikomiel/exactmerge) checks reviews
 for this repository but is not a runtime dependency.
 
 ## License
