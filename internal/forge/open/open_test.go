@@ -34,11 +34,11 @@ func TestOpen(t *testing.T) {
 			t.Errorf("gitlab %s: %v, %v", url, gitlabReader, err)
 			continue
 		}
-		if writer, err := WriterFrom(gitlabReader, "write"); err == nil || writer != nil {
+		if writer, err := WriterFrom(gitlabReader, "write"); err != nil || writer == nil {
 			t.Errorf("gitlab WriterFrom %s: %v, %v", url, writer, err)
 		}
 	}
-	if writer, err := Writer(forge.GitLab, address, "read", "write"); err == nil || writer != nil {
+	if writer, err := Writer(forge.GitLab, address, "read", "write"); err != nil || writer == nil {
 		t.Errorf("gitlab Writer: %v, %v", writer, err)
 	}
 	if reader, err := Reader(forge.Forgejo, address, "read"); err != nil || reader == nil {
@@ -71,6 +71,9 @@ func TestOpen(t *testing.T) {
 	}
 	if writer, err := Writer(forge.GitHub, "https://github.com", "read", "read"); err == nil || writer != nil {
 		t.Errorf("github one token: %v, %v", writer, err)
+	}
+	if writer, err := Writer(forge.GitLab, address, "read", "read"); err == nil || writer != nil {
+		t.Errorf("gitlab one token: %v, %v", writer, err)
 	}
 }
 
@@ -105,7 +108,7 @@ func TestCheckRepository(t *testing.T) {
 }
 
 func TestWriterFrom(t *testing.T) {
-	for kind, url := range map[string]string{forge.Forgejo: "https://forge.example", forge.GitHub: "https://github.com"} {
+	for kind, url := range map[string]string{forge.Forgejo: "https://forge.example", forge.GitHub: "https://github.com", forge.GitLab: "https://forge.example"} {
 		reader, err := Reader(kind, url, "read")
 		if err != nil {
 			t.Fatal(err)

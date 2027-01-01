@@ -85,18 +85,20 @@ func TestForgeGitLab(t *testing.T) {
 				"[[repositories]]\nalias = \"two\"\nrepository = \"group/sub/proj\"\n",
 			"key repository in entry 2 of repositories repeats an earlier repository",
 		},
-		"hold_label refused": {
-			gitLab + glURL + token + "hold_label = \"hold\"\n",
-			"key forge.hold_label needs a forge that pr-guard can write to",
-		},
-		"delete_landed_branch refused": {
-			gitLab + glURL + token + "write_token = { file = \"/synthetic/write\" }\n" + entry + nested + "delete_landed_branch = true\n",
-			"key delete_landed_branch in entry 1 of repositories needs a forge that pr-guard can write to",
+		"delete_landed_branch needs write_token": {
+			gitLab + glURL + token + entry + nested + "delete_landed_branch = true\n",
+			"key delete_landed_branch in entry 1 of repositories needs forge.write_token",
 		},
 	} {
 		if cfg, err := Load(write(t, tc.content)); cfg != nil || err == nil || err.Error() != tc.want {
 			t.Errorf("%s: %+v, %v", name, cfg, err)
 		}
+	}
+	if cfg, err := Load(write(t, gitLab+glURL+token+"hold_label = \"hold\"\n")); err != nil || cfg.Forge.HoldLabel != "hold" {
+		t.Errorf("hold_label: %+v, %v", cfg, err)
+	}
+	if cfg, err := Load(write(t, gitLab+glURL+token+"write_token = { file = \"/synthetic/write\" }\n"+entry+nested+"delete_landed_branch = true\n")); err != nil || !cfg.Repositories[0].DeleteLandedBranch {
+		t.Errorf("delete_landed_branch: %+v, %v", cfg, err)
 	}
 }
 

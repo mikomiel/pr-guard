@@ -86,6 +86,15 @@ func WriterFrom(reader forge.Reader, writeToken string) (forge.Writer, error) {
 			return nil, err
 		}
 		return writer, nil
+	case *gitlab.Client:
+		if c == nil {
+			return nil, errors.New("unknown forge reader")
+		}
+		writer, err := gitlab.NewWriter(c, writeToken)
+		if err != nil {
+			return nil, err
+		}
+		return writer, nil
 	default:
 		return nil, errors.New("unknown forge reader")
 	}

@@ -40,7 +40,7 @@ func TestNoWorkspaceWithoutWrites(t *testing.T) {
 		ran = true
 		return unavailable, nil
 	}
-	for kind, want := range map[string]bool{"forgejo": true, "github": true, "other": false} {
+	for kind, want := range map[string]bool{"forgejo": true, "github": true, "gitlab": true, "other": false} {
 		ran = false
 		cfg := &config.Config{Forge: &config.Forge{Kind: kind}}
 		var out bytes.Buffer
