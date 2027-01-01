@@ -686,6 +686,31 @@ func validGoMemLimit(v string) bool {
 	return err == nil && n > 0 && n <= math.MaxInt64/mult
 }
 
+func hasControl(v string) bool {
+	for _, r := range v {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func validAbsPath(v string) bool {
+	return v != "" && filepath.IsAbs(v) && !hasControl(v)
+}
+
+func validAbsPathList(v string) bool {
+	if v == "" || hasControl(v) {
+		return false
+	}
+	for part := range strings.SplitSeq(v, string(os.PathListSeparator)) {
+		if !filepath.IsAbs(part) {
+			return false
+		}
+	}
+	return true
+}
+
 func childEnv(builtIn bool, lookup func(string) (string, bool)) []string {
 	env := []string{"PATH=/usr/local/bin:/usr/bin:/bin"}
 	if !builtIn {
@@ -695,5 +720,19 @@ func childEnv(builtIn bool, lookup func(string) (string, bool)) []string {
 	if v, ok := lookup("GOMEMLIMIT"); ok && validGoMemLimit(v) {
 		limit = v
 	}
-	return append(env, "GOMEMLIMIT="+limit)
+	env = append(env, "GOMEMLIMIT="+limit)
+	for _, spec := range []struct {
+		name  string
+		valid func(string) bool
+	}{
+		{"SSL_CERT_FILE", validAbsPath},
+		{"SSL_CERT_DIR", validAbsPathList},
+		{"GIT_SSL_CAINFO", validAbsPath},
+		{"GIT_SSL_CAPATH", validAbsPath},
+	} {
+		if v, ok := lookup(spec.name); ok && spec.valid(v) {
+			env = append(env, spec.name+"="+v)
+		}
+	}
+	return env
 }

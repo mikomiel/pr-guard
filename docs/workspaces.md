@@ -732,9 +732,10 @@ backend process, and the cursor is all that the next one needs.
   required check — in which case `until` can still report `settled`; otherwise it refuses
   immediately without retrying), or if the
   forge does not permit a read of the pull request, its reviews, its results or their
-  runs. For a command-backed `forge.token`, an HTTP `401` refreshes the token once per
-  error streak (up to 3 refreshes per wait) before refusing; HTTP `403`, rate limits,
-  and static file tokens are never retried.
+  runs. On HTTP `401`, `wait_event` reloads `forge.token` (command or file) once per
+  error streak (up to 3 refreshes per wait) and fails closed immediately if the
+  reloaded token is unchanged or unreadable; HTTP `403` and rate limits are never
+  retried.
 
 ### Review findings
 

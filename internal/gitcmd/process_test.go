@@ -4,11 +4,15 @@ package gitcmd
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
+	"net/http/cgi"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -269,4 +273,143 @@ func TestBackendSIGTERM(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.gone(pids)
+}
+
+func envMap(env []string) map[string][]string {
+	out := make(map[string][]string, len(env))
+	for _, entry := range env {
+		if k, v, ok := strings.Cut(entry, "="); ok {
+			out[k] = append(out[k], v)
+		}
+	}
+	return out
+}
+
+func TestEnvironmentWithTLSAndProxies(t *testing.T) {
+	validVars := map[string]string{
+		"SSL_CERT_FILE":  "/etc/ssl/cert.pem",
+		"SSL_CERT_DIR":   "/etc/ssl/certs:/usr/local/share/ca-certificates",
+		"GIT_SSL_CAINFO": "/etc/ssl/git.pem",
+		"GIT_SSL_CAPATH": "/etc/ssl/git-certs",
+		"HTTP_PROXY":     "http://127.0.0.1:8080",
+		"HTTPS_PROXY":    "http://127.0.0.1:8080",
+		"ALL_PROXY":      "socks5://127.0.0.1:1080",
+		"http_proxy":     "http://127.0.0.1:8080",
+		"https_proxy":    "http://127.0.0.1:8080",
+		"all_proxy":      "socks5://127.0.0.1:1080",
+	}
+	lookup := func(vars map[string]string) func(string) (string, bool) {
+		return func(k string) (string, bool) { v, ok := vars[k]; return v, ok }
+	}
+	tlsKeys := []string{"SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH"}
+	proxyKeys := []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"}
+
+	for _, sub := range []string{"fetch", "ls-remote", "push"} {
+		t.Run("transport/"+sub, func(t *testing.T) {
+			env := envMap(environmentWith(Command{Args: []string{sub}}, lookup(validVars)))
+			if _, ok := env["GIT_ALLOW_PROTOCOL"]; ok {
+				t.Errorf("%s unexpectedly set GIT_ALLOW_PROTOCOL", sub)
+			}
+			for _, k := range tlsKeys {
+				if got := env[k]; !slices.Equal(got, []string{validVars[k]}) {
+					t.Errorf("%s: %s=%v, want [%q]", sub, k, got, validVars[k])
+				}
+			}
+			for _, k := range proxyKeys {
+				if got, ok := env[k]; ok {
+					t.Errorf("%s leaked proxy %s=%v", sub, k, got)
+				}
+			}
+		})
+	}
+
+	for _, sub := range []string{"status", "rev-parse"} {
+		t.Run("non-transport/"+sub, func(t *testing.T) {
+			env := envMap(environmentWith(Command{Args: []string{sub}}, lookup(validVars)))
+			if got := env["GIT_ALLOW_PROTOCOL"]; !slices.Equal(got, []string{""}) {
+				t.Errorf("%s: GIT_ALLOW_PROTOCOL=%v, want [\"\"]", sub, got)
+			}
+			for _, k := range append(slices.Clone(tlsKeys), proxyKeys...) {
+				if got, ok := env[k]; ok {
+					t.Errorf("%s leaked %s=%v", sub, k, got)
+				}
+			}
+		})
+	}
+
+	t.Run("drops invalid tls values", func(t *testing.T) {
+		invalid := map[string]string{
+			"SSL_CERT_FILE":  "relative/cert.pem",
+			"SSL_CERT_DIR":   "/etc/ssl/certs:",
+			"GIT_SSL_CAINFO": "",
+			"GIT_SSL_CAPATH": "/etc/ssl/git-certs\nFOO=1",
+		}
+		env := envMap(environmentWith(Command{Args: []string{"ls-remote"}}, lookup(invalid)))
+		for _, k := range tlsKeys {
+			if got, ok := env[k]; ok {
+				t.Errorf("invalid %s was forwarded: %v", k, got)
+			}
+		}
+		for _, badDir := range []string{":/etc/ssl/certs", "/etc/ssl/certs::/other", "/etc/ssl/certs:rel", "/etc/ssl/certs\x00", "/etc/ssl/certs\x7f"} {
+			env := envMap(environmentWith(Command{Args: []string{"fetch"}}, lookup(map[string]string{"SSL_CERT_DIR": badDir})))
+			if got, ok := env["SSL_CERT_DIR"]; ok {
+				t.Errorf("invalid SSL_CERT_DIR=%q was forwarded: %v", badDir, got)
+			}
+		}
+	})
+
+	t.Run("c.Env override precedence", func(t *testing.T) {
+		raw := environmentWith(Command{
+			Args: []string{"fetch"},
+			Env:  []string{"GIT_SSL_CAINFO=/override/ca.pem"},
+		}, lookup(validVars))
+		vals := envMap(raw)["GIT_SSL_CAINFO"]
+		if len(vals) != 2 || vals[0] != "/etc/ssl/git.pem" || vals[1] != "/override/ca.pem" {
+			t.Fatalf("GIT_SSL_CAINFO=%v, want forwarded then override", vals)
+		}
+	})
+}
+
+func TestLSRemoteTLSCAEnv(t *testing.T) {
+	f := newFixture(t)
+	mainSHA := f.git(f.clone.Dir, "rev-parse", "refs/heads/main")
+	srv := httptest.NewTLSServer(&cgi.Handler{
+		Path: f.runner.path,
+		Args: []string{"http-backend"},
+		Env: []string{
+			"GIT_PROJECT_ROOT=" + f.root,
+			"GIT_HTTP_EXPORT_ALL=1",
+			"GIT_CONFIG_NOSYSTEM=1",
+		},
+	})
+	t.Cleanup(srv.Close)
+
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	if err := os.WriteFile(caFile, caPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("GIT_SSL_CAINFO", "")
+	t.Setenv("SSL_CERT_FILE", "")
+	t.Setenv("SSL_CERT_DIR", "")
+	t.Setenv("GIT_SSL_CAPATH", "")
+
+	remoteURL := srv.URL + "/clone.git"
+	if _, err := f.runner.exec(t.Context(), Command{Repo: f.clone, Args: []string{"ls-remote", remoteURL}}); err == nil {
+		t.Fatalf("ls-remote succeeded without CA env vars")
+	}
+
+	t.Setenv("GIT_SSL_CAINFO", caFile)
+	t.Setenv("SSL_CERT_FILE", caFile)
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	t.Setenv("https_proxy", "http://127.0.0.1:1")
+
+	out, err := f.runner.exec(t.Context(), Command{Repo: f.clone, Args: []string{"ls-remote", remoteURL}})
+	if err != nil {
+		t.Fatalf("ls-remote with CA env vars failed: %v", err)
+	}
+	if !strings.Contains(string(out), mainSHA+"\trefs/heads/main") {
+		t.Fatalf("ls-remote output %q missing main SHA %s", out, mainSHA)
+	}
 }
