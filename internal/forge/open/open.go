@@ -9,22 +9,33 @@ import (
 	"github.com/mikomiel/pr-guard/internal/forge"
 	"github.com/mikomiel/pr-guard/internal/forge/forgejo"
 	"github.com/mikomiel/pr-guard/internal/forge/github"
+	"github.com/mikomiel/pr-guard/internal/forge/gitlab"
 )
 
 // Reader checks its arguments. It sends no request.
 func Reader(kind, address, token string) (forge.Reader, error) {
-	if kind == forge.GitHub {
+	switch kind {
+	case forge.Forgejo:
+		client, err := forgejo.New(address, token)
+		if err != nil {
+			return nil, err // Not client: a nil pointer is not a nil Reader.
+		}
+		return client, nil
+	case forge.GitHub:
 		client, err := github.New(address, token)
 		if err != nil {
 			return nil, err // Not client: a nil pointer is not a nil Reader.
 		}
 		return client, nil
+	case forge.GitLab:
+		client, err := gitlab.New(address, token)
+		if err != nil {
+			return nil, err // Not client: a nil pointer is not a nil Reader.
+		}
+		return client, nil
+	default:
+		return nil, fmt.Errorf("the forge kind %w", forge.CheckKind(kind))
 	}
-	client, err := newClient(kind, address, token)
-	if err != nil {
-		return nil, err // Not client: a nil pointer is not a nil Reader.
-	}
-	return client, nil
 }
 
 // CheckRepository returns nil if name has the form of a repository name on a
@@ -36,6 +47,8 @@ func CheckRepository(kind, name string) error {
 		return forgejo.CheckRepository(name)
 	case forge.GitHub:
 		return github.CheckRepository(name)
+	case forge.GitLab:
+		return gitlab.CheckRepository(name)
 	}
 	return errors.New("of an unknown forge kind")
 }
@@ -86,11 +99,4 @@ func Writer(kind, address, token, writeToken string) (forge.Writer, error) {
 		return nil, err
 	}
 	return WriterFrom(reader, writeToken)
-}
-
-func newClient(kind, address, token string) (*forgejo.Client, error) {
-	if err := forge.CheckKind(kind); err != nil {
-		return nil, fmt.Errorf("the forge kind %w", err)
-	}
-	return forgejo.New(address, token)
 }

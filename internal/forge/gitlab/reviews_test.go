@@ -1,12 +1,12 @@
-package gitlab
+package gitlab_test
 
 import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,8 +14,40 @@ import (
 	"github.com/mikomiel/pr-guard/internal/config"
 	"github.com/mikomiel/pr-guard/internal/contract"
 	"github.com/mikomiel/pr-guard/internal/forge"
+	"github.com/mikomiel/pr-guard/internal/forge/gitlab"
 	"github.com/mikomiel/pr-guard/internal/nextstep"
 )
+
+const (
+	reviewRepo   = "group/subgroup/project"
+	reviewSecret = "synthetic-token"
+)
+
+type reviewPageReply struct {
+	code   int
+	body   string
+	header map[string]string
+}
+
+func newReviewTestClient(t *testing.T, prefix string, h http.HandlerFunc) *gitlab.Client {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	c, err := gitlab.New(srv.URL+prefix, reviewSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func assertReviewNoLeak(t *testing.T, err error, hidden ...string) {
+	t.Helper()
+	for _, s := range hidden {
+		if strings.Contains(err.Error(), s) {
+			t.Errorf("error leaked %q: %v", s, err)
+		}
+	}
+}
 
 func TestReviewsOrderStatesAndNotes(t *testing.T) {
 	const (
@@ -29,7 +61,7 @@ func TestReviewsOrderStatesAndNotes(t *testing.T) {
 
 	// Match GitLab /reviewers payload shape: only state, created_at (assignment
 	// time, earlier than every note below), and user.id — no updated_at field.
-	reviewerPages := []pageReply{
+	reviewerPages := []reviewPageReply{
 		{
 			body: `[
 				{"state":"requested_changes","created_at":"2026-12-01T08:00:00Z","user":{"id":20}},
@@ -49,7 +81,7 @@ func TestReviewsOrderStatesAndNotes(t *testing.T) {
 			header: map[string]string{"X-Total": "8"},
 		},
 	}
-	notePages := []pageReply{
+	notePages := []reviewPageReply{
 		{
 			body: `[
 				{"id":5,"body":"assigned","system":true,"author":{"id":1}},
@@ -69,9 +101,9 @@ func TestReviewsOrderStatesAndNotes(t *testing.T) {
 
 	var order []string
 	revIdx, noteIdx := 0, 0
-	c := newTestClient(t, "", func(w http.ResponseWriter, r *http.Request) {
+	c := newReviewTestClient(t, "", func(w http.ResponseWriter, r *http.Request) {
 		order = append(order, r.RequestURI)
-		send := func(rep pageReply) {
+		send := func(rep reviewPageReply) {
 			for k, v := range rep.header {
 				w.Header().Set(k, v)
 			}
@@ -87,7 +119,7 @@ func TestReviewsOrderStatesAndNotes(t *testing.T) {
 			fmt.Fprint(w, mrOK)
 		case strings.HasPrefix(r.RequestURI, mrBase+"/notes?"):
 			q := r.URL.Query()
-			if q.Get("order_by") != "created_at" || q.Get("sort") != "asc" || q.Get("per_page") != strconv.Itoa(pageSize) {
+			if q.Get("order_by") != "created_at" || q.Get("sort") != "asc" || q.Get("per_page") != "100" {
 				t.Errorf("notes query = %q", r.URL.RawQuery)
 			}
 			send(notePages[noteIdx])
@@ -98,7 +130,7 @@ func TestReviewsOrderStatesAndNotes(t *testing.T) {
 		}
 	})
 
-	got, err := c.Reviews(t.Context(), repo, 7)
+	got, err := c.Reviews(t.Context(), reviewRepo, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +215,7 @@ func TestReviewsDetailedMergeStatus(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := newTestClient(t, "", func(w http.ResponseWriter, r *http.Request) {
+			c := newReviewTestClient(t, "", func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case strings.HasSuffix(r.URL.EscapedPath(), "/reviewers"):
 					fmt.Fprint(w, tc.reviewers)
@@ -195,12 +227,12 @@ func TestReviewsDetailedMergeStatus(t *testing.T) {
 					fmt.Fprint(w, projOK)
 				}
 			})
-			got, err := c.Reviews(t.Context(), repo, 7)
+			got, err := c.Reviews(t.Context(), reviewRepo, 7)
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) || got != nil {
 					t.Fatalf("got (%+v, %v), want (nil, %v)", got, err, tc.wantErr)
 				}
-				assertNoLeak(t, err, secret, "group", "127.0.0.1", head)
+				assertReviewNoLeak(t, err, reviewSecret, "group", "127.0.0.1", head)
 				return
 			}
 			if err != nil || !reflect.DeepEqual(got, tc.want) {
@@ -267,7 +299,7 @@ func TestReviewsNextStep(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := newTestClient(t, "", func(w http.ResponseWriter, r *http.Request) {
+			c := newReviewTestClient(t, "", func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case strings.HasSuffix(r.URL.EscapedPath(), "/reviewers"):
 					fmt.Fprint(w, tc.reviewers)
@@ -279,7 +311,7 @@ func TestReviewsNextStep(t *testing.T) {
 					fmt.Fprint(w, projOK)
 				}
 			})
-			got, err := c.Reviews(t.Context(), repo, 7)
+			got, err := c.Reviews(t.Context(), reviewRepo, 7)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -300,49 +332,49 @@ func TestReviewsErrors(t *testing.T) {
 	)
 	head := strings.Repeat("c", 40)
 	mrOK := fmt.Sprintf(`{"iid":7,"sha":"%s","target_project_id":42}`, head)
-	empty := pageReply{body: `[]`}
+	empty := reviewPageReply{body: `[]`}
 
 	called := false
-	c := newTestClient(t, "", func(w http.ResponseWriter, r *http.Request) { called = true })
+	c := newReviewTestClient(t, "", func(w http.ResponseWriter, r *http.Request) { called = true })
 	for _, tc := range []struct {
 		name, repo string
 		num        int64
 	}{
 		{"single repo", "single", 7},
-		{"zero number", repo, 0},
-		{"negative number", repo, -1},
+		{"zero number", reviewRepo, 0},
+		{"negative number", reviewRepo, -1},
 	} {
 		if _, err := c.Reviews(t.Context(), tc.repo, tc.num); err == nil {
 			t.Errorf("%s: expected error", tc.name)
 		} else {
-			assertNoLeak(t, err, secret, "group", "single")
+			assertReviewNoLeak(t, err, reviewSecret, "group", "single")
 		}
 	}
 	if called {
 		t.Fatal("invalid input sent a request")
 	}
 
-	ok := func(body string) pageReply { return pageReply{body: body} }
+	ok := func(body string) reviewPageReply { return reviewPageReply{body: body} }
 	for _, tc := range []struct {
 		name                       string
-		proj, reviewers, mr, notes pageReply
+		proj, reviewers, mr, notes reviewPageReply
 		want                       error
 	}{
 		{"proj zero id", ok(`{"id":0,"path_with_namespace":"group/subgroup/project"}`), empty, ok(mrOK), empty, forge.ErrInvalid},
 		{"proj mismatch", ok(`{"id":42,"path_with_namespace":"group/other/project"}`), empty, ok(mrOK), empty, forge.ErrInvalid},
 		{"proj null", ok(`null`), empty, ok(mrOK), empty, forge.ErrInvalid},
-		{"proj 404", pageReply{code: 404, body: leak}, empty, ok(mrOK), empty, forge.ErrNotFound},
+		{"proj 404", reviewPageReply{code: 404, body: leak}, empty, ok(mrOK), empty, forge.ErrNotFound},
 		{"reviewers null", ok(projOK), ok(`null`), ok(mrOK), empty, forge.ErrInvalid},
 		{"reviewers missing user", ok(projOK), ok(`[{"state":"approved","created_at":"2026-12-01T00:00:00Z"}]`), ok(mrOK), empty, forge.ErrInvalid},
 		{"reviewers bad user id", ok(projOK), ok(`[{"state":"approved","created_at":"2026-12-01T00:00:00Z","user":{"id":0}}]`), ok(mrOK), empty, forge.ErrInvalid},
 		{"reviewers unknown state", ok(projOK), ok(`[{"state":"mystery","created_at":"2026-12-01T00:00:00Z","user":{"id":1}}]`), ok(fmt.Sprintf(`{"iid":7,"sha":"%s","target_project_id":42,"detailed_merge_status":"requested_changes"}`, head)), empty, forge.ErrInvalid},
-		{"reviewers 403", ok(projOK), pageReply{code: 403, body: leak}, ok(mrOK), empty, forge.ErrNotPermitted},
+		{"reviewers 403", ok(projOK), reviewPageReply{code: 403, body: leak}, ok(mrOK), empty, forge.ErrNotPermitted},
 		{"mr iid mismatch", ok(projOK), empty, ok(fmt.Sprintf(`{"iid":8,"sha":"%s","target_project_id":42}`, head)), empty, forge.ErrInvalid},
 		{"mr project mismatch", ok(projOK), empty, ok(fmt.Sprintf(`{"iid":7,"sha":"%s","target_project_id":99}`, head)), empty, forge.ErrInvalid},
 		{"mr project missing", ok(projOK), empty, ok(fmt.Sprintf(`{"iid":7,"sha":"%s"}`, head)), empty, forge.ErrInvalid},
 		{"mr bad sha", ok(projOK), empty, ok(`{"iid":7,"sha":"main","target_project_id":42}`), empty, forge.ErrInvalid},
 		{"mr null", ok(projOK), empty, ok(`null`), empty, forge.ErrInvalid},
-		{"mr 500", ok(projOK), empty, pageReply{code: 500, body: leak}, empty, forge.ErrUnavailable},
+		{"mr 500", ok(projOK), empty, reviewPageReply{code: 500, body: leak}, empty, forge.ErrUnavailable},
 		{"notes null", ok(projOK), empty, ok(mrOK), ok(`null`), forge.ErrInvalid},
 		{"notes nil body", ok(projOK), empty, ok(mrOK), ok(`[{"id":1,"system":false,"created_at":"2026-12-01T00:00:00Z"}]`), forge.ErrInvalid},
 		{"notes nil system", ok(projOK), empty, ok(mrOK), ok(`[{"id":1,"body":"hi","created_at":"2026-12-01T00:00:00Z"}]`), forge.ErrInvalid},
@@ -352,13 +384,13 @@ func TestReviewsErrors(t *testing.T) {
 		{"notes bad author id", ok(projOK), empty, ok(mrOK), ok(`[{"id":1,"body":"hi","system":false,"created_at":"2026-12-01T00:00:00Z","author":{"id":0}}]`), forge.ErrInvalid},
 		{"notes bad position json", ok(projOK), empty, ok(mrOK), ok(`[{"id":1,"body":"hi","system":false,"created_at":"2026-12-01T00:00:00Z","position":"x"}]`), forge.ErrInvalid},
 		{"notes bad position sha", ok(projOK), empty, ok(mrOK), ok(`[{"id":1,"body":"hi","system":false,"created_at":"2026-12-01T00:00:00Z","position":{"head_sha":"bad"}}]`), forge.ErrInvalid},
-		{"notes 403", ok(projOK), empty, ok(mrOK), pageReply{code: 403, body: leak}, forge.ErrNotPermitted},
-		{"notes 404", ok(projOK), empty, ok(mrOK), pageReply{code: 404, body: leak}, forge.ErrNotFound},
-		{"notes 500", ok(projOK), empty, ok(mrOK), pageReply{code: 500, body: leak}, forge.ErrUnavailable},
+		{"notes 403", ok(projOK), empty, ok(mrOK), reviewPageReply{code: 403, body: leak}, forge.ErrNotPermitted},
+		{"notes 404", ok(projOK), empty, ok(mrOK), reviewPageReply{code: 404, body: leak}, forge.ErrNotFound},
+		{"notes 500", ok(projOK), empty, ok(mrOK), reviewPageReply{code: 500, body: leak}, forge.ErrUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := newTestClient(t, "", func(w http.ResponseWriter, r *http.Request) {
-				var rep pageReply
+			srv := newReviewTestClient(t, "", func(w http.ResponseWriter, r *http.Request) {
+				var rep reviewPageReply
 				switch {
 				case strings.HasSuffix(r.URL.EscapedPath(), "/reviewers"):
 					rep = tc.reviewers
@@ -374,11 +406,11 @@ func TestReviewsErrors(t *testing.T) {
 				}
 				fmt.Fprint(w, rep.body)
 			})
-			got, err := srv.Reviews(t.Context(), repo, 7)
+			got, err := srv.Reviews(t.Context(), reviewRepo, 7)
 			if !errors.Is(err, tc.want) || got != nil {
 				t.Fatalf("got (%+v, %v), want (nil, %v)", got, err, tc.want)
 			}
-			assertNoLeak(t, err, leak, secret, "group", "127.0.0.1", head)
+			assertReviewNoLeak(t, err, leak, reviewSecret, "group", "127.0.0.1", head)
 		})
 	}
 }

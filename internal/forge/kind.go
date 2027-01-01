@@ -10,6 +10,7 @@ import (
 const (
 	Forgejo = "forgejo" // a Forgejo server
 	GitHub  = "github"  // github.com
+	GitLab  = "gitlab"  // a GitLab server
 )
 
 var namePart = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
@@ -23,8 +24,8 @@ func IsNamePart(part string) bool {
 // CheckKind returns nil if kind is a known kind. Its error completes a sentence
 // about the key, and does not repeat kind.
 func CheckKind(kind string) error {
-	if kind != Forgejo && kind != GitHub {
-		return errors.New(`must be "` + Forgejo + `" or "` + GitHub + `"`)
+	if kind != Forgejo && kind != GitHub && kind != GitLab {
+		return errors.New(`must be "` + Forgejo + `", "` + GitHub + `" or "` + GitLab + `"`)
 	}
 	return nil
 }
