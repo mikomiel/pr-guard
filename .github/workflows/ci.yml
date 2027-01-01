@@ -27,7 +27,7 @@ jobs:
       - id: engine
         name: Read the ExactMerge release that merges here
         run: |
-          echo "sha=$(sed -nE 's/.*uses: mikomiel\/exactmerge@([0-9a-f]{40}).*/\1/p' .github/workflows/exactmerge-merge.yml)" >> "$GITHUB_OUTPUT"
+          echo "sha=$(sed -nE 's/^ *ref: ([0-9a-f]{40}) .*/\1/p' .github/workflows/exactmerge-merge.yml)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: mikomiel/merge-guard

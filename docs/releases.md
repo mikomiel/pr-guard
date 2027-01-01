@@ -110,7 +110,7 @@ cd pr-guard-source
 git checkout vX.Y.Z
 go mod download
 go mod verify
-git clone https://github.com/mikomiel/exactmerge.git ../exactmerge
+git clone https://github.com/mikomiel/merge-guard.git ../exactmerge
 git -C ../exactmerge checkout --detach ACTION_COMMIT
 GO_VERSION=X.Y.Z GO_PACKAGES=./cmd/pr-guard GO_TARGETS=linux/amd64 GO_OUTPUT=../rebuilt \
   python3 -I ../exactmerge/actions/release-go/release_go.py
