@@ -195,6 +195,8 @@ func TestClaimWithASlowFetch(t *testing.T) {
 		t.Error("the claim took", took)
 	}
 	f.hangFetch.Store(false)
+	// Restore the default tipLimit so the settling read and fetch do not inherit the 2s slow-fetch timeout.
+	f.hooks.tipLimit = 0
 	want(t, f.call(f.loaded(), "two", "claim", argument), `"unresolved":false`)
 }
 
