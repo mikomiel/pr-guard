@@ -17,7 +17,7 @@ go to stderr.
 | `pr-guard tools` | Lists the available tools with their schemas, as the MCP server publishes them. |
 | `pr-guard read [--version N] NAME` | Runs one [read operation](contract.md#read-operations) with JSON arguments from stdin. |
 | `pr-guard mcp` | Serves one [MCP client](clients.md) over stdio. |
-| `pr-guard config init --out FILE (--forge forgejo --url URL \| --forge github [--url URL]) --alias NAME --repo OWNER/NAME [--token-file FILE] [--state-dir DIR] [--workspace-dir DIR] [--principal NAME]` | Writes a starter [configuration file](configuration.md#configuration-file) with mode `0600` without overwriting an existing file (JSON). `--url` is required for `forgejo` and defaults to `https://github.com` for `github`. Omitting `--token-file` writes the placeholder `/path/to/forge-token`, which fails `config check` until replaced with a real `0600` token file. |
+| `pr-guard config init --out FILE (--forge forgejo --url URL \| --forge github [--url URL] \| --forge gitlab --url URL) --alias NAME --repo OWNER/NAME [--token-file FILE] [--state-dir DIR] [--workspace-dir DIR] [--principal NAME]` | Writes a starter [configuration file](configuration.md#configuration-file) with mode `0600` without overwriting an existing file (JSON). `--url` is required for `forgejo` and `gitlab`, and defaults to `https://github.com` for `github`. Omitting `--token-file` writes the placeholder `/path/to/forge-token`, which fails `config check` until replaced with a real `0600` token file. |
 | `pr-guard config check --config FILE` | [Checks the configuration file](configuration.md#check-the-file) and reads configured tokens (JSON). |
 | `pr-guard cleanup --config FILE [--unstarted-max-age-seconds SECONDS]` | [Removes workspaces whose work has landed](workspaces.md#clean-up-landed-workspaces) (JSON). |
 | `pr-guard run --config FILE HANDLE PROGRAM [ARG...]` | [Runs a program while it holds the lock of a workspace](workspaces.md#run-a-program-in-a-workspace). Exits with the program's exit code. |
@@ -83,8 +83,8 @@ and you do not know why, run the program by hand in a similar environment:
 ## Built-in backend
 
 `--config FILE` selects the built-in backend. **It is experimental.** It reads Forgejo
-17 or later or [github.com](configuration.md#github), as its
-[configuration file](configuration.md#configuration-file) says. For Forgejo and GitHub repositories
+17 or later, [github.com](configuration.md#github), or [GitLab](configuration.md#gitlab), as its
+[configuration file](configuration.md#configuration-file) says. For Forgejo, GitHub, and GitLab repositories
 it also creates, lists, claims, previews, refreshes, resolves, holds, and retires
 [workspaces](workspaces.md#workspaces) and [publishes](workspaces.md#publish) from them.
 GitHub Enterprise Server is not supported. The plan is in
@@ -105,8 +105,8 @@ printf '%s\n' '{}' | ./pr-guard read --config /etc/pr-guard/config.toml lanes
 | `workflow_status` | `state` (`open`, `closed` or `merged`), `draft`, [`findings`](workspaces.md#review-findings), [`next_step`](workspaces.md#next-step), and `next_step_reason` when `next_step` is absent on an open pull request. |
 | `publish_requirements` | The [`required_checks`](configuration.md#configuration-file) of the repository. The list can be empty. |
 | `status` | The result of the [required checks](workspaces.md#required-checks). |
-| `ci_status` | Current result of each check of the head, and `pending` for a required name without one. Supports optional `compact` and `include_excerpts`. On Forgejo Actions and GitHub Actions, also [`run`, `attempt`, and `excerpt`](workspaces.md#runs-and-log-excerpts). |
-| `wait_event` | [`ci_completed`](workspaces.md#waiting) on Forgejo, [`settled`](workspaces.md#waiting), or `timeout`. |
+| `ci_status` | Current result of each check of the head, and `pending` for a required name without one. Supports optional `compact` and `include_excerpts`. On Forgejo Actions and GitHub Actions, also [`run`, `attempt`, and `excerpt`](workspaces.md#runs-and-log-excerpts); on GitLab, commit statuses only (no CI job `run`, `attempt`, or log `excerpt`). |
+| `wait_event` | [`ci_completed`](workspaces.md#waiting) on Forgejo, [`settled`](workspaces.md#waiting) on Forgejo, GitHub, and GitLab, or `timeout`. |
 
 Every other operation, except [`prepare`, `claim`, `preview`](workspaces.md#workspaces),
 [`publish`](workspaces.md#publish), [`refresh`](workspaces.md#refresh),
@@ -156,7 +156,7 @@ With `--config`, `mcp` gates workspace tools based on the configuration file whe
 starts (restart `mcp` after changing `secret_scan`, `hold_label`, `max_programs`, or
 `max_waits`):
 
-- For Forgejo and GitHub, `prepare`, `claim`, `preview`, and `retire` are offered.
+- For Forgejo, GitHub, and GitLab, `prepare`, `claim`, `preview`, and `retire` are offered.
 - `publish`, `refresh`, and `resolve` appear only if at least one repository sets
   [`secret_scan`](configuration.md#checks) (including `"off"`).
 - `hold` and `release_hold` appear only when
@@ -172,7 +172,8 @@ configured forge).
   also refuses Windows and non-`amd64`/`arm64` targets, see [Upgrading](upgrading.md)).
 - GitHub Enterprise Server is not supported (tracked in
   [#106](https://github.com/mikomiel/pr-guard/issues/106)).
-- On `github.com`, `wait_event` supports only `"until":"settled"` ([waiting](workspaces.md#waiting)).
+- On `github.com` and GitLab, `wait_event` supports only `"until":"settled"` ([waiting](workspaces.md#waiting)).
+- On GitLab, `ci_status` reads commit statuses only (no CI job log excerpts), and Enterprise/Premium `requested_changes` merge blocking was not measured against a live instance.
 - `pr-guard` reports observations only: it never merges, approves, queues, deploys, tags,
   or reruns CI ([trust boundaries](design/built-in-backend-trust.md)).
 
@@ -181,7 +182,7 @@ Detailed guides:
 - [Workspaces](workspaces.md): `prepare`, `claim`, `preview`, `publish`, `refresh`,
   `resolve`, `holds`, `retire`, `cleanup`, `run`, waiting, review findings, `next_step`,
   required checks, runs/excerpts, and GitHub results.
-- [Configuration](configuration.md): TOML keys, `[forge]`, GitHub tokens, `[[checks]]`,
+- [Configuration](configuration.md): TOML keys, `[forge]`, GitHub and GitLab tokens, `[[checks]]`,
   Gitleaks scanning, text command, `config check`, and `state_dir`.
 
 ## Doctor

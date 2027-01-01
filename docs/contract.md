@@ -594,7 +594,7 @@ exit status. Both can contain private data.
 With a [backend program](#backend-programs), the MCP server also offers the tools
 `prepare`, `claim`, `preview`, `publish`, `hold`, `release_hold`, `refresh`, `resolve` and
 `retire`. With [`--config`](cli.md#built-in-backend), it offers `prepare`, `claim`,
-`preview` and [`retire`](workspaces.md#retire) for Forgejo and GitHub, offers
+`preview` and [`retire`](workspaces.md#retire) for Forgejo, GitHub, and GitLab, offers
 `publish`, `refresh` and `resolve` only if a repository sets `secret_scan`, and offers
 `hold` and `release_hold` only when `forge.hold_label` is configured. They have
 no command line form. The [ownership design](design/ownership-recovery.md) explains why
